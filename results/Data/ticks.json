@@ -3406,7 +3406,7 @@
   },
   "342017": {
     "instrument_token": 342017,
-    "trading_symbol": "HEGAM",
+    "trading_symbol": "HEG",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T13:01:32+05:30",
@@ -4216,7 +4216,7 @@
   },
   "533761": {
     "instrument_token": 533761,
-    "trading_symbol": "BAJAJNIV",
+    "trading_symbol": "MAHSCOOTER",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T13:00:56+05:30",
@@ -4336,7 +4336,7 @@
   },
   "563713": {
     "instrument_token": 563713,
-    "trading_symbol": "ONIDA",
+    "trading_symbol": "MIRCELECTR",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-05-18T13:08:57+05:30",
@@ -8266,7 +8266,7 @@
   },
   "2305793": {
     "instrument_token": 2305793,
-    "trading_symbol": "EVONILE",
+    "trading_symbol": "NOVARTIND",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T13:00:55+05:30",
@@ -14011,7 +14011,7 @@
   },
   "4774913": {
     "instrument_token": 4774913,
-    "trading_symbol": "ICICILIFE",
+    "trading_symbol": "ICICIPRULI",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T13:01:32+05:30",
@@ -26311,7 +26311,7 @@
   },
   "194337281": {
     "instrument_token": 194337281,
-    "trading_symbol": "ABCIND",
+    "trading_symbol": "ABCOTS",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T12:57:21+05:30",
@@ -31021,7 +31021,7 @@
   },
   "91905": {
     "instrument_token": 91905,
-    "trading_symbol": "RAJCC",
+    "trading_symbol": "ROML",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T13:01:33+05:30",
@@ -32161,7 +32161,7 @@
   },
   "8055809": {
     "instrument_token": 8055809,
-    "trading_symbol": "AURUS",
+    "trading_symbol": "LYPSAGEMS",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T12:58:58+05:30",
@@ -36346,7 +36346,7 @@
   },
   "2303489": {
     "instrument_token": 2303489,
-    "trading_symbol": "MROTEK",
+    "trading_symbol": "UMIYA-MRO",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-06T15:29:36+05:30",
@@ -37006,7 +37006,7 @@
   },
   "194987521": {
     "instrument_token": 194987521,
-    "trading_symbol": "AEROPLANE",
+    "trading_symbol": "AMIRCHAND",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T13:01:30+05:30",
@@ -37606,7 +37606,7 @@
   },
   "195212289": {
     "instrument_token": 195212289,
-    "trading_symbol": "ASHIKAG",
+    "trading_symbol": "ASHIKA",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-07-07T13:01:26+05:30",
@@ -37861,7 +37861,7 @@
   },
   "2836225": {
     "instrument_token": 2836225,
-    "trading_symbol": "TIKONA-BE",
+    "trading_symbol": "NA",
     "tick_count": 1,
     "ohlcv": {
       "timestamp": "2026-05-18T11:12:36+05:30",
