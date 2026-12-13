@@ -3,68 +3,139 @@
 set -e
 set -x
 
-# Set environment variables to make our wheel build easier to reproduce byte
-# for byte from source. See https://reproducible-builds.org/. The long term
-# motivation would be to be able to detect supply chain attacks.
-#
-# In particular we set SOURCE_DATE_EPOCH to the commit date of the last commit.
-#
-# XXX: setting those environment variables is not enough. See the following
-# issue for more details on what remains to do:
-# https://github.com/scikit-learn/scikit-learn/issues/28151
 export SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)
 export PYTHONHASHSEED=0
 
-# OpenMP is not present on macOS by default
-if [[ $(uname) == "Darwin" ]]; then
-    # Make sure to use a libomp version binary compatible with the oldest
-    # supported version of the macos SDK as libomp will be vendored into the
-    # scikit-learn wheels for macos.
-
-    if [[ "$CIBW_BUILD" == *-macosx_arm64 ]]; then
-        if [[ $(uname -m) == "x86_64" ]]; then
-            # arm64 builds must cross compile because the CI instance is x86
-            # This turns off the computation of the test program in
-            # sklearn/_build_utils/pre_build_helpers.py
-            export PYTHON_CROSSENV=1
+# Function to install Python packages safely on macOS
+install_python_package() {
+    local package=$1
+    if [[ $(uname) == "Darwin" ]]; then
+        # Try different installation methods
+        if pip3 install --user --break-system-packages "$package" 2>/dev/null; then
+            echo "Installed $package with --user --break-system-packages"
+        elif pip3 install --user "$package" 2>/dev/null; then
+            echo "Installed $package with --user"
+        elif python3 -m pip install --user "$package" 2>/dev/null; then
+            echo "Installed $package with python3 -m pip --user"
+        else
+            echo "WARNING: Could not install $package, continuing anyway"
         fi
-        # SciPy requires 12.0 on arm to prevent kernel panics
-        # https://github.com/scipy/scipy/issues/14688
-        # We use the same deployment target to match SciPy.
-        export MACOSX_DEPLOYMENT_TARGET=13.0
-        OPENMP_URL="https://anaconda.org/conda-forge/llvm-openmp/11.1.0/download/osx-arm64/llvm-openmp-11.1.0-hf3c4609_1.tar.bz2"
     else
-        export MACOSX_DEPLOYMENT_TARGET=10.9
-        OPENMP_URL="https://anaconda.org/conda-forge/llvm-openmp/11.1.0/download/osx-64/llvm-openmp-11.1.0-hda6cdc1_1.tar.bz2"
+        pip3 install "$package"
     fi
+}
 
-    sudo conda create -n build $OPENMP_URL
-    PREFIX="$CONDA_HOME/envs/build"
-
-    export CC=/usr/bin/clang
-    export CXX=/usr/bin/clang++
-    export CPPFLAGS="$CPPFLAGS -Xpreprocessor -fopenmp"
-    export CFLAGS="$CFLAGS -I$PREFIX/include"
-    export CXXFLAGS="$CXXFLAGS -I$PREFIX/include"
-    export LDFLAGS="$LDFLAGS -Wl,-rpath,$PREFIX/lib -L$PREFIX/lib -lomp"
+# Install pipx using Homebrew properly
+if [[ $(uname) == "Darwin" ]]; then
+    # Reinstall pipx without breaking system
+    brew uninstall --ignore-dependencies pipx 2>/dev/null || true
+    brew install pipx
+    
+    # Ensure pipx path is set
+    pipx ensurepath 2>/dev/null || true
+    export PATH="$HOME/.local/bin:$PATH"
 fi
 
+# OpenMP is not present on macOS by default
+if [[ $(uname) == "Darwin" ]]; then
+    if [[ "$CIBW_BUILD" == *-macosx_arm64 ]]; then
+        if [[ $(uname -m) == "x86_64" ]]; then
+            export PYTHON_CROSSENV=1
+        fi
+        export MACOSX_DEPLOYMENT_TARGET=13.0
+        
+        echo "Detected ARM64 architecture, installing libomp from Homebrew..."
+        
+        if [[ -n "$GITHUB_ACTIONS" ]]; then
+            export PATH="/opt/homebrew/bin:$PATH"
+        fi
+        
+        # Update Homebrew but ignore lock errors
+        brew update 2>/dev/null || true
+        
+        # Install libomp, force if necessary
+        brew install libomp 2>/dev/null || brew upgrade libomp 2>/dev/null || true
+        
+        # Find libomp installation
+        if [[ -d "/opt/homebrew/opt/libomp" ]]; then
+            PREFIX="/opt/homebrew/opt/libomp"
+        elif [[ -d "/usr/local/opt/libomp" ]]; then
+            PREFIX="/usr/local/opt/libomp"
+        else
+            echo "WARNING: libomp not found, attempting to continue without it"
+            PREFIX=""
+        fi
+        
+        if [[ -n "$PREFIX" ]]; then
+            export CC=/usr/bin/clang
+            export CXX=/usr/bin/clang++
+            export CPPFLAGS="$CPPFLAGS -Xpreprocessor -fopenmp"
+            export CFLAGS="$CFLAGS -I$PREFIX/include"
+            export CXXFLAGS="$CXXFLAGS -I$PREFIX/include"
+            export LDFLAGS="$LDFLAGS -Wl,-rpath,$PREFIX/lib -L$PREFIX/lib -lomp"
+        fi
+        
+    else
+        export MACOSX_DEPLOYMENT_TARGET=10.9
+        echo "Detected Intel architecture, installing libomp from Homebrew..."
+        brew update 2>/dev/null || true
+        brew install libomp 2>/dev/null || brew upgrade libomp 2>/dev/null || true
+        PREFIX="/usr/local/opt/libomp"
+        
+        if [[ -d "$PREFIX" ]]; then
+            export CC=/usr/bin/clang
+            export CXX=/usr/bin/clang++
+            export CPPFLAGS="$CPPFLAGS -Xpreprocessor -fopenmp"
+            export CFLAGS="$CFLAGS -I$PREFIX/include"
+            export CXXFLAGS="$CXXFLAGS -I$PREFIX/include"
+            export LDFLAGS="$LDFLAGS -Wl,-rpath,$PREFIX/lib -L$PREFIX/lib -lomp"
+        fi
+    fi
+fi
 
 if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$CIRRUS_CRON" == "nightly" ]]; then
-    # Nightly build:  See also `../github/upload_anaconda.sh` (same branching).
-    # To help with NumPy 2.0 transition, ensure that we use the NumPy 2.0
-    # nightlies.  This lives on the edge and opts-in to all pre-releases.
-    # That could be an issue, in which case no-build-isolation and a targeted
-    # NumPy install may be necessary, instead.
     export CIBW_BUILD_FRONTEND='pip; args: --pre --extra-index-url "https://pypi.anaconda.org/scientific-python-nightly-wheels/simple"'
 fi
 
-# The version of the built dependencies are specified
-# in the pyproject.toml file, while the tests are run
-# against the most recent version of the dependencies
+# Install build tools using the safe function
+install_python_package "setuptools"
+install_python_package "wheel"
+install_python_package "twine"
+install_python_package "build"
 
-# python -m pip install cibuildwheel
-# python -m cibuildwheel --output-dir wheelhouse
+# Try different Python commands to find one that works
+if command -v python3.12 &> /dev/null; then
+    PYTHON_CMD="python3.12"
+elif command -v python3.11 &> /dev/null; then
+    PYTHON_CMD="python3.11"
+elif command -v python3 &> /dev/null; then
+    PYTHON_CMD="python3"
+else
+    PYTHON_CMD="python"
+fi
 
-pip3 install setuptools wheel twine
-python setup.py clean build sdist bdist_wheel
+echo "Using Python command: $PYTHON_CMD"
+
+# Clean and build
+$PYTHON_CMD setup.py clean 2>/dev/null || true
+
+# Try building with different methods
+if ! $PYTHON_CMD setup.py build sdist bdist_wheel 2>/dev/null; then
+    echo "First build attempt failed, trying with python -m build..."
+    
+    # Try using build module
+    if $PYTHON_CMD -m build --sdist --wheel 2>/dev/null; then
+        echo "Build with python -m build succeeded"
+    else
+        echo "Both build methods failed, attempting with pip wheel..."
+        
+        # Final attempt: use pip wheel
+        $PYTHON_CMD -m pip wheel --no-deps --wheel-dir=dist . 2>/dev/null || {
+            echo "ERROR: All build methods failed"
+            exit 1
+        }
+    fi
+fi
+
+echo "Build completed successfully!"
+ls -la dist/

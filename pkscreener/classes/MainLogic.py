@@ -20,7 +20,7 @@ from PKDevTools.classes.log import default_logger
 
 from pkscreener.classes import ConsoleUtility, Utility
 from pkscreener.classes.PKAnalytics import PKAnalyticsService
-from pkscreener.classes.MenuOptions import INDICES_MAP, PIPED_SCANNERS, PREDEFINED_SCAN_MENU_KEYS, PREDEFINED_SCAN_MENU_TEXTS
+from pkscreener.classes.MenuOptions import level2_P_Profitable_MenuDict, PROFITABLE_SCAN_VALUES, INDICES_MAP, PIPED_SCANNERS, PREDEFINED_SCAN_MENU_KEYS, PREDEFINED_SCAN_MENU_TEXTS
 
 
 class MenuOptionHandler:
@@ -90,7 +90,8 @@ class MenuOptionHandler:
         PKAnalyticsService().send_event("D_D")
         sleep(2)
         os.system(f"{launcher} -a Y -e -d")
-        return None, None
+        sys.exit(0)
+        # return None, None
     
     def _handle_download_intraday(self, launcher) -> Tuple[None, None]:
         """Handle intraday download option"""
@@ -218,7 +219,16 @@ class MenuOptionHandler:
             f"{colorText.WARN}Press Ctrl + C to exit at any time.{colorText.END}"
         )
         sleep(2)
-        os.system(f"{launcher} -a Y -l")
+        if sys.platform == "win32":
+            # Windows PowerShell/CMD syntax
+            cmd = f'set PK_DEBUG_ALL=1 && set PK_LOG_LEVEL=10 && {launcher} -l'
+            os.system(cmd)
+            sys.exit(0)
+        else:
+            # Unix-like (Linux/macOS)
+            cmd = f'export PK_DEBUG_ALL=1 && export PK_LOG_LEVEL=10 && {launcher} -l'
+            os.system(cmd)
+            sys.exit(0)
         return None, None
     
     def handle_menu_f(self, options) -> Optional[List[str]]:
@@ -480,21 +490,22 @@ def _handle_download_menu(launcher, m0, m1, m2, configManager, fetcher) -> bool:
     OutputControls().printOutput(colorText.END, end="")
     
     if selDownloadOption.upper() == "D":
+        PKAnalyticsService().send_event("D_D")
         OutputControls().printOutput(
             f"{colorText.GREEN}Launching PKScreener to Download daily OHLC data.{colorText.END}\n"
             f"{colorText.FAIL}{launcher} -a Y -e -d{colorText.END}"
         )
-        PKAnalyticsService().send_event("D_D")
         sleep(2)
         os.system(f"{launcher} -a Y -e -d")
-        return True
+        sys.exit(0)
+        # return True
     
     elif selDownloadOption.upper() == "I":
+        PKAnalyticsService().send_event("D_I")
         OutputControls().printOutput(
             f"{colorText.GREEN}Launching PKScreener to Download intraday OHLC data.{colorText.END}\n"
             f"{colorText.FAIL}{launcher} -a Y -e -d -i 1m{colorText.END}"
         )
-        PKAnalyticsService().send_event("D_I")
         sleep(2)
         os.system(f"{launcher} -a Y -e -d -i 1m")
         return True
@@ -591,18 +602,45 @@ def _handle_download_sector_info(m1, m2, configManager, fetcher) -> bool:
     
     return True
 
-
 def _handle_log_menu(launcher: str):
-    """Handle Log menu"""
+    """Handle Log menu - Cross-platform compatible"""
     PKAnalyticsService().send_event("L")
     OutputControls().printOutput(
         f"{colorText.GREEN}Launching PKScreener to collect logs.{colorText.END}\n"
         f"{colorText.FAIL}{launcher} -a Y -l{colorText.END}"
     )
     sleep(2)
-    os.system(f"{launcher} -a Y -l")
-
-
+    
+    # # Method 1: Using subprocess with environment passing (Recommended)
+    # env = os.environ.copy()
+    # env['PK_DEBUG_ALL'] = '1'
+    # env['PK_LOG_LEVEL'] = '10'
+    # import subprocess
+    # try:
+    #     subprocess.run(
+    #         [launcher, '-l'],
+    #         env=env,
+    #         check=False,
+    #         shell=True  # False for Better security, works cross-platform
+    #     )
+    # except Exception as e:
+    #     OutputControls().printOutput(f"{colorText.FAIL}Failed to launch: {e}{colorText.END}")
+    
+    try:
+        # Method 2: Using platform detection (Alternative)
+        if sys.platform == "win32":
+            # Windows PowerShell/CMD syntax
+            cmd = f'set PK_DEBUG_ALL=1 && set PK_LOG_LEVEL=10 && {launcher} -l'
+            os.system(cmd)
+            sys.exit(0)
+        else:
+            # Unix-like (Linux/macOS)
+            cmd = f'export PK_DEBUG_ALL=1 && export PK_LOG_LEVEL=10 && {launcher} -l'
+            os.system(cmd)
+            sys.exit(0)
+    except Exception as e:
+        OutputControls().printOutput(f"{colorText.FAIL}Failed to launch: {e}{colorText.END}")
+    
 def _handle_fundamental_menu(
     fetcher,
     userPassedArgs,
@@ -677,13 +715,13 @@ def handle_predefined_menu(
         predefinedOption = OutputControls().takeUserInput(colorText.FAIL + f"{pastDate}  [+] Select option: ") or "1"
     OutputControls().printOutput(colorText.END, end="")
     
-    if predefinedOption not in ["1", "2", "3", "4"]:
+    if predefinedOption not in ["1", "2", "3", "4", "5"]:
         return (True, None, listStockCodes)
     
     selectedChoice["1"] = predefinedOption
     update_hierarchy_cb()
     
-    if predefinedOption in ["1", "4"]:
+    if predefinedOption in ["1", "4", "5"]:
         return _handle_predefined_option_1_4(
             predefinedOption, selPredefinedOption, selIndexOption, pastDate,
             m0, m1, m2, configManager, userPassedArgs, selectedChoice,
@@ -716,14 +754,14 @@ def _handle_predefined_option_1_4(
         selPredefinedOption = OutputControls().takeUserInput(colorText.FAIL + f"{pastDate}  [+] Select option: ") or "1"
     OutputControls().printOutput(colorText.END, end="")
     
-    if selPredefinedOption not in PREDEFINED_SCAN_MENU_KEYS:
+    keyValues = [level2_P_Profitable_MenuDict.keys(), PROFITABLE_SCAN_VALUES,list(level2_P_Profitable_MenuDict.values())] if predefinedOption == "5" else [PREDEFINED_SCAN_MENU_KEYS,PIPED_SCANNERS,PREDEFINED_SCAN_MENU_TEXTS]
+    if selPredefinedOption not in keyValues[0]:
         return (True, None, listStockCodes)
-    
-    scannerOption = PIPED_SCANNERS[selPredefinedOption]
+    scannerOption = keyValues[1][int(selPredefinedOption)-1 if isinstance(keyValues[1],List) else str(selPredefinedOption)]
     
     if predefinedOption == "4":  # Watchlist
         scannerOption = scannerOption.replace("-o 'X:12:", "-o 'X:W:")
-    elif predefinedOption == "1":  # Predefined
+    elif predefinedOption in ["1", "5"]:  # Predefined
         if selIndexOption is None and (userPassedArgs is None or userPassedArgs.answerdefault is None):
             m1.renderForMenu(m0.find(key="X"), skip=["W", "N", "E", "S", "Z"],
                            asList=(userPassedArgs is not None and userPassedArgs.options is not None))
@@ -734,7 +772,7 @@ def _handle_predefined_option_1_4(
             scannerOption = scannerOption.replace("-o 'X:12:", f"-o 'X:{selIndexOption}:")
     
     if userPassedArgs is not None:
-        userPassedArgs.usertag = PREDEFINED_SCAN_MENU_TEXTS[int(selPredefinedOption) - 1]
+        userPassedArgs.usertag = keyValues[2][int(selPredefinedOption) - 1]
     
     selectedChoice["2"] = selPredefinedOption
     update_hierarchy_cb()
@@ -1095,7 +1133,8 @@ def _handle_backtest_period(configManager, userPassedArgs, resultsContentsEncode
     stocklist_param = f" --stocklist {userPassedArgs.stocklist}" if userPassedArgs.stocklist else ""
     slicewindow_param = f" --slicewindow {userPassedArgs.slicewindow}" if userPassedArgs.slicewindow else ""
     fname_param = f" --fname {resultsContentsEncoded}" if resultsContentsEncoded else ""
-    
+    exit_param = " -e" if userPassedArgs.exit else ''
+    ans_param = " -a Y" if userPassedArgs.answerdefault else ''
     OutputControls().printOutput(
         f"{colorText.GREEN}Launching PKScreener in quick backtest mode.{colorText.END}\n"
         f"{colorText.FAIL}{launcher} --backtestdaysago {int(backtest_days_ago)}"
@@ -1104,7 +1143,7 @@ def _handle_backtest_period(configManager, userPassedArgs, resultsContentsEncode
     )
     sleep(2)
     os.system(
-        f"{launcher} --systemlaunched -a Y -e --backtestdaysago {int(backtest_days_ago)}"
+        f"{launcher} --systemlaunched{exit_param}{ans_param} --backtestdaysago {int(backtest_days_ago)}"
         f"{requesting_user}{enable_log}{enable_telegram}{stocklist_param}{slicewindow_param}{fname_param}"
     )
     ConsoleUtility.PKConsoleTools.clearScreen(clearAlways=True, forceTop=True)

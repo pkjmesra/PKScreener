@@ -94,7 +94,7 @@ class PKConsoleTools:
         try:
             forceTop = OutputControls().enableMultipleLineOutput
             if forceTop and OutputControls().lines == 0:
-                OutputControls().lines = 9
+                OutputControls().lines = 10
                 OutputControls().moveCursorToStartPosition()
                 
             if clearAlways or OutputControls().enableMultipleLineOutput:
@@ -171,6 +171,7 @@ class PKConsoleTools:
                 "or subscribe to premium.\n[💸] Please donate whatever you can: PKScreener@APL using "
                 "UPI(India) or https://github.com/sponsors/pkjmesra 🙏🏻"
             )
+        documentation = "[📖] Documentation: https://pkjmesra.github.io/PKScreener/help/"
         
         # Fetch download statistics
         totalDownloads = PKConsoleTools._fetchDownloadStats()
@@ -180,6 +181,7 @@ class PKConsoleTools:
         OutputControls().printOutput(colorText.WARN + devInfo + colorText.END)
         OutputControls().printOutput(colorText.WARN + versionInfo + colorText.END)
         OutputControls().printOutput(colorText.GREEN + downloadsInfo + colorText.END)
+        OutputControls().printOutput(documentation + colorText.END)
         OutputControls().printOutput(homePage + colorText.END)
         OutputControls().printOutput(colorText.FAIL + issuesInfo + colorText.END)
         OutputControls().printOutput(colorText.GREEN + communityInfo + colorText.END)
@@ -196,10 +198,29 @@ class PKConsoleTools:
             
         return (
             f"\n{Changelog.changelog()}\n\n{devInfo}\n{versionInfo}\n\n"
-            f"{downloadsInfo}\n{homePage}\n{issuesInfo}\n{communityInfo}\n"
+            f"{downloadsInfo}\n{documentation}\n{homePage}\n{issuesInfo}\n{communityInfo}\n"
             f"{latestInfo}\n{freeInfo}{donationInfo}"
         )
-    
+
+    @staticmethod
+    def _extract_best_match_downloads(html_content):
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html_content, 'html.parser')
+        # Find the span with exact text "Best match"
+        best_match_span = soup.find('span', string='Best match')
+        if not best_match_span:
+            return None
+        # Navigate up to the card container (div with class 'rounded-lg border')
+        card = best_match_span.find_parent('div', class_='rounded-lg')
+        if not card:
+            # fallback: go up multiple levels
+            card = best_match_span.find_parent('div', class_=lambda c: c and 'rounded-lg' in c)
+        if card:
+            download_div = card.find('div', class_='text-2xl font-bold text-primary')
+            if download_div:
+                return download_div.get_text(strip=True)
+        return None
+
     @staticmethod
     def _fetchDownloadStats():
         """
@@ -211,12 +232,12 @@ class PKConsoleTools:
         totalDownloads = "200k+"
         try:
             resp = PKConsoleTools.fetcher.fetchURL(
-                url="https://static.pepy.tech/badge/pkscreener",
+                url="https://pepy.tech/search?q=pkscreener",
                 headers={'user-agent': f'{random_user_agent()}'},
                 timeout=2
             )
             if resp is not None and resp.status_code == 200:
-                totalDownloads = resp.text.split("</text>")[-2].split(">")[-1]
+                totalDownloads = PKConsoleTools._extract_best_match_downloads(resp.text)
         except Exception:
             pass
         return totalDownloads

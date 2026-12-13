@@ -39,7 +39,7 @@ from datetime import datetime
 import joblib
 import numpy as np
 import pytz
-from halo import Halo
+from PKDevTools.classes.PKHalo import PKHalo
 from genericpath import isfile
 from PKDevTools.classes.log import default_logger
 from PKDevTools.classes.ColorText import colorText
@@ -122,7 +122,7 @@ def marketStatus(instrument_id=256265, prefix=""):
             if timestamp_str.endswith('Z'):
                 timestamp_str = timestamp_str.replace('Z', '+00:00')
             dt = datetime.fromisoformat(timestamp_str)
-            date_formatted = dt.strftime("%y-%m-%d")
+            date_formatted = dt.strftime("%Y-%m-%d")
             time_formatted = dt.strftime("%H:%M")
         else:
             date_formatted = "N/A"
@@ -183,15 +183,14 @@ class tools:
                 default_logger().debug(e,exc_info=True)
                 pass
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def tryFetchFromServer(cache_file,repoOwner="pkjmesra",repoName="PKScreener",directory="results/Data",hideOutput=False,branchName="refs/heads/actions-data-download", no_cache=False):
         if not hideOutput:
-            OutputControls().printOutput(
-                        colorText.FAIL
-                        + "[+] Loading data from server. Market Stock Data is not cached, or forced to redownload .."
-                        + colorText.END
-                    )
-            OutputControls().printOutput(
+            if cache_file.endswith(".pdf"):
+                info_message = "[+] Logging in and validating user credentials..."
+                OutputControls().printOutput(colorText.GREEN + info_message + colorText.END)
+            else:
+                OutputControls().printOutput(
                     colorText.GREEN
                     + f"  [+] Downloading {colorText.END}{colorText.FAIL}{'Intraday' if configManager.isIntradayConfig() else 'Daily'}{colorText.END}{colorText.GREEN} cache from server ({'Primary' if repoOwner=='pkjmesra' else 'Secondary'}) for faster processing, Please Wait.."
                     + colorText.END
@@ -214,14 +213,35 @@ class tools:
                     'user-agent': f'{random_user_agent()}' 
                     #'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36
             }
+        default_logger().debug(f"Fetching cache file: {cache_file}")
         # Use direct requests without cache for no_cache=True
         if no_cache:
-            import requests
-            headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
-            headers['Pragma']= 'no-cache'
-            resp = requests.get(cache_url, headers=headers, timeout=30)
+            if no_cache:
+                import random
+                # Generate a unique cache buster (milliseconds + random)
+                ms = int(time.time() * 1000)
+                rand = random.randint(0, 999999)
+                cache_buster = f"?t={ms}&r={rand}"
+                
+                # Headers to disable caching as much as possible
+                headers.update({
+                    'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+                    'Pragma': 'no-cache',
+                    'Expires': '0',
+                    'X-Request-ID': f"{ms}-{rand}",          # Additional unique identifier
+                    'If-None-Match': '',                      # Bypass ETag cache
+                    'If-Modified-Since': 'Sat, 1 Jan 2000 00:00:00 GMT'  # Force revalidation
+                })
+                
+                # Build URL with cache buster
+                cache_url = f"https://raw.githubusercontent.com/{repoOwner}/{repoName}/{branchName}/{directory}/{cache_file}{cache_buster}"
+                
+                # Make request (disable connection pooling to avoid cached connections?)
+                resp = requests.get(cache_url, headers=headers, timeout=30)
+            default_logger().debug(f"Fetching cache file: {cache_file} with no_cache=True, status code: {resp.status_code}")
         else:
             resp = fetcher.fetchURL(cache_url, headers=headers, stream=True)
+            default_logger().debug(f"Fetching using fetchURL for cache file: {cache_file} with no_cache=False, status code: {resp.status_code}")
         filesize = 0
         if resp is not None and resp.status_code == 200:
             contentLength = resp.headers.get("content-length")
@@ -239,7 +259,8 @@ class tools:
             if resp is not None and resp.status_code == 200:
                 contentLength = resp.headers.get("content-length")
                 filesize = int(contentLength) if contentLength is not None else 0
-        
+                default_logger().debug(f"Fetching cache file: {cache_file} from alternative directory, status code: {resp.status_code}, file size: {filesize}")
+
         # If dated file not found, try the undated stock_data.pkl as fallback
         if (resp is None or resp.status_code != 200) and cache_file.startswith("stock_data_") and cache_file.endswith(".pkl"):
             fallback_file = "stock_data.pkl"
@@ -251,7 +272,7 @@ class tools:
             if resp is not None and resp.status_code == 200:
                 contentLength = resp.headers.get("content-length")
                 filesize = int(contentLength) if contentLength is not None else 0
-        
+                default_logger().debug(f"Fetching cache file: {cache_file} from fallback directory, status code: {resp.status_code}, file size: {filesize}")
         if (resp is None or (resp is not None and resp.status_code != 200) or filesize <= 10*1024*1024) and (repoOwner=="pkjmesra" and directory=="actions-data-download"):
             return tools.tryFetchFromServer(cache_file,repoOwner=repoName)
         return resp
@@ -264,7 +285,7 @@ class tools:
             spinner = "dots_recur"
         return bar, spinner
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def getNiftyModel(retrial=False):
         if "Windows" in platform.system() and not 'pytest' in sys.modules:
             try:

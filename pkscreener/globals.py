@@ -67,7 +67,7 @@ from PKDevTools.classes.Telegram import (
 from PKNSETools.morningstartools.PKMorningstarDataFetcher import morningstarDataFetcher
 from PKNSETools.Nasdaq.PKNasdaqIndex import PKNasdaqIndexFetcher
 from tabulate import tabulate
-from halo import Halo
+from PKDevTools.classes.PKHalo import PKHalo
 
 import pkscreener.classes.ConfigManager as ConfigManager
 import pkscreener.classes.Fetcher as Fetcher
@@ -237,11 +237,12 @@ def startMarketMonitor(mp_dict, keyboardevent):
     Returns:
         None
     """
+    return
     if not 'pytest' in sys.modules:
         from PKDevTools.classes.NSEMarketStatus import NSEMarketStatus
         NSEMarketStatus(mp_dict,keyboardevent).startMarketMonitor()
 
-def finishScreening(downloadOnly, testing, stockDictPrimary, configManager, loadCount, testBuild, screenResults, saveResults, user=None):
+def finishScreening(downloadOnly, testing, stockDictPrimary, configManager, loadCount, testBuild, screenResults, saveResults, user=None, executeOption=-1):
     """
     Complete the screening process by saving/downloading results and sending notifications.
     
@@ -260,10 +261,13 @@ def finishScreening(downloadOnly, testing, stockDictPrimary, configManager, load
         None
     """
     global defaultAnswer, menuChoiceHierarchy, userPassedArgs, selectedChoice
-    if "RUNNER" not in os.environ.keys() or downloadOnly:
+    download_job = ("RUNNER" in os.environ.keys()) and (downloadOnly or PKDateUtilities.currentDateTime().weekday() >= 5 and executeOption==0)
+    if download_job:
+        print("Running in download job mode...")
+    if "RUNNER" not in os.environ.keys() or downloadOnly or download_job:
         # There's no need to prompt the user to save xls report or to save data locally.
         # This scan must have been triggered by github workflow by a user or scheduled job
-        saveDownloadedData(downloadOnly, testing, stockDictPrimary, configManager, loadCount)
+        saveDownloadedData(download_job, testing, stockDictPrimary, configManager, loadCount)
     if not testBuild and not downloadOnly and not testing and ((userPassedArgs is not None and "|" not in userPassedArgs.options) or userPassedArgs is None):
         saveNotifyResultsFile(
             screenResults, saveResults, defaultAnswer, menuChoiceHierarchy, user=user
@@ -921,7 +925,7 @@ def resetUserMenuChoiceOptions():
     menuChoiceHierarchy = ""
     userPassedArgs.pipedtitle = ""
 
-@Halo(text='', spinner='dots')
+@PKHalo(text='', spinner='dots')
 def refreshStockData(startupoptions=None):
     """
     Refresh stock data by loading from database or fetching from source.
@@ -1017,7 +1021,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     options = []
     strategyFilter=[]
     test_messages_queue = []
-    describeUser()
+    # describeUser()
     if keyboardInterruptEventFired:
         return None, None
     
@@ -1034,9 +1038,9 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         
     if keyboardInterruptEvent is None and not keyboardInterruptEventFired:
         keyboardInterruptEvent = mp_manager.Event()
-        mkt_monitor_dict = mp_manager.dict()
-        # Let's start monitoring the market monitor
-        startMarketMonitor(mkt_monitor_dict,keyboardInterruptEvent)
+    #     mkt_monitor_dict = mp_manager.dict()
+    #     # Let's start monitoring the market monitor
+    #     startMarketMonitor(mkt_monitor_dict,keyboardInterruptEvent)
         
     keyboardInterruptEventFired = False
     if stockDictPrimary is None or isinstance(stockDictPrimary,dict):
@@ -1053,6 +1057,14 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     reversalOption = None
     listStockCodes = None if lastScanOutputStockCodes is None else lastScanOutputStockCodes
     lastScanOutputStockCodes = None
+    if userPassedArgs and userPassedArgs.options:
+        if "|" not in userPassedArgs.options:
+            configManager.enableAdditionalTrendFilters = not userPassedArgs.monitor
+        else:
+            configManager.enableAdditionalTrendFilters = False
+    else:
+        configManager.enableAdditionalTrendFilters = not userPassedArgs.monitor
+    configManager.setConfig(ConfigManager.parser,default=True,showFileCreatedText=False)
     if not runCleanUp and userPassedArgs is not None and not userPassedArgs.systemlaunched:
         cleanupLocalResults()
     if userPassedArgs.log:
@@ -1149,7 +1161,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     executeOption = int(executeOption)
     volumeRatio = configManager.volumeRatio
     if executeOption == 3:
-        userPassedArgs.maxdisplayresults = max(configManager.maxdisplayresults,2000) # force evaluate all stocks before getting the top results
+        userPassedArgs.maxdisplayresults = max(configManager.maxdisplayresults,5000) # force evaluate all stocks before getting the top results
     if executeOption == 4:
         daysForLowestVolume = handleScannerExecuteOption4(executeOption, options)
     if executeOption == 5:
@@ -1210,7 +1222,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
             else:
                 listStockCodes = ",".join(list(screenResults.index))
         else:
-            userPassedArgs.maxdisplayresults = max(configManager.maxdisplayresults,2000) # force evaluate all stocks before getting the top results
+            userPassedArgs.maxdisplayresults = max(configManager.maxdisplayresults,5000) # force evaluate all stocks before getting the top results
             reversalOption = popOption
     if executeOption == 22:
         selectedMenu = m2.find(str(executeOption))
@@ -1306,7 +1318,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         else:
             selectedChoice["3"] = str(maLength)
         if maLength == 3:
-            userPassedArgs.maxdisplayresults = max(configManager.maxdisplayresults,2000)
+            userPassedArgs.maxdisplayresults = max(configManager.maxdisplayresults,5000)
             
     if executeOption == 34:
         handle_execute_option_34(userPassedArgs, configManager)
@@ -1498,8 +1510,6 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         # Let's use screening only for the stocks for which we could get the data.
         savedOrDownloadedKeys = listStockCodes if (userArgs.options is not None and "," in userArgs.options) else list(stockDictPrimary.keys())
         missingStocks = set(listStockCodes) - set([ x.replace("-BE","").replace("-BZ","") for x in savedOrDownloadedKeys ])
-        # print(missingStocks)
-        # default_logger().debug(missingStocks)
         OutputControls().printOutput(f"{colorText.GREEN}  [+] Adding {len(savedOrDownloadedKeys)+1-len(missingStocks)} stocks out of {len(savedOrDownloadedKeys)} to the queue...{colorText.END}")
         listStockCodes = list(set(savedOrDownloadedKeys)-set(missingStocks)) if not downloadOnly else savedOrDownloadedKeys
         if downloadOnly:
@@ -1548,6 +1558,9 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 runOptionName = PKScanRunner.getFormattedChoices(userPassedArgs,selectedChoice)
                 if ((":0:" in runOptionName or "_0_" in runOptionName) and userPassedArgs.progressstatus is not None) or userPassedArgs.progressstatus is not None:
                     runOptionName = userPassedArgs.progressstatus.split("=>")[0].split("  [+] ")[1]
+                PKAnalyticsService().send_event(f"{menuOption}_{indexOption}_{executeOption}")
+                if len(runOptionName) > 0:
+                    PKAnalyticsService().send_event(runOptionName)
                 if menuOption in ["F"]:
                     if "^NSEI" in listStockCodes:
                         listStockCodes.remove("^NSEI")
@@ -1566,18 +1579,19 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                     progressbar()
         OutputControls().moveCursorUpLines(1 if userPassedArgs.monitor else 2)    #sys.stdout.write(f"\x1b[1A") # Replace the download progress bar and start writing on the same line
         if not keyboardInterruptEventFired:
-            global tasks_queue, results_queue, consumers, logging_queue
-            screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,stockDictPrimary,stockDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
-            if userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
-                tasks_queue = None
-                results_queue = None
-                consumers = None
-            if menuOption in ["C"]:
-                runOptionName = PKScanRunner.getFormattedChoices(userPassedArgs,selectedChoice)
-                if ((":0:" in runOptionName or "_0_" in runOptionName) and userPassedArgs.progressstatus is not None) or userPassedArgs.progressstatus is not None:
-                    runOptionName = userPassedArgs.progressstatus.split("=>")[0].split("  [+] ")[1].strip()
-                if saveResults is not None and not saveResults.empty:
-                    saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(stockDictPrimary,endOfdayCandles,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
+            if not downloadOnly:
+                global tasks_queue, results_queue, consumers, logging_queue
+                screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,stockDictPrimary,stockDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
+                if userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
+                    tasks_queue = None
+                    results_queue = None
+                    consumers = None
+                if menuOption in ["C"]:
+                    runOptionName = PKScanRunner.getFormattedChoices(userPassedArgs,selectedChoice)
+                    if ((":0:" in runOptionName or "_0_" in runOptionName) and userPassedArgs.progressstatus is not None) or userPassedArgs.progressstatus is not None:
+                        runOptionName = userPassedArgs.progressstatus.split("=>")[0].split("  [+] ")[1].strip()
+                    if saveResults is not None and not saveResults.empty:
+                        saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(stockDictPrimary,endOfdayCandles,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
             if downloadOnly and menuOption in ["X"]:
                 screener.getFreshMFIStatus(stock="LatestCheckedOnDate")
                 screener.getFairValue(stock="LatestCheckedOnDate", force=True)
@@ -1728,6 +1742,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 screenResults,
                 saveResults,
                 user,
+                executeOption = executeOption
             )
 
         if menuOption == "B":
@@ -1834,8 +1849,11 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                         currentTime = prevTime
                         prevTime_comps = prevTime.strftime("%Y-%m-%d %H:%M:%S").split(" ")
                         dateComp = prevTime_comps[0]
+                        running_dateComp = dateComp.split("-")[-1]
+                        dateComp = "-".join(dateComp.split("-")[:2])
+                        running_dateComp = f"{colorText.WHITE}{dateComp}{colorText.END}-{colorText.GREEN}{running_dateComp}{colorText.END}"
                         timeComp = prevTime_comps[1].split(":")
-                        prevTime = f"{colorText.FAIL}{dateComp}{colorText.END} {prevTime_comps[1]}" if direction == "DOWN" else f"{dateComp} {colorText.FAIL}{timeComp[0]}:{timeComp[1]}{colorText.END}:{timeComp[2]}"
+                        prevTime = f"{running_dateComp} {prevTime_comps[1]}" if direction == "DOWN" else f"{running_dateComp} {colorText.WHITE}{timeComp[0]}:{colorText.END}{colorText.GREEN}{timeComp[1]}{colorText.END}{colorText.WHITE}:{timeComp[2]}{colorText.END}"
                         OutputControls().moveCursorUpLines(lines=5)
                         OutputControls().printOutput(message)
                         OutputControls().printOutput(f"  [+] {colorText.WARN}Go back to: {colorText.END}{colorText.GREEN}{prevTime}{colorText.END}{colorText.WARN} ? Press <Enter> to confirm.{colorText.END}")
@@ -1846,8 +1864,11 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                         currentTime = prevTime
                         prevTime_comps = prevTime.strftime("%Y-%m-%d %H:%M:%S").split(" ")
                         dateComp = prevTime_comps[0]
+                        running_dateComp = dateComp.split("-")[-1]
+                        dateComp = "-".join(dateComp.split("-")[:2])
+                        running_dateComp = f"{colorText.WHITE}{dateComp}{colorText.END}-{colorText.GREEN}{running_dateComp}{colorText.END}"
                         timeComp = prevTime_comps[1].split(":")
-                        prevTime = f"{colorText.FAIL}{dateComp}{colorText.END} {prevTime_comps[1]}" if direction == "UP" else f"{dateComp} {colorText.FAIL}{timeComp[0]}:{timeComp[1]}{colorText.END}:{timeComp[2]}"
+                        prevTime = f"{running_dateComp} {prevTime_comps[1]}" if direction == "UP" else f"{running_dateComp} {colorText.WHITE}{timeComp[0]}:{colorText.END}{colorText.GREEN}{timeComp[1]}{colorText.END}{colorText.WHITE}:{timeComp[2]}{colorText.END}"
                         OutputControls().moveCursorUpLines(lines=5)
                         OutputControls().printOutput(message)
                         OutputControls().printOutput(f"  [+] {colorText.WARN}Go forward to: {colorText.END}{colorText.GREEN}{prevTime}{colorText.END}{colorText.WARN} ? Press <Enter> to confirm.{colorText.END}")
@@ -1869,7 +1890,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                         userPassedArgs.slicewindow = f"'{currentTime}'"
                     ConsoleUtility.PKConsoleTools.clearScreen(clearAlways=True,forceTop=True)
                     OutputControls().printOutput(f"{colorText.WARN}Launching into the selected time-window!{colorText.END}{colorText.GREEN} Brace yourself for the time-travel!{colorText.END}")
-                    sleep(5)
+                    sleep(2)
                     return main(userArgs=userPassedArgs, optionalFinalOutcome_df=optionalFinalOutcome_df)
             elif pinOption in ["4"]:
                 prevMonitorOption = f"{configManager.myMonitorOptions}~" if len(configManager.myMonitorOptions) > 0 else ""
@@ -1897,7 +1918,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         else:
             return screenResults, saveResults
 
-@Halo(text='', spinner='dots')
+@PKHalo(text='', spinner='dots')
 def getPerformanceStats():
     """
     Fetch performance statistics from Morningstar.
@@ -1907,7 +1928,7 @@ def getPerformanceStats():
     """
     return mstarFetcher.fetchMorningstarStocksPerformanceForExchange()
 
-@Halo(text='', spinner='dots')
+@PKHalo(text='', spinner='dots')
 def getMFIStats(popOption):
     """
     Get MFI (Money Flow Index) statistics from Morningstar.
@@ -1926,7 +1947,7 @@ def getMFIStats(popOption):
                 )
     return screenResults
 
-@Halo(text='', spinner='dots')
+@PKHalo(text='', spinner='dots')
 def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, runOptionName=None):
     """
     Prepare final analysis results for intraday analysis mode.
@@ -2158,13 +2179,16 @@ def addOrRunPipedMenus():
         stockListParam = f" --stocklist {userPassedArgs.stocklist}" if userPassedArgs.stocklist else ""
         slicewindowParam = f" --slicewindow {userPassedArgs.slicewindow}" if userPassedArgs.slicewindow else ""
         fnameParam = f" --fname {resultsContentsEncoded}" if resultsContentsEncoded else ""
+        exit_param = " -e" #if userPassedArgs.exit else ''
+        ans_param = " -a Y" #if userPassedArgs.answerdefault else ''
         OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener with piped scanners. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} -a Y -e -o {scannerOptionQuoted}{requestingUser}{enableLog}{backtestParam}{runIntradayAnalysisParam}{enableTelegramMode}{stockListParam}{slicewindowParam}{fnameParam}{colorText.END}")
-        sleep(2)
+        if "RUNNER" not in os.environ.keys():
+            sleep(2)
         
         # Capture the output of the piped scan to get the final counts
         import subprocess
         result = subprocess.run(
-            f"{launcher} --systemlaunched -a Y -e -o {scannerOptionQuoted}{requestingUser}{enableLog}{backtestParam}{runIntradayAnalysisParam}{enableTelegramMode}{stockListParam}{slicewindowParam}{fnameParam}",
+            f"{launcher} --systemlaunched{ans_param}{exit_param} -o {scannerOptionQuoted}{requestingUser}{enableLog}{backtestParam}{runIntradayAnalysisParam}{enableTelegramMode}{stockListParam}{slicewindowParam}{fnameParam}",
             shell=True,
             capture_output=True,
             text=True
@@ -2218,22 +2242,13 @@ def describeUser():
     Returns:
         None
     """
+    return # Disable analytics for now
     if not configManager.enableUsageAnalytics:
         return
     service = PKAnalyticsService()
-    func_args = None
-    task = PKTask("Usage Analytics",
-                    long_running_fn=service.collectMetrics,
-                    long_running_fn_args=func_args)
-    task.total = 1
-    try:
-        # On Github CI, we may run out of memory because of saving results in
-        # shared multiprocessing dict.
-        PKScheduler.scheduleTasks([task],"Starting up...", showProgressBars=False,submitTaskAsArgs=False,timeout=600)
-    except Exception as e: # pragma: no cover
-        pass
+    service.collectMetrics(user=configManager.userid)
 
-@Halo(text='', spinner='dots')
+@PKHalo(text='', spinner='dots')
 def prepareGroupedXRay(backtestPeriod, backtest_df):
     """
     Prepare grouped X-Ray analysis from backtest data.
@@ -2314,6 +2329,10 @@ def prepareStocksForScreening(testing, downloadOnly, listStockCodes, indexOption
     """
     if not downloadOnly:
         updateMenuChoiceHierarchy()
+        ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
+        OutputControls().printOutput(colorText.FAIL
+                + "  [+] You chose: " + colorText.END + colorText.GREEN + f"{menuChoiceHierarchy}" + colorText.END
+            )
     indexOption = int(indexOption)
     if listStockCodes is None or len(listStockCodes) == 0:
         if indexOption >= 0 and indexOption <= 14:
@@ -2659,6 +2678,12 @@ def updateMenuChoiceHierarchy():
                     from pkscreener.classes.MenuOptions import level4_X_ChartPattern_MASignalMenuDict
                     if level4_key in level4_X_ChartPattern_MASignalMenuDict:
                         level4_text = level4_X_ChartPattern_MASignalMenuDict[level4_key]
+            elif level2_key == "7" and level3_key == "7":  # Chart Patterns
+                if hasattr(sys.modules[__name__], 'CANDLESTICK_DICT'):
+                    from pkscreener.classes.MenuOptions import CANDLESTICK_DICT
+                    if level4_key in CANDLESTICK_DICT:
+                        level4_text = CANDLESTICK_DICT[level4_key]
+                        selectedChoice["4"] = level4_key  # Update the selected choice to the actual pattern name for consistency in hierarchy
             elif level2_key == "6" and level3_key in ["7", "10"]:  # Lorenzian under Reversal
                 if hasattr(sys.modules[__name__], 'level4_X_Lorenzian_MenuDict'):
                     from pkscreener.classes.MenuOptions import level4_X_Lorenzian_MenuDict
@@ -2668,7 +2693,8 @@ def updateMenuChoiceHierarchy():
             if level4_text:
                 level4_text = level4_text.strip() #.split('(')[0].strip()
                 hierarchy_parts.append(level4_text)
-        
+            
+            level5_text = None
         # Join with " > " separator
         menuChoiceHierarchy = " > ".join(hierarchy_parts)
         
@@ -2686,7 +2712,7 @@ def updateMenuChoiceHierarchy():
     
     return menuChoiceHierarchy
 
-def saveScreenResultsEncoded(encodedText: None):
+def saveScreenResultsEncoded(encodedText: None, data_date=None):
     """
     Save encoded screen results to a temporary file.
     
@@ -2706,7 +2732,8 @@ def saveScreenResultsEncoded(encodedText: None):
             f.write(encodedText)
     except: # pragma: no cover
         pass
-    return f'{uuidFileName}~{PKDateUtilities.currentDateTime().strftime("%Y-%m-%d %H:%M:%S.%f%z").replace(" ","~")}'
+    report_date = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d %H:%M") if data_date is None else data_date
+    return f'{uuidFileName}~{report_date.replace(" ","~")}'
 
 def readScreenResultsDecoded(fileName=None):
     """
@@ -2912,10 +2939,11 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     addedList = []
     printableColumns = []
     lastReportDateTime = "Unknown"
-    
+    MAX_RESULTS_TO_SEND = 50
     if userPassedArgs.monitor is not None:
         return
     
+    data_date = f"{saveResults['Time'][-1]}" if len(saveResults) > 0 else None
     screenResults, saveResults = findPipedScannerOptionFromStdScanOptions(screenResults, saveResults, menuOption)
     
     if userPassedArgs.stocklist is not None and saved_screen_results is not None and show_saved_diff_results:
@@ -2942,7 +2970,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         common_df = screenResults[screenResults.index.isin(passedList)]
         addedList = list(set(passedList) - set(common_df.index))
     
-    MAX_ALLOWED = (configManager.maxdisplayresults if userPassedArgs.maxdisplayresults is None else (int(userPassedArgs.maxdisplayresults) if not testing else 1))
+    MAX_ALLOWED = MAX_RESULTS_TO_SEND # (configManager.maxdisplayresults if userPassedArgs.maxdisplayresults is None else (int(userPassedArgs.maxdisplayresults) if not testing else 1))
     tabulated_backtest_summary = ""
     tabulated_backtest_detail = ""
     recordDate = PKDateUtilities.tradingDate().strftime('%Y-%m-%d') if (userPassedArgs.backtestdaysago is None) else (PKDateUtilities.nthPastTradingDateStringFromFutureDate(int(userPassedArgs.backtestdaysago)))
@@ -2966,13 +2994,11 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     
     indexName = ""
     if runOptionName.startswith("P"):
-        indexName = f" for {INDICES_MAP[runOptionName.split('_')[-1]]}" if runOptionName is not None and len(runOptionName.split('_')) >= 4 and str(runOptionName.split('_')[-1]).isnumeric() and int(str(runOptionName.split('_')[-1])) <= int(list(INDICES_MAP.keys())[-2]) else ""
-    
-    # userPassedArgs.pipedtitle = f"{userPassedArgs.pipedtitle}{indexName}" if userPassedArgs.pipedtitle is not None else ""
-    
+        indexName = f" for {INDICES_MAP[runOptionName.split('_')[-1]]}" if runOptionName is not None and len(runOptionName.split('_')) >= 4 and str(runOptionName.split('_')[-1]).isnumeric() and int(str(runOptionName.split('_')[-1])) <= int(list(INDICES_MAP.keys())[-2]) else ""    
     result_count = len(screenResults) if screenResults is not None else 0
     final_count = result_count
     # BUILD THE REPORT TITLE WITH COUNTS
+    updateMenuChoiceHierarchy()
     if userPassedArgs and userPassedArgs.options and "|" in userPassedArgs.options:
         # For piped scans, use the menuChoiceHierarchy which already has counts
         reportTitle = menuChoiceHierarchy.strip()
@@ -2987,7 +3013,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
             else:
                 userPassedArgs.piped_results_counts.append(final_count)
             # Update the hierarchy to show the final count
-            updateMenuChoiceHierarchy()
+            # updateMenuChoiceHierarchy()
             reportTitle = menuChoiceHierarchy.strip()
     else:
         # For single scans, add count to the title
@@ -2998,14 +3024,20 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     reportTitle = reportTitle.replace(last_scan_name,'')
     reportTitle = f"{runOptionName} {'|' if len(str(runOptionName)) > 0 else ''}{reportTitle.strip()}{last_scan_name.strip()}"
     ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
+    record_backtest_base_date = f"{colorText.GREEN}  [+] For {recordDate}, {colorText.END}" if (userPassedArgs.backtestdaysago and int(userPassedArgs.backtestdaysago) > 0) else f"{colorText.FAIL}  [+] {colorText.END}"
     OutputControls().printOutput(
+        record_backtest_base_date+
         colorText.FAIL
-        + f"  [+] You chose: {reportTitle}"
+        + f"You chose: {reportTitle}"
         + (f" (Piped Scan Mode) [{userPassedArgs.pipedmenus}]" if (userPassedArgs is not None and userPassedArgs.pipedmenus is not None) else "")
         + colorText.END
         , enableMultipleLineOutput=True
     )
-    
+    PKAnalyticsService().send_event(f"{'Bot' if 'RUNNER' in os.environ.keys() else 'User'}_scan_completed", {
+        "scan_type": runOptionName,
+        "result_count": final_count,
+        "duration": round(time.time() - start_time, 2)
+    })
     pngName = f'PKS_{"IA_" if userPassedArgs is not None and userPassedArgs.runintradayanalysis else ""}{runOptionName}_{PKDateUtilities.currentDateTime().strftime("%d-%m-%y_%H.%M.%S")}'
     pngExtension = ".png"
     eligible = is_token_telegram_configured()
@@ -3025,7 +3057,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
             # The truth value of a Series is ambiguous.
             pass
         tabulated_results = colorText.miniTabulator().tabulate(
-            screenResults, headers="keys", tablefmt=colorText.No_Pad_GridFormat,
+            screenResults.head(MAX_RESULTS_TO_SEND), headers="keys", tablefmt=colorText.No_Pad_GridFormat,
             maxcolwidths=Utility.tools.getMaxColumnWidths(screenResults)
         ).encode("utf-8").decode(STD_ENCODING)
         copyScreenResults = screenResults.copy()
@@ -3046,7 +3078,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         saved_screen_results = screenResults
         try:
             console_results = colorText.miniTabulator().tabulate(
-                                    copyScreenResults, headers="keys", tablefmt=colorText.No_Pad_GridFormat,
+                                    copyScreenResults.head(MAX_RESULTS_TO_SEND), headers="keys", tablefmt=colorText.No_Pad_GridFormat,
                                     maxcolwidths=Utility.tools.getMaxColumnWidths(copyScreenResults)
                                 ).encode("utf-8").decode(STD_ENCODING)
             console_results = console_results
@@ -3054,8 +3086,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         except: # pragma: no cover
             console_results = tabulated_results
             printableColumns = screenResults.columns
-        resultsContentsEncoded = saveScreenResultsEncoded(encodedText=console_results)
-    
+        resultsContentsEncoded = saveScreenResultsEncoded(encodedText=console_results, data_date=data_date)        
     if userPassedArgs.stocklist is None:
         OutputControls().printOutput(f"{console_results}\n", enableMultipleLineOutput=True)
     else:
@@ -3076,14 +3107,14 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                 onlyInCurrent_df, headers="keys", tablefmt=colorText.No_Pad_GridFormat,
                 maxcolwidths=Utility.tools.getMaxColumnWidths(onlyInCurrent_df)
             ).encode("utf-8").decode(STD_ENCODING)
-            OutputControls().printOutput(f"\n  [+] {colorText.WARN}These were not found in the previous results at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}{colorText.WARN} (these are only in the current results at {colorText.END}{colorText.GREEN}{criteria_dateTime}{colorText.END}{colorText.WARN}):\n{colorText.END}{tabulated_onlyInCurrent_df}\n", enableMultipleLineOutput=True)
+            OutputControls().printOutput(f"\n  [+] {colorText.WARN}Following stocks were not found in the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}{colorText.WARN} (these are only in the scan results run at {colorText.END}{colorText.GREEN}{criteria_dateTime if data_date is None else data_date}{colorText.END}{colorText.WARN}):\n{colorText.END}{tabulated_onlyInCurrent_df}\n", enableMultipleLineOutput=True)
         if common_df is not None and not common_df.empty and len(common_df) > 0:
             common_df = common_df[printableColumns]
             tabulated_common_df = colorText.miniTabulator().tabulate(
                 common_df, headers="keys", tablefmt=colorText.No_Pad_GridFormat,
                 maxcolwidths=Utility.tools.getMaxColumnWidths(common_df)
             ).encode("utf-8").decode(STD_ENCODING)
-            OutputControls().printOutput(f"\n  [+] {colorText.WARN}These were common between the previous results at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}{colorText.WARN} and the current results at {colorText.END}{colorText.GREEN}{criteria_dateTime}{colorText.END}{colorText.WARN}):\n{colorText.END}{tabulated_common_df}\n", enableMultipleLineOutput=True)
+            OutputControls().printOutput(f"\n  [+] {colorText.WARN}Following were common between the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}{colorText.WARN} and the scan results run at {colorText.END}{colorText.GREEN}{criteria_dateTime if data_date is None else data_date}{colorText.END}{colorText.WARN}):\n{colorText.END}{tabulated_common_df}\n", enableMultipleLineOutput=True)
         if len(addedList) > 0:
             if resultsContentsDecoded is not None:
                 reportLines = resultsContentsDecoded.splitlines(keepends=True)
@@ -3097,10 +3128,11 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                     if shouldKeep:
                         filteredReportLines.append(line)
                 resultsContentsDecoded = "".join(filteredReportLines)
-                OutputControls().printOutput(f"\n  [+] {colorText.WARN}These may have been newly added in the previous results at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}{colorText.WARN} and were not found in the current results at {colorText.END}{colorText.GREEN}{criteria_dateTime}{colorText.END}{colorText.WARN}):\n{colorText.END}{resultsContentsDecoded}\n", enableMultipleLineOutput=True)
+                OutputControls().printOutput(f"\n  [+] {colorText.WARN}Following are new additions in the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}{colorText.WARN} and were not found in the scan results run at {colorText.END}{colorText.GREEN}{criteria_dateTime}{colorText.END}{colorText.WARN}):\n{colorText.END}{resultsContentsDecoded}\n", enableMultipleLineOutput=True)
         else:
-            OutputControls().printOutput(f"\n  [+] {colorText.WARN}No new stock may have been added in the previous results at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}", enableMultipleLineOutput=True)
-    
+            OutputControls().printOutput(f"\n  [+] {colorText.WARN}No new stock may have been added in the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}", enableMultipleLineOutput=True)
+    if resultsContentsEncoded is not None:
+        userPassedArgs.fname = resultsContentsEncoded
     criteria_dateTime = None
     _, reportNameInsights = getBacktestReportFilename(
         sortKey="Date", optionalName="Insights"
@@ -3271,7 +3303,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                                 )
                                 os.remove(pngName + backtestExtension)
                         except Exception as e:  # pragma: no cover
-                            default_logger().debug(e, exc_info=True)
+                            default_logger().debug(f"globals.printNotifySaveScreenedResults: {e}", exc_info=True)
                             pass
                     else:
                         tabulateBacktestResults(saveResults)
@@ -3360,7 +3392,7 @@ def sendKiteBasketOrderReviewDetails(saveResultsTrimmed, runOptionName, caption,
             pass
     return kite_file_path, kite_caption
 
-@Halo(text='', spinner='dots')
+@PKHalo(text='', spinner='dots')
 def prepareGrowthOf10kResults(saveResults, selectedChoice, menuChoiceHierarchy, testing, user, pngName, pngExtension, eligible):
     """
     Prepare Growth of 10k portfolio results for display.
@@ -3538,7 +3570,7 @@ def sendQuickScanResult(menuChoiceHierarchy, user, tabulated_results, markdown_r
             )
             os.remove(pngName + pngExtension)
     except Exception as e:  # pragma: no cover
-        default_logger().debug(e, exc_info=True)
+        default_logger().debug(f"globals.sendQuickScanResult: {e}", exc_info=True)
         pass
 
 def reformatTable(summaryText, headerDict, colored_text, sorting=True):
@@ -3650,7 +3682,9 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
             + colorText.END
         )
         if not userPassedArgs.download:
-            OutputControls().printOutput(colorText.WARN
+            needsCalc = userPassedArgs is not None and userPassedArgs.backtestdaysago is not None
+            pastDate_warning = f"  [+] [Quick Backtest Mode for {colorText.WARN}{PKDateUtilities.nthPastTradingDateStringFromFutureDate(int(userPassedArgs.backtestdaysago) if needsCalc else 0)}{colorText.END} ]\n" if needsCalc else ""
+            OutputControls().printOutput(f"{pastDate_warning}"+colorText.WARN
                 + f"  [+] Starting {'Stock' if menuOption not in ['C'] else 'Intraday'} {'Screening' if menuOption=='X' else ('Analysis' if menuOption == 'C' else 'Look-up' if menuOption in ['F'] else 'Backtesting.')}. Press Ctrl+C to stop!"
                 + colorText.END
             )
@@ -3758,9 +3792,9 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
 
     if result is not None and len(result) >=1 and criteria_dateTime is None:
         if userPassedArgs is not None and userPassedArgs.backtestdaysago is not None:
-            criteria_dateTime = result[2].copy().index[-1-int(userPassedArgs.backtestdaysago)]
+            criteria_dateTime = result[2].copy().index[int(userPassedArgs.backtestdaysago)]
         else:
-            criteria_dateTime = result[2].copy().index[-1] if userPassedArgs.slicewindow is None else datetime.strptime(userPassedArgs.slicewindow.replace("'",""),"%Y-%m-%d %H:%M:%S.%f%z")
+            criteria_dateTime = result[2].copy().index[0] if userPassedArgs.slicewindow is None else datetime.strptime(userPassedArgs.slicewindow.replace("'",""),"%Y-%m-%d %H:%M:%S.%f%z")
         localtz = datetime.now(UTC).astimezone().tzinfo
         exchangeTz = PKDateUtilities.currentDateTime().astimezone().tzinfo
         if localtz != exchangeTz:

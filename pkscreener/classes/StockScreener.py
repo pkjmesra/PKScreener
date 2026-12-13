@@ -51,16 +51,23 @@ class StockScreener:
         self.isTradingTime = PKDateUtilities.isTradingTime()
         self.configManager = None
 
-    def setupLogger(self, log_level):
-        if log_level > 0:
-            os.environ["PKDevTools_Default_Log_Level"] = str(log_level)
-        log.setup_custom_logger(
-            "pkscreener",
-            log_level,
-            trace=False,
-            log_file_path="pkscreener-logs.txt",
-            filter=None,
-        )
+    def setupLogger(self, logLevel, hostRef, stock):
+        # Setup logger in child process
+        from PKDevTools.classes import log as pklog
+        import logging
+        # Ensure child process has proper logging
+        if logLevel == logging.NOTSET and os.environ.get("PKDevTools_Default_Log_Level") == "10":
+            logLevel = logging.DEBUG
+        
+        # Re-setup logger for this child process if needed
+        if logLevel > logging.NOTSET:
+            pklog.setup_custom_logger(
+                "pkscreener",
+                levelname=logLevel,
+                trace=False,
+                log_file_path=None,  # Let the main process handle file output
+                selective_debug= False if "PK_DEBUG_ALL" in os.environ.keys() else True
+            )
 
     # @tracelog
     def screenStocks(
@@ -110,7 +117,7 @@ class StockScreener:
             any(prefix in stock_upper for prefix in INVALID_STOCK_PREFIXES)):
             return None
         
-        self.setupLogger(log_level=logLevel)
+        self.setupLogger(logLevel, hostRef, stock_upper)
         configManager = hostRef.configManager
         self.configManager = configManager
         screeningDictionary, saveDictionary = self.initResultDictionaries()
@@ -228,11 +235,12 @@ class StockScreener:
                 else:
                     raise ScreeningStatistics.EligibilityConditionNotMet("Bid/Ask Eligibility Not met.")
             # hostRef.default_logger.info(f"Will pre-process data:\n{data.tail(10)}")
+            data = data.rename(columns=str.lower)
             fullData, processedData, data = self.getCleanedDataForDuration(backtestDuration, portfolio, screeningDictionary, saveDictionary, configManager, screener, data)
             if "RUNNER" not in os.environ.keys() and backtestDuration == 0 and configManager.calculatersiintraday:
                 if (intraday_data is not None and not intraday_data.empty):
                     intraday_fullData, intraday_processedData = screener.preprocessData(
-                        intraday_data, daysToLookback=configManager.effectiveDaysToLookback
+                        intraday_data, daysToLookback=configManager.effectiveDaysToLookback, recentDaysToDiscard=backtestDuration
                     )
                     # Match the index length and values length
                     fullData = fullData.head(len(intraday_fullData))
@@ -328,7 +336,7 @@ class StockScreener:
                 hasMASignalFilter = False
                 priceCrossed = False
 
-                isValidityCheckMet = self.performValidityCheckForExecuteOptions(executeOption,screener,fullData,screeningDictionary,saveDictionary,processedData,configManager,maLength,intraday_data)
+                isValidityCheckMet = self.performValidityCheckForExecuteOptions(stock, hostRef, executeOption, screener, fullData, screeningDictionary, saveDictionary, processedData, configManager, maLength, intraday_data)
                 if not isValidityCheckMet:
                     return returnLegibleData("Validity Check not met!")
                 isShortTermBullish = (executeOption == 11 and isValidityCheckMet)
@@ -378,7 +386,13 @@ class StockScreener:
                     if not isValidRsi:
                         return returnLegibleData(f"isValidRsi:{isValidRsi}")
                 elif executeOption == 6:
-                    if reversalOption == 10:
+                    if reversalOption == 11:
+                        hasRSIDivergence = screener.findRSIDivergence(processedData,
+                                                                       screeningDictionary,
+                                                                       saveDictionary) # 1 =Bullish, 2 =Bearish, 3 = Either
+                        if not hasRSIDivergence:
+                            return returnLegibleData(f"hasRSIDivergence:{hasRSIDivergence}")
+                    elif reversalOption == 10:
                         hasRSIMAReversal = screener.findRSICrossingMA(processedData,
                                                                       screeningDictionary,
                                                                       saveDictionary,
@@ -466,13 +480,13 @@ class StockScreener:
                             return returnLegibleData(f"hasBbandsSqz:{hasBbandsSqz}")
                     elif respChartPattern == 7:
                         try:
+                            from pkscreener.classes.MenuOptions import CANDLESTICK_DICT
                             filterPattern = None
                             if str(maLength) != "0":
-                                from pkscreener.classes.MenuOptions import CANDLESTICK_DICT
                                 filterPattern = CANDLESTICK_DICT[str(maLength)]
                         except: # pragma: no cover
                             pass
-                        if "Cup and Handle" in filterPattern:
+                        if (filterPattern is not None and "Cup and Handle" in filterPattern) or CANDLESTICK_DICT.get(insideBarToLookback,"") == "Cup and Handle":
                             isCandlePattern,_ = screener.find_cup_and_handle(fullData,saveDictionary,screeningDictionary,int(maLength))
                         else:
                             isCandlePattern = candlePatterns.findPattern(
@@ -722,7 +736,7 @@ class StockScreener:
                                 onlyMF=(executeOption == 21 and reversalOption in [5,6]),
                                 hostData=data,
                                 exchangeName=exchangeName,
-                                downloadOnly=downloadOnly
+                                downloadOnly=(downloadOnly or ("RUNNER" in os.environ.keys() and executeOption == 0 and PKDateUtilities.currentDateTime().weekday() >= 5))
                             )
                             hostRef.objectDictionaryPrimary[stock] = data.to_dict("split")
                         if userArgs is not None and userArgs.usertag is not None and "VCP" in userArgs.usertag:
@@ -745,28 +759,28 @@ class StockScreener:
             # Capturing Ctr+C Here isn't a great idea
             pass
         except StockDataEmptyException as e: # pragma: no cover
-            if data is None or (data is not None and not data.isnull().values.all(axis=0)[0]):
-                hostRef.default_logger.debug(f"StockDataEmptyException:{stock}: {e}", exc_info=True)
+            # if data is None or (data is not None and not data.isnull().values.all(axis=0)[0]):
+            #     hostRef.default_logger.debug(f"StockDataEmptyException:{stock}: {e}", exc_info=True)
             pass
         except ScreeningStatistics.EligibilityConditionNotMet as e: # pragma: no cover
-            if userArgsLog:
-                hostRef.default_logger.debug(f"EligibilityConditionNotMet:{stock}: {e}", exc_info=True)
+            # if userArgsLog:
+            #     hostRef.default_logger.debug(f"EligibilityConditionNotMet:{stock}: {e}", exc_info=True)
             pass
         except ScreeningStatistics.NotNewlyListed as e: # pragma: no cover
-            if userArgsLog:
-                hostRef.default_logger.debug(f"NotNewlyListed:{stock}: {e}", exc_info=True)
+                # if userArgsLog:
+                #     hostRef.default_logger.debug(f"NotNewlyListed:{stock}: {e}", exc_info=True)
             pass
         except ScreeningStatistics.NotAStageTwoStock as e: # pragma: no cover
-            if userArgsLog:
-                hostRef.default_logger.debug(f"NotAStageTwoStock:{stock}: {e}", exc_info=True)
+            # if userArgsLog:
+            #     hostRef.default_logger.debug(f"NotAStageTwoStock:{stock}: {e}", exc_info=True)
             pass
         except ScreeningStatistics.NotEnoughVolumeAsPerConfig as e: # pragma: no cover 
-            if userArgsLog:
-                hostRef.default_logger.debug(f"NotEnoughVolumeAsPerConfig:{stock}: {e}", exc_info=True)
+            # if userArgsLog:
+            #     hostRef.default_logger.debug(f"NotEnoughVolumeAsPerConfig:{stock}: {e}", exc_info=True)
             pass
         except ScreeningStatistics.DownloadDataOnly as e: # pragma: no cover
-            if userArgsLog:
-                hostRef.default_logger.debug(f"DownloadDataOnly:{stock}: {e}", exc_info=True)
+            # if userArgsLog:
+            #     hostRef.default_logger.debug(f"DownloadDataOnly:{stock}: {e}", exc_info=True)
             try:
                 data = hostRef.objectDictionaryPrimary.get(stock)
                 if data is not None:
@@ -807,8 +821,8 @@ class StockScreener:
                 pass
             pass
         except ScreeningStatistics.LTPNotInConfiguredRange as e: # pragma: no cover
-            if userArgsLog:
-                hostRef.default_logger.debug(f"LTPNotInConfiguredRange:{stock}: {e}", exc_info=True)
+                # if userArgsLog:
+                #     hostRef.default_logger.debug(f"LTPNotInConfiguredRange:{stock}: {e}", exc_info=True)
             pass
         except KeyError as e: # pragma: no cover
             if userArgsLog:
@@ -819,23 +833,23 @@ class StockScreener:
                 hostRef.default_logger.debug(f"OSError:{stock}: {e}", exc_info=True)
             pass
         except Exception as e:  # pragma: no cover
-            if userArgsLog:
-                hostRef.default_logger.debug(f"Exception:{stock}: {e}", exc_info=True)
-            if testbuild or printCounter:
-                import traceback
-                traceback.print_exc()
-                OutputControls().printOutput(e)
-                OutputControls().printOutput(
-                    colorText.FAIL
-                    + (
-                        "\n  [+] Exception Occured while Screening %s! Skipping this stock.."
-                        % stock
-                    )
-                    + colorText.END
+            if hostRef.default_logger:
+                hostRef.default_logger.error(f"Exception:{stock}: {e}", exc_info=True)
+            # if testbuild or printCounter:
+            import traceback
+            traceback.print_exc()
+            OutputControls().printOutput(e)
+            OutputControls().printOutput(
+                colorText.FAIL
+                + (
+                    "\n  [+] Exception Occured while Screening %s! Skipping this stock.."
+                    % stock
                 )
+                + colorText.END
+            )
         return None
 
-    def performValidityCheckForExecuteOptions(self,executeOption,screener,fullData,screeningDictionary,saveDictionary,processedData,configManager,subMenuOption=3,intraday_data=None):
+    def performValidityCheckForExecuteOptions(self,stock,hostRef,executeOption,screener,fullData,screeningDictionary,saveDictionary,processedData,configManager,subMenuOption=3,intraday_data=None):
         isValid = True
         if executeOption not in [11,12,13,14,15,16,17,18,19,20,23,24,25,27,28,30,31,32,33,34,35,36,37,38,39,42,43,44,45,46,47,48,49]:
             return True
@@ -877,9 +891,27 @@ class StockScreener:
             isValid = screener.findATRCross(processedData,saveDictionary, screeningDictionary)
         elif executeOption == 28:
             isValid = screener.findHigherBullishOpens(processedData)
-        elif executeOption == 30: # findBuySellSignalsFromATRTrailing # findATRTrailingStops
-            isValid = screener.findATRTrailingStops(fullData,sensitivity=configManager.atrTrailingStopSensitivity, atr_period=configManager.atrTrailingStopPeriod,ema_period=configManager.atrTrailingStopEMAPeriod,buySellAll=subMenuOption,saveDict=saveDictionary,screenDict=screeningDictionary)
-        elif executeOption == 31: # findBuySellSignalsFromATRTrailing # findATRTrailingStops
+        elif executeOption == 30:
+            isValid, _ = screener.findATRTrailingStops(
+                                fullData,
+                                sensitivity=configManager.atrTrailingStopSensitivity,
+                                atr_period=configManager.atrTrailingStopPeriod,
+                                ema_period=configManager.atrTrailingStopEMAPeriod,
+                                buySellAll=subMenuOption,
+                                saveDict=saveDictionary,
+                                screenDict=screeningDictionary,
+                                use_scoring=True,
+                                min_confidence=configManager.atrTrailingStopMinimumConfidencePercentage,
+                                consecutive_confirmation_bars=configManager.atrTrailingStopConsecutiveConfirmationBars,
+                                volume_confirmation=configManager.atrTrailingStopVolumeConfirmation,
+                                buy_threshold=configManager.atrTrailingStopBuyThreshold,
+                                sell_threshold=configManager.atrTrailingStopSellThreshold,
+                                min_bars_between_signals=configManager.atrTrailingStopMinBarsBetweenSignals,
+                                min_bars_between_sell_signals=0,
+                                min_strength_for_confirmation=configManager.atrTrailingStopMinStrengthForConfirmation,
+                                stock_name=stock
+                            )
+        elif executeOption == 31:
             isValid = screener.findHighMomentum(processedData,strict=(subMenuOption==1))
         elif executeOption == 32: # findIntradayOpenSetup
             isValid = screener.findIntradayOpenSetup(processedData,intraday_data,saveDictionary,screeningDictionary,buySellAll=subMenuOption)
@@ -917,7 +949,7 @@ class StockScreener:
         elif executeOption == 48:
             isValid = screener.find10DaysHighBreakout(fullData, screeningDictionary, saveDictionary)
         elif executeOption == 49:
-            isValid = screener.find52WeekHighApproachingBreakout(fullData, screeningDictionary, saveDictionary)
+            isValid = screener.findApproaching52WeekHigh(fullData, screeningDictionary, saveDictionary)
         return isValid        
                     
     def performBasicVolumeChecks(self, executeOption, volumeRatio, screeningDictionary, saveDictionary, processedData, configManager, screener):
@@ -946,7 +978,7 @@ class StockScreener:
                 )
         if not isLtpValid:
             raise ScreeningStatistics.LTPNotInConfiguredRange
-        if configManager.stageTwo and not verifyStageTwo and (executeOption > 0 and executeOption not in [29]):
+        if configManager.stageTwo and not verifyStageTwo and (executeOption > 0 and executeOption not in [29,30]):
             raise ScreeningStatistics.NotAStageTwoStock
 
     def updateStock(self, stock, screeningDictionary, saveDictionary, executeOption=0,exchangeName='INDIA',userArgs=None):
@@ -984,43 +1016,6 @@ class StockScreener:
         fullData = None
         processedData = None
         
-        # Helper function to ensure datetime index with newest-first order
-        def ensure_newest_first(df):
-            """Ensure DataFrame has datetime index sorted newest first."""
-            if df is None or df.empty:
-                return df
-            
-            df_copy = df.copy()
-            
-            # Try to get datetime index
-            if not isinstance(df_copy.index, pd.DatetimeIndex):
-                # Try to convert index to datetime
-                try:
-                    # Check if index is the date column name
-                    if df_copy.index.name and 'date' in df_copy.index.name.lower():
-                        df_copy.index = pd.to_datetime(df_copy.index, errors='coerce')
-                    elif 'Date' in df_copy.columns:
-                        df_copy.set_index('Date', inplace=True)
-                        df_copy.index = pd.to_datetime(df_copy.index, errors='coerce')
-                    else:
-                        # Try to find any date-like column
-                        for col in df_copy.columns:
-                            if 'date' in col.lower() or 'time' in col.lower():
-                                df_copy.set_index(col, inplace=True)
-                                df_copy.index = pd.to_datetime(df_copy.index, errors='coerce')
-                                break
-                except Exception:
-                    pass
-            
-            # Remove rows with NaT index
-            df_copy = df_copy[~df_copy.index.isna()]
-            
-            # Sort newest first (descending)
-            if not df_copy.empty:
-                df_copy = df_copy.sort_index(ascending=False)
-            
-            return df_copy
-        
         ohlc_dict = {
             "open": 'first',
             "high": 'max',
@@ -1029,13 +1024,11 @@ class StockScreener:
             'Adj Close': 'last',
             "volume": 'sum'
         }
-        
+        if 'Adj Close' not in data.columns:
+            data['Adj Close'] = data['close']
         candleDuration = self.configManager.candleDurationInt
         candleDurationFrequency = self.configManager.candleDurationFrequency
         durationFrequency = "T" if candleDurationFrequency == "m" else ("H" if candleDurationFrequency == "h" else ("M" if candleDurationFrequency == "mo" else ("W" if candleDurationFrequency == "wk" else "T")))
-        
-        # Ensure input data is newest-first before resampling
-        data = ensure_newest_first(data)
         
         if int(candleDuration) >= 1 and (candleDurationFrequency in ["m", "h", "mo", "wk"]):
             data = data.resample(f'{candleDuration}{durationFrequency}', offset='15min').agg(ohlc_dict)
@@ -1045,7 +1038,7 @@ class StockScreener:
         
         if backtestDuration == 0:
             fullData, processedData = screener.preprocessData(
-                data, daysToLookback=configManager.effectiveDaysToLookback
+                data, daysToLookback=configManager.effectiveDaysToLookback, recentDaysToDiscard=backtestDuration
             )
             if processedData.empty:
                 raise StockDataEmptyException(f"Empty processedData with data length ({len(data)})")
@@ -1074,23 +1067,10 @@ class StockScreener:
                     )
                 
                 fullData, processedData = screener.preprocessData(
-                    inputData, daysToLookback=configManager.daysToLookback
+                    inputData, daysToLookback=configManager.daysToLookback, recentDaysToDiscard=backtestDuration
                 )
                 
-                # Ensure processed data is newest-first
-                if fullData is not None and not fullData.empty:
-                    fullData = ensure_newest_first(fullData)
-                if processedData is not None and not processedData.empty:
-                    processedData = ensure_newest_first(processedData)
-                
                 data = data_descending
-        
-        # Final assurance that all returns are newest-first
-        data = ensure_newest_first(data)
-        if fullData is not None:
-            fullData = ensure_newest_first(fullData)
-        if processedData is not None:
-            processedData = ensure_newest_first(processedData)
         
         return fullData, processedData, data
 
@@ -1252,12 +1232,12 @@ class StockScreener:
                 index_data = hostData["index"]
                 
                 # Parse index to datetime with robust format handling
-                parsed_index = []
-                for idx in index_data:
-                    parsed_idx = parse_mixed_date(idx)
-                    parsed_index.append(parsed_idx)
+                # parsed_index = []
+                # for idx in index_data:
+                #     parsed_idx = parse_mixed_date(idx)
+                #     parsed_index.append(parsed_idx)
                 
-                data = pd.DataFrame(hostData["data"], columns=columns, index=parsed_index)
+                data = pd.DataFrame(hostData["data"], columns=columns, index=index_data)
                 
             except (ValueError, AssertionError) as e:
                 excLookingFor = " columns passed, passed data had "
@@ -1267,7 +1247,7 @@ class StockScreener:
                     while num_diff > 0:
                         columns.append(f"temp{num_diff}")
                         num_diff -= 1
-                    data = pd.DataFrame(hostData["data"], columns=columns, index=parsed_index)
+                    data = pd.DataFrame(hostData["data"], columns=columns, index=index_data)
                 else:
                     hostRef.default_logger.debug(e, exc_info=True)
         
@@ -1285,38 +1265,38 @@ class StockScreener:
                 
                 # If Date is a column, parse and set as index
                 if 'Date' in data.columns:
-                    data['Date'] = data['Date'].apply(parse_mixed_date)
+                    # data['Date'] = data['Date'].apply(parse_mixed_date)
                     data.set_index("Date", inplace=True)
                 
                 # CRITICAL: Ensure newest-first order
-                data = ensure_newest_first(data)
+                # data = ensure_newest_first(data)
                 
-                # Log date range for debugging (only for first few stocks to avoid spam)
-                if hasattr(hostRef, '_data_date_logged_count'):
-                    hostRef._data_date_logged_count = getattr(hostRef, '_data_date_logged_count', 0) + 1
-                else:
-                    hostRef._data_date_logged_count = 1
+                # # Log date range for debugging (only for first few stocks to avoid spam)
+                # if hasattr(hostRef, '_data_date_logged_count'):
+                #     hostRef._data_date_logged_count = getattr(hostRef, '_data_date_logged_count', 0) + 1
+                # else:
+                #     hostRef._data_date_logged_count = 1
                 
-                if hostRef._data_date_logged_count <= 3 and not data.empty:
-                    latest_date = data.index[0]
-                    oldest_date = data.index[-1]
-                    hostRef.default_logger.info(f"Data date range for {stock}: {oldest_date} to {latest_date} ({len(data)} rows) - NEWEST FIRST")
+                # if hostRef._data_date_logged_count <= 3 and not data.empty:
+                #     latest_date = data.index[0]
+                #     oldest_date = data.index[-1]
+                #     hostRef.default_logger.info(f"Data date range for {stock}: {oldest_date} to {latest_date} ({len(data)} rows) - NEWEST FIRST")
                     
             except Exception as e:
                 hostRef.default_logger.debug(f"Error parsing date index: {e}", exc_info=True)
                 # Fallback: try to sort if possible
-                if data is not None and not data.empty:
-                    try:
-                        data = ensure_newest_first(data)
-                    except Exception:
-                        pass
+                # if data is not None and not data.empty:
+                #     try:
+                #         data = ensure_newest_first(data)
+                #     except Exception:
+                #         pass
         
         # Cache the data if needed
         if ((shouldCache and not self.isTradingTime and (hostData is None or hostDataLength == 0)) or downloadOnly) or (shouldCache and hostData is None):
             if start is None or start == lastTradingDate and data is not None:
                 # Ensure data is in oldest-first order for storage (consistent with existing format)
                 data_for_storage = data.sort_index(ascending=True) if data is not None and not data.empty else data
-                objectDictionary[stock] = data_for_storage.to_dict("split")
+                objectDictionary[stock] = data_for_storage.to_dict("split") if data_for_storage is not None else None
             if downloadOnly:
                 with hostRef.processingResultsCounter.get_lock():
                     hostRef.processingResultsCounter.value += 1

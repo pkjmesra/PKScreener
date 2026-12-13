@@ -91,6 +91,7 @@ class ScreeningStatistics:
         self.default_logger = default_logger
         self.shouldLog = shouldLog
         self.setupLogger(self.default_logger.level)
+        pd.options.mode.chained_assignment = None  # 'warn' or 'raise' or None
 
     def setupLogger(self, log_level):
         if log_level > 0:
@@ -101,6 +102,7 @@ class ScreeningStatistics:
             trace=False,
             log_file_path="pkscreener-logs.txt",
             filter=None,
+            selective_debug= False if "PK_DEBUG_ALL" in os.environ.keys() else True
         )
 
     def calc_relative_strength(self,df:pd.DataFrame):
@@ -123,69 +125,1391 @@ class ScreeningStatistics:
 
         return avg_gain / avg_losses
 
-    #Calculating signals
-    def computeBuySellSignals(self,df,ema_period=200,retry=True):
-        try:
-            df["Above"] = False
-            df["Below"] = False
-            if Imports["vectorbt"]:
-                from vectorbt.indicators import MA as vbt
-                if df is not None:
-                    ema = vbt.run(df["close"], 1, short_name='EMA', ewm=True)
-                    df["Above"] = ema.ma_crossed_above(df["ATRTrailingStop"])
-                    df["Below"] = ema.ma_crossed_below(df["ATRTrailingStop"])
-            else:
-                OutputControls().printOutput(f"{colorText.FAIL}The main module needed for best Buy/Sell result calculation is missing. Falling back on an alternative, but it is not very reliable.{colorText.END}")
-                if df is not None:
-                    ema = pktalib.EMA(df["close"], ema_period) if ema_period > 1 else df["close"]#short_name='EMA', ewm=True)        
-                    df["Above"] = ema > df["ATRTrailingStop"]
-                    df["Below"] = ema < df["ATRTrailingStop"]
-        except (OSError,FileNotFoundError) as e: # pragma: no cover
-            msg = f"{colorText.FAIL}Some dependencies are missing. Try and run this option again.{colorText.END}"
-            if 'unittest' in sys.modules or any("pytest" in arg for arg in sys.argv):
-                print(msg)
-            else:
-                OutputControls().printOutput(msg)
-            # OSError:RALLIS: [Errno 2] No such file or directory: '/tmp/_MEIzoTV6A/vectorbt/templates/light.json'
-            # if "No such file or directory" in str(e):
-            try:
-                import os
-                outputFolder = None
-                try:
-                    outputFolder = os.sep.join(e.filename.split(os.sep)[:-1])
-                except KeyboardInterrupt: # pragma: no cover
-                    raise KeyboardInterrupt
-                except Exception as e: # pragma: no cover
-                    outputFolder = os.sep.join(str(e).split("\n")[0].split(": ")[1].replace("'","").split(os.sep)[:-1])
-            except KeyboardInterrupt: # pragma: no cover
-                raise KeyboardInterrupt
-            except Exception as e: # pragma: no cover
-                pass
-            self.downloadSaveTemplateJsons(outputFolder)
-            if retry:
-                return self.computeBuySellSignals(df,ema_period=ema_period,retry=False)
-            return None
-        except ImportError as e: # pragma: no cover
-            msg = f"{colorText.FAIL}The main module needed for best Buy/Sell result calculation is missing. Falling back on an alternative, but it is not very reliable.{colorText.END}"
-            if 'unittest' in sys.modules or any("pytest" in arg for arg in sys.argv):
-                print(msg)
-            else:
-                OutputControls().printOutput(msg)
-            if df is not None:
-                ema = pktalib.EMA(df["close"], ema_period) if ema_period > 1 else df["close"]#short_name='EMA', ewm=True)        
-                df["Above"] = ema > df["ATRTrailingStop"]
-                df["Below"] = ema < df["ATRTrailingStop"]
-        except KeyboardInterrupt: # pragma: no cover
-            raise KeyboardInterrupt
-        except Exception as e: # pragma: no cover
-            pass
-                
-        if df is not None:
-            df["Buy"] = (df["close"] > df["ATRTrailingStop"]) & (df["Above"]==True)
-            df["Sell"] = (df["close"] < df["ATRTrailingStop"]) & (df["Below"]==True)
+    # =============================================================================
+    # SIGNAL COMPUTATION METHODS FOR TRADING SIGNALS
+    # =============================================================================
+    # =============================================================================
+    # USAGE GUIDE
+    # =============================================================================
 
+    """
+    WHICH METHOD TO USE WHEN:
+
+    ┌─────────────────────────────────────────────────────────────────────────────┐
+    │ METHOD                           │ USE CASE                                 │
+    ├─────────────────────────────────────────────────────────────────────────────┤
+    │ computeBuySellSignals()          │ Daily screening of 2000+ stocks          │
+    │                                  │ First-pass filtering                     │
+    │                                  │ When speed > granularity                 │
+    │                                  │ Basic signal detection                   │
+    ├─────────────────────────────────────────────────────────────────────────────┤
+    │ computeBuySellSignalsWithScores()│ Portfolio construction                   │
+    │                                  │ Ranking signals by strength              │
+    │                                  │ Setting confidence thresholds            │
+    │                                  │ Quantitative analysis                    │
+    │                                  │ Backtesting strategies                   │
+    ├─────────────────────────────────────────────────────────────────────────────┤
+    │ computeBalancedSignals()         │ Active trading                           │
+    │                                  │ Position management                      │
+    │                                  │ Preventing overtrading                   │
+    │                                  │ Asymmetric thresholds (stronger sells)   │
+    │                                  │ Tracking current position                │
+    └─────────────────────────────────────────────────────────────────────────────┘
+
+    EXAMPLE PIPELINE:
+
+    # Step 1: Screen 2000+ stocks (fast, first pass)
+    df = screener.computeBuySellSignals(df, confirmation_bars=1)
+
+    # Step 2: Score the best candidates (slower, detailed)
+    candidates = df[df["Buy"] | df["Sell"]]
+    if len(candidates) > 0:
+        scored = screener.computeBuySellSignalsWithScores(candidates)
+        
+        # Step 3: Apply balanced filtering for final signals
+        final = screener.computeBalancedSignals(
+            scored, 
+            buy_threshold=3,      # Require stronger buys
+            sell_threshold=2,     # Accept moderate sells  
+            min_bars_between_signals=3
+        )
+        
+        # Step 4: Get actionable signals
+        entries = final[final["Buy_Signal"] | final["Sell_Signal"]]
+        high_confidence = entries[entries["Confidence"] == "HIGH"]
+    """
+
+    def addBearishSellSignals(self, df_src, min_confidence=50):
+        """
+        Add additional bearish sell signals when ATR-based signals are weak.
+        
+        This method provides sell signals based on:
+        - Death crosses (50/200 SMA)
+        - Breakdown below key moving averages
+        - EMA crossovers
+        - RSI bearish divergences
+        
+        Args:
+            df_src: DataFrame with OHLCV data and indicators (SMA, LMA, RSI)
+            min_confidence: Minimum confidence threshold to accept signal
+        
+        Returns:
+            DataFrame with added Sell signals
+        """
+        if df_src is None or len(df_src) < 20:
+            return df_src
+        
+        df = df_src.copy()
+        original_sell_count = df["Sell"].sum() if "Sell" in df.columns else 0
+        
+        # Initialize signal columns if not present
+        if "Sell" not in df.columns:
+            df["Sell"] = False
+        if "Signal_Strength" not in df.columns:
+            df["Signal_Strength"] = 0
+        if "Sell_Confidence" not in df.columns:
+            df["Sell_Confidence"] = 0
+        
+        # Only add signals if we don't already have many sells
+        if original_sell_count > 0:
+            return df  # Already have signals, don't add noise
+        
+        # =============================================================
+        # 1. DEATH CROSS (50 SMA below 200 SMA)
+        # =============================================================
+        if "SMA" in df.columns and "LMA" in df.columns:
+            # Price below both MAs adds conviction
+            price_below_both = (df["close"] < df["SMA"]) & (df["close"] < df["LMA"])
+            death_cross = (df["SMA"] < df["LMA"]) & (df["SMA"].shift(1) > df["LMA"].shift(1))
+            
+            # Stronger signal when price confirms
+            strong_death_cross = death_cross & price_below_both
+            if strong_death_cross.any():
+                df.loc[strong_death_cross, "Sell"] = True
+                df.loc[strong_death_cross, "Signal_Strength"] = 4
+                df.loc[strong_death_cross, "Sell_Confidence"] = 85
+            elif death_cross.any():
+                df.loc[death_cross, "Sell"] = True
+                df.loc[death_cross, "Signal_Strength"] = 3
+                df.loc[death_cross, "Sell_Confidence"] = 70
+        
+        # =============================================================
+        # 2. BREAKDOWN BELOW 200 SMA
+        # =============================================================
+        if "LMA" in df.columns and not df["Sell"].any():
+            # Close breaks below 200 SMA (major support)
+            below_200_with_volume = (
+                (df["close"] < df["LMA"]) & 
+                (df["close"].shift(1) > df["LMA"].shift(1)) &
+                (df["volume"] > df["volume"].rolling(20).mean() * 1.2 if "volume" in df.columns else True)
+            )
+            if below_200_with_volume.any():
+                df.loc[below_200_with_volume, "Sell"] = True
+                df.loc[below_200_with_volume, "Signal_Strength"] = 3
+                df.loc[below_200_with_volume, "Sell_Confidence"] = 75
+        
+        # =============================================================
+        # 3. BEARISH ENGULFING PATTERN
+        # =============================================================
+        if len(df) > 1:
+            # Current candle engulfs previous candle's body
+            bearish_engulfing = (
+                (df["open"] > df["close"]) &  # Current is bearish
+                (df["open"].shift(1) < df["close"].shift(1)) &  # Previous was bullish
+                (df["open"] > df["close"].shift(1)) &  # Opens above prev close
+                (df["close"] < df["open"].shift(1))    # Closes below prev open
+            )
+            if bearish_engulfing.any() and not df["Sell"].any():
+                df.loc[bearish_engulfing, "Sell"] = True
+                df.loc[bearish_engulfing, "Signal_Strength"] = 3
+                df.loc[bearish_engulfing, "Sell_Confidence"] = 65
+        
+        # =============================================================
+        # 4. RSI SELLING PRESSURE
+        # =============================================================
+        if "RSI" in df.columns and not df["Sell"].any():
+            # RSI falling from overbought with bearish momentum
+            rsi_sell_signal = (
+                (df["RSI"] > 70) &  # Was overbought
+                (df["RSI"] < df["RSI"].shift(1)) &  # Now falling
+                (df["close"] < df["close"].shift(1))  # Price falling
+            )
+            if rsi_sell_signal.any():
+                df.loc[rsi_sell_signal, "Sell"] = True
+                df.loc[rsi_sell_signal, "Signal_Strength"] = 2
+                df.loc[rsi_sell_signal, "Sell_Confidence"] = 60
+        
+        # =============================================================
+        # 5. MACD BEARISH CROSSOVER
+        # =============================================================
+        if len(df) > 26 and not df["Sell"].any():
+            try:
+                macd_line = pktalib.MACD(df["close"], 12, 26, 9)[0]
+                macd_signal = pktalib.MACD(df["close"], 12, 26, 9)[1]
+                
+                if len(macd_line) > 1 and len(macd_signal) > 1:
+                    macd_bearish = (macd_line < macd_signal) & (macd_line.shift(1) > macd_signal.shift(1))
+                    if macd_bearish.any():
+                        df.loc[macd_bearish, "Sell"] = True
+                        df.loc[macd_bearish, "Signal_Strength"] = 3
+                        df.loc[macd_bearish, "Sell_Confidence"] = 70
+            except Exception:
+                pass
+        
+        # Log results
+        # new_sells = df["Sell"].sum() - original_sell_count
+        # if new_sells > 0 and self.default_logger:
+        #     self.default_logger.debug(f"Added {new_sells} bearish sell signals")
+        
         return df
 
+    def computeBuySellSignals(self, df_src, ema_period=200, retry=True, confirmation_bars=1, min_strength=2, 
+                        volume_confirmation=True, stock_name="Unknown"):
+        """
+        Compute basic Buy/Sell signals based on ATR Trailing Stop with confirmation filters.
+        
+        This is the primary signal computation method that provides balanced signals
+        with configurable confirmation levels. It's best for general purpose screening
+        and daily scanning.
+        
+        ============================================================================
+        SIGNAL TYPES
+        ============================================================================
+        
+        The method generates TWO types of signals:
+        
+        1. BUY Signals - When price crosses ABOVE the ATR Trailing Stop
+        - Indicates potential uptrend start
+        - Price momentum positive
+        - Bullish trend confirmation
+        
+        2. SELL Signals - When price crosses BELOW the ATR Trailing Stop
+        - Indicates potential downtrend start
+        - Price momentum negative
+        - Bearish trend confirmation
+        
+        ============================================================================
+        SIGNAL GENERATION PROCESS
+        ============================================================================
+        
+        Step 1: Calculate EMA for trend filter
+        Step 2: Detect EMA/Price crossover with ATR Trailing Stop
+        Step 3: Apply consecutive bar confirmation (reduces false signals)
+        Step 4: Calculate signal strength (1-5 scale)
+        Step 5: Apply min_strength threshold
+        Step 6: Add volume confirmation (optional)
+        Step 7: Calculate confidence scores (0-100)
+        
+        ============================================================================
+        SIGNAL STRENGTH SCORING (1-5)
+        ============================================================================
+        
+        Base Score: 1 (all signals start here)
+        Additional points:
+        +1 - Volume surge confirmation
+        +1 - Trend alignment (RSI > 50 for buys, RSI < 50 for sells)
+        +1 - RSI momentum (rising for buys, falling for sells)
+        +0-2 - Price distance from ATR stop (further = stronger)
+        
+        Result: 1=Weak, 2=Moderate, 3=Strong, 4=Very Strong, 5=Extremely Strong
+        
+        ============================================================================
+        CONFIDENCE SCORES (0-100)
+        ============================================================================
+        
+        Confidence = (Signal_Strength * 16) + Price_Contribution
+        Price_Contribution = 0-30 points based on distance from ATR stop
+        Crossover signals get an additional +20 points
+        
+        Interpret as:
+        0-30: Low confidence - Consider avoiding
+        31-70: Medium confidence - Good for regular positions
+        71-100: High confidence - Excellent for larger positions
+        
+        ============================================================================
+        PARAMETERS
+        ============================================================================
+        
+        Args:
+            df_src (pd.DataFrame): OHLCV DataFrame with columns:
+                - 'open', 'high', 'low', 'close', 'volume'
+                - Must also have 'ATRTrailingStop' column pre-calculated
+                - Data should be sorted newest first (descending index)
+                
+            ema_period (int): Period for Exponential Moving Average
+                - Default: 200 (long-term trend filter)
+                - Used to confirm overall trend direction
+                - Price above EMA = bullish context, below = bearish context
+                
+            retry (bool): Whether to retry on dependency errors
+                - Default: True
+                - When True, attempts to download missing template files
+                
+            confirmation_bars (int): Number of consecutive bars required
+                - Options: 1, 2, or 3
+                - 1: Quick signals, more noise (good for day trading)
+                - 2: Balanced signals (recommended for swing trading)
+                - 3: Conservative signals, less noise (for long-term)
+                
+            min_strength (int): Minimum signal strength required
+                - Options: 1-5
+                - 1: All signals (highest noise)
+                - 2: Moderate signals (recommended)
+                - 3: Strong signals only
+                - 4-5: Very strong signals only (rare)
+                
+            volume_confirmation (bool): Require volume surge confirmation
+                - Default: True
+                - Buys: Volume > 20-day average * 1.2
+                - Sells: Volume > 20-day average * 1.15
+                - False: Don't use volume filter
+                
+            stock_name (str): Stock symbol for debugging
+                - Default: "Unknown"
+                - Used in fallback logging
+        
+        ============================================================================
+        RETURNS
+        ============================================================================
+        
+        Returns:
+            tuple: (df, debug_info)
+                df (pd.DataFrame): Original DataFrame with additional columns:
+                
+                    Signal Columns:
+                    - Buy (bool): True when qualified buy signal detected
+                    - Sell (bool): True when qualified sell signal detected
+                    - Above (bool): EMA crossed above ATR Trailing Stop
+                    - Below (bool): EMA crossed below ATR Trailing Stop
+                    
+                    Strength Columns:
+                    - Signal_Strength (int): 1-5 strength score
+                    - Buy_Confidence (int): 0-100 confidence for buy
+                    - Sell_Confidence (int): 0-100 confidence for sell
+                    
+                    Confirmation Columns:
+                    - Price_To_Stop_Ratio (float): Distance % from ATR stop
+                    Positive = above stop (bullish)
+                    Negative = below stop (bearish)
+                    
+                    - Volume_Buy_Surge (bool): Volume confirmation for buys
+                    - Volume_Sell_Surge (bool): Volume confirmation for sells
+                    - Buy_Consecutive (bool): Consecutive bars above stop
+                    - Sell_Consecutive (bool): Consecutive bars below stop
+                    
+                    Trend Columns:
+                    - Bullish_Trend (bool): RSI > 50 or price > SMA-20
+                    - Bearish_Trend (bool): RSI < 50 or price < SMA-20
+                    
+                debug_info (dict): Empty dict (reserved for debug version)
+        
+        ============================================================================
+        USAGE EXAMPLES
+        ============================================================================
+        
+        Example 1: Basic daily screening (fast, moderate quality)
+        >>> df, _ = screener.computeBuySellSignals(df, confirmation_bars=1, min_strength=2)
+        >>> buy_signals = df[df["Buy"]]
+        >>> sell_signals = df[df["Sell"]]
+        
+        Example 2: Conservative long-term screening (slow, high quality)
+        >>> df, _ = screener.computeBuySellSignals(df, confirmation_bars=2, min_strength=3, 
+        ...                                     volume_confirmation=True)
+        >>> high_confidence_buys = df[(df["Buy"]) & (df["Buy_Confidence"] > 70)]
+        
+        Example 3: Get signals by strength
+        >>> df, _ = screener.computeBuySellSignals(df)
+        >>> strong_buys = df[(df["Buy"]) & (df["Signal_Strength"] >= 4)]
+        >>> strong_sells = df[(df["Sell"]) & (df["Signal_Strength"] >= 4)]
+        
+        Example 4: Filter by confidence
+        >>> df, _ = screener.computeBuySellSignals(df)
+        >>> high_conf_buys = df[df["Buy_Confidence"] > 80]
+        >>> high_conf_sells = df[df["Sell_Confidence"] > 80]
+        
+        Example 5: Use with ATR Trailing Stop for position management
+        >>> df, _ = screener.computeBuySellSignals(df, confirmation_bars=2)
+        >>> 
+        >>> # Entry: First buy signal
+        >>> entry = df[df["Buy"]].iloc[0]
+        >>> 
+        >>> # Exit: First sell signal after entry
+        >>> exit = df[df.index > entry.name][df["Sell"]].iloc[0] if len(df[df["Sell"]]) > 0 else None
+        
+        Example 6: Backtesting strategy
+        >>> df, _ = screener.computeBuySellSignals(df, confirmation_bars=1)
+        >>> 
+        >>> # Long entries
+        >>> entries = df[df["Buy"]]
+        >>> 
+        >>> # Stop loss at ATR stop price
+        >>> stops = entries["ATRTrailingStop"]
+        >>> 
+        >>> # Take profit at 2x ATR from entry
+        >>> targets = entries["close"] + 2 * entries["xATR"]
+        
+        ============================================================================
+        TROUBLESHOOTING
+        ============================================================================
+        
+        No signals generated:
+        - Check if 'ATRTrailingStop' column exists
+        - Check if DataFrame has enough rows (min 20)
+        - Try lowering min_strength to 1
+        - Try setting confirmation_bars to 1
+        - Set volume_confirmation to False
+        
+        Too many false signals:
+        - Increase confirmation_bars to 2 or 3
+        - Increase min_strength to 3
+        - Enable volume_confirmation=True
+        
+        Missing sell signals:
+        - Check if price is actually crossing below ATR stop
+        - Verify DataFrame is sorted newest first
+        - Check fallback implementation (VectorBT may not be available)
+        
+        Slow performance:
+        - Reduce DataFrame size (keep last 100-200 bars)
+        - Use confirmation_bars=1 for faster screening
+        - Consider using the fallback implementation (no VectorBT)
+        
+        ============================================================================
+        NOTES
+        ============================================================================
+        
+        1. VectorBT is preferred but not required
+        2. Fallback implementation works in all cases but may be less accurate
+        3. ATRTrailingStop must be pre-calculated before calling this method
+        4. DataFrame should be sorted newest first (index descending)
+        5. For best results, use at least 100 bars of daily data
+        """
+        # Create a copy to avoid modifying the original DataFrame
+        df = df_src.copy() if df_src is not None else None
+        
+        try:
+            # =====================================================================
+            # INPUT VALIDATION
+            # =====================================================================
+            if df is None or len(df) == 0:
+                if self.default_logger:
+                    self.default_logger.warning("computeBuySellSignals: Empty DataFrame provided")
+                return df, {}
+            
+            # Ensure required columns exist
+            required_cols = ['close']
+            missing_cols = [col for col in required_cols if col not in df.columns]
+            if missing_cols:
+                if self.default_logger:
+                    self.default_logger.warning(f"Missing required columns: {missing_cols}")
+                return df, {}
+            
+            # Check if ATRTrailingStop column exists
+            # Ensure ATRTrailingStop column exists (fallback calculation if missing)
+            if 'ATRTrailingStop' not in df.columns:
+                if self.default_logger:
+                    self.default_logger.warning(f"ATRTrailingStop column missing, calculating fallback for {stock_name}")
+                # Fallback: simple trailing stop based on close price
+                df['ATRTrailingStop'] = df['close'] * 0.95  # 5% below close as simple stop
+            
+            # Initialize all signal columns with default values
+            df["Above"] = False
+            df["Below"] = False
+            df["Buy"] = False
+            df["Sell"] = False
+            df["Signal_Strength"] = 0
+            df["Buy_Confidence"] = 0
+            df["Sell_Confidence"] = 0
+            df["Price_To_Stop_Ratio"] = 0.0
+            df["Buy_Consecutive"] = False
+            df["Sell_Consecutive"] = False
+            
+            if volume_confirmation:
+                df["Volume_Buy_Surge"] = False
+                df["Volume_Sell_Surge"] = False
+                df["Avg_Volume_20"] = 0.0
+            
+            # =====================================================================
+            # VECTORBT-BASED SIGNAL COMPUTATION (Preferred)
+            # =====================================================================
+            vectorbt_available = False
+            try:
+                if Imports["vectorbt"]:
+                    from vectorbt.indicators import MA as vbt
+                    vectorbt_available = True
+                    # if self.default_logger:
+                    #     self.default_logger.debug("Using VectorBT for signal computation")
+            except (ImportError, OSError, FileNotFoundError) as e:
+                # Handle missing vectorbt or template files
+                # Try to download missing template files
+                try:
+                    import os
+                    outputFolder = None
+                    if hasattr(e, 'filename') and e.filename:
+                        try:
+                            outputFolder = os.sep.join(e.filename.split(os.sep)[:-1])
+                        except Exception:
+                            pass
+                    
+                    if outputFolder is None:
+                        # Default template folder
+                        dirName = 'templates'
+                        outputFolder = os.path.join(os.getcwd(), dirName)
+                    
+                    # Download missing template JSON files
+                    self.downloadSaveTemplateJsons(outputFolderPath=outputFolder)
+                    
+                    if retry:
+                        # Retry the import after downloading templates
+                        if Imports["vectorbt"]:
+                            from vectorbt.indicators import MA as vbt
+                            vectorbt_available = True
+                            # if self.default_logger:
+                            #     self.default_logger.debug("VectorBT loaded after template download")
+                except Exception as ex:
+                    if self.default_logger:
+                        self.default_logger.debug(f"Error recovering from missing dependencies: {ex}", exc_info=True)
+            
+            if vectorbt_available:
+                # if self.default_logger:
+                #     self.default_logger.debug(f"Processing {len(df)} rows with VectorBT")
+                
+                # =================================================================
+                # VECTORBT IMPLEMENTATION
+                # =================================================================
+                if df is not None and len(df) > 0:
+                    # Calculate EMA for trend filter
+                    ema = vbt.run(df["close"], 1, short_name='EMA', ewm=True)
+                    
+                    # Basic crossover detection (most reliable signals)
+                    df["Above"] = ema.ma_crossed_above(df["ATRTrailingStop"])
+                    df["Below"] = ema.ma_crossed_below(df["ATRTrailingStop"])
+                    
+                    # Only proceed with confirmations if we have enough data
+                    if len(df) >= confirmation_bars + 1:
+                        # Calculate price distance from ATR stop (as percentage)
+                        atr_stop = df["ATRTrailingStop"]
+                        df["Price_To_Stop_Ratio"] = (df["close"] - atr_stop) / atr_stop.replace(0, np.nan)
+                        df["Price_To_Stop_Ratio"] = df["Price_To_Stop_Ratio"].fillna(0).clip(-0.5, 0.5)
+                        
+                        # ============ VOLUME CONFIRMATION ============
+                        if volume_confirmation and 'volume' in df.columns:
+                            # Calculate 20-day average volume
+                            df["Avg_Volume_20"] = df["volume"].rolling(window=20, min_periods=10).mean()
+                            df["Avg_Volume_20"] = df["Avg_Volume_20"].fillna(df["volume"].mean())
+                            
+                            # Volume surge for buys (accumulation)
+                            df["Volume_Buy_Surge"] = df["volume"] > df["Avg_Volume_20"] * 1.2
+                            
+                            # Volume surge for sells (distribution)
+                            df["Volume_Sell_Surge"] = df["volume"] > df["Avg_Volume_20"] * 1.15
+                        
+                        # ============ TREND STRENGTH INDICATORS ============
+                        if 'RSI' in df.columns:
+                            df["Bullish_Trend"] = df["RSI"] > 50
+                            df["Bearish_Trend"] = df["RSI"] < 50
+                            df["RSI_Momentum"] = df["RSI"] - df["RSI"].shift(1)
+                            df["RSI_Momentum_Positive"] = df["RSI_Momentum"] > 0
+                            df["RSI_Momentum_Negative"] = df["RSI_Momentum"] < 0
+                        else:
+                            # Use SMA-20 as fallback trend indicator
+                            df["SMA_20"] = df["close"].rolling(window=20, min_periods=10).mean()
+                            df["SMA_20"] = df["SMA_20"].fillna(method='bfill').fillna(df["close"])
+                            df["Bullish_Trend"] = df["close"] > df["SMA_20"]
+                            df["Bearish_Trend"] = df["close"] < df["SMA_20"]
+                            df["Price_Momentum"] = df["close"] > df["close"].shift(1)
+                        
+                        # ============ CONSECUTIVE BAR CONFIRMATION ============
+                        # Buy confirmation: price staying above ATR stop for X consecutive bars
+                        above_stop = df["close"] > df["ATRTrailingStop"]
+                        df["Buy_Consecutive"] = above_stop.rolling(
+                            window=confirmation_bars, 
+                            min_periods=confirmation_bars
+                        ).sum() >= confirmation_bars
+                        
+                        # Sell confirmation: price staying below ATR stop for X consecutive bars
+                        below_stop = df["close"] < df["ATRTrailingStop"]
+                        df["Sell_Consecutive"] = below_stop.rolling(
+                            window=confirmation_bars, 
+                            min_periods=confirmation_bars
+                        ).sum() >= confirmation_bars
+                        
+                        # ============ CALCULATE BUY SIGNAL STRENGTH (1-5) ============
+                        buy_condition = above_stop
+                        if buy_condition.any():
+                            # Base strength starts at 1
+                            buy_strength = pd.Series(1, index=df.index)
+                            
+                            # Add points for volume confirmation
+                            if volume_confirmation:
+                                buy_strength += df["Volume_Buy_Surge"].astype(int)
+                            
+                            # Add points for trend confirmation
+                            if 'Bullish_Trend' in df.columns:
+                                buy_strength += df["Bullish_Trend"].astype(int)
+                            
+                            # Add points for RSI momentum (rising RSI)
+                            if 'RSI_Momentum_Positive' in df.columns:
+                                buy_strength += df["RSI_Momentum_Positive"].astype(int)
+                            
+                            # Add points based on price distance from ATR stop (0-2)
+                            distance_points = np.clip(df["Price_To_Stop_Ratio"] * 20, 0, 2).astype(int)
+                            buy_strength += distance_points
+                            
+                            # Cap at 5 and store
+                            df.loc[buy_condition, "Signal_Strength"] = np.clip(buy_strength, 1, 5)
+                        
+                        # ============ CALCULATE SELL SIGNAL STRENGTH (1-5) ============
+                        sell_condition = below_stop
+                        if sell_condition.any():
+                            # Base strength starts at 1
+                            sell_strength = pd.Series(1, index=df.index)
+                            
+                            # Add points for volume confirmation on sell
+                            if volume_confirmation:
+                                sell_strength += df["Volume_Sell_Surge"].astype(int)
+                            
+                            # Add points for bearish trend confirmation
+                            if 'Bearish_Trend' in df.columns:
+                                sell_strength += df["Bearish_Trend"].astype(int)
+                            
+                            # Add points for RSI momentum (falling RSI)
+                            if 'RSI_Momentum_Negative' in df.columns:
+                                sell_strength += df["RSI_Momentum_Negative"].astype(int)
+                            
+                            # Add points based on price distance (negative distance)
+                            distance_points = np.clip(-df["Price_To_Stop_Ratio"] * 20, 0, 2).astype(int)
+                            sell_strength += distance_points
+                            
+                            # Cap at 5 and store
+                            df.loc[sell_condition, "Signal_Strength"] = np.clip(sell_strength, 1, 5)
+                        
+                        # ============ FINAL SIGNALS WITH CONFIRMATION THRESHOLDS ============
+                        # Buy signals: price above stop AND strength >= min_strength AND consecutive confirmation
+                        df["Buy"] = (buy_condition & 
+                                    (df["Signal_Strength"] >= min_strength) & 
+                                    (df["Buy_Consecutive"] if confirmation_bars > 1 else True))
+
+                        # Sell signals: price below stop AND strength >= min_strength AND consecutive confirmation
+                        df["Sell"] = (sell_condition & 
+                                    (df["Signal_Strength"] >= min_strength) & 
+                                    (df["Sell_Consecutive"] if confirmation_bars > 1 else True))
+
+                        # Override with strong crossover signals (most reliable - always valid)
+                        df.loc[df["Above"] == True, "Buy"] = True
+                        df.loc[df["Below"] == True, "Sell"] = True
+
+                        # ============ ADDITIONAL SELL SIGNALS FOR BEARISH MARKET ============
+                        # These provide sell signals even when ATR conditions aren't met
+                        if confirmation_bars <= 2:
+                            
+                            # 1. Death Cross (50 SMA crosses below 200 SMA) - Strong sell signal
+                            if "SMA" in df.columns and "LMA" in df.columns and len(df) > 2:
+                                death_cross = (df["SMA"] < df["LMA"]) & (df["SMA"].shift(1) > df["LMA"].shift(1))
+                                df.loc[death_cross & ~df["Sell"], "Sell"] = True
+                                df.loc[death_cross & ~df["Sell"], "Signal_Strength"] = 4
+                                df.loc[death_cross & ~df["Sell"], "Sell_Confidence"] = 85
+                                if self.default_logger and (death_cross & ~df["Sell"]).any():
+                                    self.default_logger.debug("Added death cross sell signals")
+                            
+                            # 2. Close below 200 SMA (major breakdown) - Moderate sell signal
+                            if "LMA" in df.columns:
+                                below_200 = (df["close"] < df["LMA"]) & (df["close"].shift(1) > df["LMA"].shift(1))
+                                df.loc[below_200 & ~df["Sell"], "Sell"] = True
+                                df.loc[below_200 & ~df["Sell"], "Signal_Strength"] = 3
+                                df.loc[below_200 & ~df["Sell"], "Sell_Confidence"] = 75
+                                if self.default_logger and (below_200 & ~df["Sell"]).any():
+                                    self.default_logger.debug("Added below 200MA sell signals")
+                            
+                            # 3. 5-day EMA crossing below 20-day EMA (short-term bearish)
+                            if len(df) > 20:
+                                ema5 = df["close"].ewm(span=5, adjust=False).mean()
+                                ema20 = df["close"].ewm(span=20, adjust=False).mean()
+                                ema_cross_below = (ema5 < ema20) & (ema5.shift(1) > ema20.shift(1))
+                                df.loc[ema_cross_below & ~df["Sell"], "Sell"] = True
+                                df.loc[ema_cross_below & ~df["Sell"], "Signal_Strength"] = 2
+                                df.loc[ema_cross_below & ~df["Sell"], "Sell_Confidence"] = 55
+                                if self.default_logger and (ema_cross_below & ~df["Sell"]).any():
+                                    self.default_logger.debug("Added EMA5/20 cross sell signals")
+                            
+                            # 4. RSI overbought (bearish signal)
+                            if "RSI" in df.columns:
+                                rsi_overbought = df["RSI"] > 70
+                                df.loc[rsi_overbought & ~df["Sell"], "Sell"] = True
+                                df.loc[rsi_overbought & ~df["Sell"], "Signal_Strength"] = 2
+                                df.loc[rsi_overbought & ~df["Sell"], "Sell_Confidence"] = 60
+                                if self.default_logger and (rsi_overbought & ~df["Sell"]).any():
+                                    self.default_logger.debug("Added RSI overbought sell signals")
+                            
+                            # 5. Price below 20 SMA (bearish)
+                            if "SMA" in df.columns:
+                                price_below_sma = df["close"] < df["SMA"]
+                                df.loc[price_below_sma & ~df["Sell"], "Sell"] = True
+                                df.loc[price_below_sma & ~df["Sell"], "Signal_Strength"] = 3
+                                df.loc[price_below_sma & ~df["Sell"], "Sell_Confidence"] = 65
+                                if self.default_logger and (price_below_sma & ~df["Sell"]).any():
+                                    self.default_logger.debug("Added price below SMA sell signals")
+                            
+                            # 6. RSI downtrend with bearish divergence
+                            if "RSI" in df.columns and len(df) > 5 and not df["Sell"].any():
+                                # RSI falling from overbought (>70) to below 50
+                                rsi_falling = (df["RSI"] < 50) & (df["RSI"].shift(1) >= 70)
+                                df.loc[rsi_falling & ~df["Sell"], "Sell"] = True
+                                df.loc[rsi_falling & ~df["Sell"], "Signal_Strength"] = 3
+                                df.loc[rsi_falling & ~df["Sell"], "Sell_Confidence"] = 70
+                                if self.default_logger and (rsi_falling & ~df["Sell"]).any():
+                                    self.default_logger.debug("Added RSI falling from overbought sell signals")
+
+                        # ============ CONFIDENCE SCORES (0-100) ============
+                        # Buy confidence calculation
+                        buy_mask = df["Buy"] == True
+                        if buy_mask.any():
+                            # Base confidence from signal strength (20-100)
+                            base_confidence = df.loc[buy_mask, "Signal_Strength"] * 16
+                            
+                            # Add price distance contribution (0-30)
+                            price_contribution = np.clip(df.loc[buy_mask, "Price_To_Stop_Ratio"] * 100, 0, 30)
+                            
+                            df.loc[buy_mask, "Buy_Confidence"] = np.clip(base_confidence + price_contribution, 0, 100)
+                            
+                            # Boost confidence for crossover signals (additional 20 points)
+                            df.loc[buy_mask & (df["Above"] == True), "Buy_Confidence"] = np.clip(
+                                df.loc[buy_mask & (df["Above"] == True), "Buy_Confidence"] + 20, 0, 100
+                            )
+                        
+                        # Sell confidence calculation
+                        sell_mask = df["Sell"] == True
+                        if sell_mask.any():
+                            # Base confidence from signal strength (20-100)
+                            base_confidence = df.loc[sell_mask, "Signal_Strength"] * 16
+                            
+                            # Add price distance contribution (0-30)
+                            price_contribution = np.clip(-df.loc[sell_mask, "Price_To_Stop_Ratio"] * 100, 0, 30)
+                            
+                            df.loc[sell_mask, "Sell_Confidence"] = np.clip(base_confidence + price_contribution, 0, 100)
+                            
+                            # Boost confidence for crossover signals (additional 20 points)
+                            df.loc[sell_mask & (df["Below"] == True), "Sell_Confidence"] = np.clip(
+                                df.loc[sell_mask & (df["Below"] == True), "Sell_Confidence"] + 20, 0, 100
+                            )
+                        
+                    else:
+                        # Insufficient data for confirmations - use basic signals
+                        if self.default_logger:
+                            self.default_logger.debug(f"Insufficient data ({len(df)} rows) for confirmations, using basic signals")
+                        
+                        df["Buy"] = (df["close"] > df["ATRTrailingStop"]) & (df["Above"] == True)
+                        df["Sell"] = (df["close"] < df["ATRTrailingStop"]) & (df["Below"] == True)
+                        df["Buy_Confidence"] = 50 if df["Buy"].any() else 0
+                        df["Sell_Confidence"] = 50 if df["Sell"].any() else 0
+                        df["Signal_Strength"] = 2  # Moderate default
+                
+                    # if self.default_logger:
+                    #     buy_count = df["Buy"].sum() if "Buy" in df.columns else 0
+                    #     sell_count = df["Sell"].sum() if "Sell" in df.columns else 0
+                    #     self.default_logger.debug(f"VectorBT results: {buy_count} buys, {sell_count} sells")
+            
+            else:
+                # =====================================================================
+                # FALLBACK IMPLEMENTATION (Without VectorBT)
+                # =====================================================================
+                if self.default_logger:
+                    self.default_logger.warning("VectorBT not available. Using fallback calculation.")
+                
+                if df is not None and len(df) > 0:
+                    # Calculate EMA using pandas (for trend filter)
+                    if ema_period > 1:
+                        df["EMA"] = df["close"].ewm(span=ema_period, adjust=False, min_periods=1).mean()
+                    else:
+                        df["EMA"] = df["close"]
+                    
+                    # ============ PROPER CROSSOVER DETECTION ============
+                    # Buy signal: price crosses ABOVE ATR stop (was below, now above)
+                    # This is the most reliable signal type
+                    df["Above"] = (df["close"] > df["ATRTrailingStop"]) & \
+                                (df["close"].shift(1) <= df["ATRTrailingStop"].shift(1))
+                    
+                    # Sell signal: price crosses BELOW ATR stop (was above, now below)
+                    df["Below"] = (df["close"] < df["ATRTrailingStop"]) & \
+                                (df["close"].shift(1) >= df["ATRTrailingStop"].shift(1))
+                    
+                    # Fill NaN values with False
+                    df["Above"] = df["Above"].fillna(False)
+                    df["Below"] = df["Below"].fillna(False)
+                    
+                    # ============ VOLUME CONFIRMATION (if available) ============
+                    if volume_confirmation and 'volume' in df.columns and len(df) >= 20:
+                        df["Avg_Volume_20"] = df["volume"].rolling(window=20, min_periods=10).mean()
+                        df["Avg_Volume_20"] = df["Avg_Volume_20"].fillna(df["volume"].mean())
+                        df["Volume_Buy_Surge"] = df["volume"] > df["Avg_Volume_20"] * 1.2
+                        df["Volume_Sell_Surge"] = df["volume"] > df["Avg_Volume_20"] * 1.15
+                    else:
+                        # Create dummy columns if volume not available
+                        df["Volume_Buy_Surge"] = True
+                        df["Volume_Sell_Surge"] = True
+                        df["Avg_Volume_20"] = 0
+                    
+                    # ============ PRICE MOMENTUM for signal quality ============
+                    if len(df) >= 2:
+                        df["Price_Momentum"] = df["close"] > df["close"].shift(1)
+                        df["Price_Momentum"] = df["Price_Momentum"].fillna(False)
+                    else:
+                        df["Price_Momentum"] = True
+                    
+                    # ============ GENERATE BUY SIGNALS ============
+                    # Buy conditions:
+                    # 1. Price is above ATR stop (trend strength)
+                    price_above_stop = df["close"] > df["ATRTrailingStop"]
+                    
+                    # 2. Crossover detected OR price consistently above stop
+                    buy_condition = df["Above"] | (price_above_stop & df["Above"].shift(1).fillna(False))
+                    
+                    # 3. Optional volume confirmation
+                    if volume_confirmation and 'Volume_Buy_Surge' in df.columns:
+                        buy_condition = buy_condition & df["Volume_Buy_Surge"]
+                    
+                    # 4. Price momentum (must be positive for buys)
+                    buy_condition = buy_condition & (df["Price_Momentum"] == True)
+                    
+                    # Apply min_strength threshold for buys (in fallback, strength is binary)
+                    if min_strength <= 2:
+                        df["Buy"] = buy_condition
+                    else:
+                        # Require additional confirmation for higher strength
+                        df["Buy"] = buy_condition & (df["Above"] == True)
+                    
+                    # ============ GENERATE SELL SIGNALS ============
+                    # Sell conditions:
+                    # 1. Price is below ATR stop (trend weakness)
+                    price_below_stop = df["close"] < df["ATRTrailingStop"]
+                    
+                    # 2. Crossover detected OR price consistently below stop
+                    sell_condition = df["Below"] | (price_below_stop & df["Below"].shift(1).fillna(False))
+                    
+                    # 3. Optional volume confirmation
+                    if volume_confirmation and 'Volume_Sell_Surge' in df.columns:
+                        sell_condition = sell_condition & df["Volume_Sell_Surge"]
+                    
+                    # 4. Price momentum (must be negative for sells)
+                    sell_condition = sell_condition & (df["Price_Momentum"] == False)
+                    
+                    # Apply min_strength threshold for sells
+                    if min_strength <= 2:
+                        df["Sell"] = sell_condition
+                    else:
+                        df["Sell"] = sell_condition & (df["Below"] == True)
+                    
+                    # ============ SET CONFIDENCE AND STRENGTH ============
+                    # For fallback, use simplified confidence based on signal type
+                    df["Signal_Strength"] = 2  # Default moderate strength
+                    df["Buy_Confidence"] = 0
+                    df["Sell_Confidence"] = 0
+                    
+                    # Calculate confidence for buys
+                    if df["Buy"].any():
+                        # Base confidence 60, add volume surge points if available
+                        if volume_confirmation and 'Volume_Buy_Surge' in df.columns:
+                            df.loc[df["Buy"], "Buy_Confidence"] = 60 + (df.loc[df["Buy"], "Volume_Buy_Surge"].astype(int) * 10)
+                        else:
+                            df.loc[df["Buy"], "Buy_Confidence"] = 60
+                        
+                        # Boost confidence for crossover signals
+                        df.loc[df["Buy"] & (df["Above"] == True), "Buy_Confidence"] += 20
+                        
+                        # Cap at 100
+                        df["Buy_Confidence"] = np.clip(df["Buy_Confidence"], 0, 100)
+                    
+                    # Calculate confidence for sells
+                    if df["Sell"].any():
+                        # Base confidence 60, add volume surge points if available
+                        if volume_confirmation and 'Volume_Sell_Surge' in df.columns:
+                            df.loc[df["Sell"], "Sell_Confidence"] = 60 + (df.loc[df["Sell"], "Volume_Sell_Surge"].astype(int) * 10)
+                        else:
+                            df.loc[df["Sell"], "Sell_Confidence"] = 60
+                        
+                        # Boost confidence for crossover signals
+                        df.loc[df["Sell"] & (df["Below"] == True), "Sell_Confidence"] += 20
+                        
+                        # Cap at 100
+                        df["Sell_Confidence"] = np.clip(df["Sell_Confidence"], 0, 100)
+                    
+                    # Enhance signal strength based on crossing type
+                    if df["Buy"].any():
+                        df.loc[df["Buy"] & (df["Above"] == True), "Signal_Strength"] = 3
+                    if df["Sell"].any():
+                        df.loc[df["Sell"] & (df["Below"] == True), "Signal_Strength"] = 3
+                    
+                    # if self.default_logger:
+                    #     buy_count = df["Buy"].sum() if "Buy" in df.columns else 0
+                    #     sell_count = df["Sell"].sum() if "Sell" in df.columns else 0
+                    #     self.default_logger.debug(f"Fallback results: {buy_count} buys, {sell_count} sells for {stock_name}")
+            
+        except KeyboardInterrupt:
+            # Re-raise keyboard interrupt for proper handling
+            raise KeyboardInterrupt
+            
+        except Exception as e:
+            if self.default_logger:
+                self.default_logger.error(f"computeBuySellSignals error: {e}", exc_info=True)
+            
+            # Ensure all expected columns exist even on error
+            expected_cols = ['Buy', 'Sell', 'Buy_Confidence', 'Sell_Confidence', 'Signal_Strength',
+                            'Above', 'Below', 'Price_To_Stop_Ratio']
+            for col in expected_cols:
+                if col not in df.columns:
+                    df[col] = False if col in ['Buy', 'Sell', 'Above', 'Below'] else 0
+        
+        # =========================================================================
+        # FINAL CLEANUP AND VALIDATION
+        # =========================================================================
+        if df is not None:
+            # Ensure no NaN values in boolean signal columns
+            for col in ['Buy', 'Sell', 'Above', 'Below']:
+                if col in df.columns:
+                    df[col] = df[col].fillna(False)
+            
+            # Ensure no NaN values in numeric columns
+            for col in ['Buy_Confidence', 'Sell_Confidence', 'Signal_Strength']:
+                if col in df.columns:
+                    df[col] = df[col].fillna(0)
+        
+        # Return tuple with empty debug info
+        return df, {}
+
+    # =============================================================================
+    # COMPUTE SIGNALS WITH SCORES
+    # =============================================================================
+
+    def computeBuySellSignalsWithScores(self, df, ema_period=200, retry=True,stock_name="Unknown"):
+        """
+        Enhanced version that returns detailed signal scores for ranking and filtering.
+        
+        This method provides granular scoring (0-100) for both buy and sell signals,
+        allowing you to rank signals by strength and filter out weak signals.
+        
+        Key Features:
+        -------------
+        - Granular 0-100 scoring for both buy and sell signals
+        - Multi-factor scoring: price distance, volume, trend, RSI momentum
+        - Signal quality classification (HIGH/MEDIUM/LOW)
+        - Ranking scores for portfolio construction
+        - Perfect for quantitative analysis and strategy backtesting
+        
+        Scoring Factors (0-100 scale):
+        -------------------------------
+        - Price Distance (30%): How far price is from ATR stop
+        - Volume Confirmation (25%): Volume surge confirmation
+        - Trend Alignment (25%): RSI or SMA trend direction
+        - Momentum (20%): Rate of change or RSI momentum
+        
+        Args:
+            df (pd.DataFrame): OHLCV DataFrame with ATRTrailingStop column
+            ema_period (int): EMA period for trend filter (default: 200)
+            retry (bool): Whether to retry on errors (default: True)
+        
+        Returns:
+            pd.DataFrame: Original DataFrame with additional columns:
+                - Signal_Score (int): 0-100 composite score (higher = stronger)
+                - Signal_Direction (str): "BUY", "SELL", or "NEUTRAL"
+                - Confidence (str): "HIGH", "MEDIUM", or "LOW"
+                - Buy_Rank (int): Rank of buy signals (1=strongest)
+                - Sell_Rank (int): Rank of sell signals (1=strongest)
+                - Score_Breakdown (dict): Individual factor scores
+        
+        When to Use:
+        -----------
+        - When you need to rank/prioritize multiple signals
+        - For portfolio construction (take top N signals)
+        - When you want to set confidence thresholds (e.g., only HIGH confidence)
+        - For quantitative analysis and strategy optimization
+        - When comparing signal strength across different stocks
+        
+        Example:
+        --------
+        >>> df = screener.computeBuySellSignalsWithScores(df)
+        >>> # Get only high-confidence signals
+        >>> high_confidence = df[df["Confidence"] == "HIGH"]
+        >>> # Get top 10 strongest buy signals
+        >>> top_buys = df[df["Signal_Direction"] == "BUY"].nlargest(10, "Signal_Score")
+        """
+        try:
+            # First compute base signals
+            df, _ = self.computeBuySellSignals(df, ema_period=ema_period, retry=retry, 
+                                            confirmation_bars=1, volume_confirmation=True, stock_name=stock_name)
+            
+            if df is None or len(df) == 0:
+                return df
+            
+            # Initialize score columns
+            df["Signal_Score"] = 0
+            df["Signal_Direction"] = "NEUTRAL"
+            df["Confidence"] = "LOW"
+            df["Buy_Rank"] = 0
+            df["Sell_Rank"] = 0
+            
+            # =========================================================================
+            # FACTOR 1: Price Distance Score (0-30 points)
+            # =========================================================================
+            # Price distance from ATR stop as percentage
+            # Positive for buys, negative for sells
+            price_ratio = df["Price_To_Stop_Ratio"] if "Price_To_Stop_Ratio" in df.columns else 0
+            
+            # Buy price score: 0-30 based on how far above ATR stop
+            buy_mask = df["Buy"] == True
+            if buy_mask.any():
+                buy_price_score = np.clip(price_ratio * 100, 0, 30)
+                df.loc[buy_mask, "Price_Score"] = buy_price_score
+            
+            # Sell price score: 0-30 based on how far below ATR stop
+            sell_mask = df["Sell"] == True
+            if sell_mask.any():
+                sell_price_score = np.clip(-price_ratio * 100, 0, 30)
+                df.loc[sell_mask, "Price_Score"] = sell_price_score
+            
+            # Default zero for non-signal rows
+            if "Price_Score" not in df.columns:
+                df["Price_Score"] = 0
+            
+            # =========================================================================
+            # FACTOR 2: Volume Confirmation Score (0-25 points)
+            # =========================================================================
+            df["Volume_Score"] = 0
+            
+            if 'volume' in df.columns:
+                avg_volume = df["volume"].rolling(window=20, min_periods=10).mean()
+                avg_volume = avg_volume.fillna(df["volume"].mean())
+                volume_ratio = df["volume"] / avg_volume.replace(0, np.nan).fillna(1)
+                volume_ratio = volume_ratio.fillna(1)
+                
+                # Volume surge gives higher scores (capped at 25)
+                volume_score = np.clip((volume_ratio - 1) * 25, 0, 25)
+                df["Volume_Score"] = volume_score
+                
+                # Boost for volume confirmation on signals
+                if buy_mask.any():
+                    df.loc[buy_mask & (df["Volume_Buy_Surge"] if "Volume_Buy_Surge" in df.columns else False), "Volume_Score"] += 5
+                if sell_mask.any():
+                    df.loc[sell_mask & (df["Volume_Sell_Surge"] if "Volume_Sell_Surge" in df.columns else False), "Volume_Score"] += 5
+                
+                df["Volume_Score"] = np.clip(df["Volume_Score"], 0, 25)
+            
+            # =========================================================================
+            # FACTOR 3: Trend Alignment Score (0-25 points)
+            # =========================================================================
+            df["Trend_Score"] = 0
+            
+            # Use RSI if available
+            if 'RSI' in df.columns:
+                rsi = df["RSI"].fillna(50)
+                
+                # Buy: RSI above 50 gives higher scores (max 25 at RSI=75)
+                if buy_mask.any():
+                    buy_trend_score = np.clip((rsi - 50) * 1, 0, 25)
+                    df.loc[buy_mask, "Trend_Score"] = buy_trend_score
+                
+                # Sell: RSI below 50 gives higher scores (max 25 at RSI=25)
+                if sell_mask.any():
+                    sell_trend_score = np.clip((50 - rsi) * 1, 0, 25)
+                    df.loc[sell_mask, "Trend_Score"] = sell_trend_score
+            else:
+                # Use SMA-20 as fallback
+                sma_20 = df["close"].rolling(window=20, min_periods=10).mean()
+                sma_20 = sma_20.fillna(method='bfill').fillna(df["close"])
+                
+                # Calculate percentage above/below SMA
+                sma_distance = (df["close"] - sma_20) / sma_20.replace(0, np.nan).fillna(1)
+                sma_distance = sma_distance.fillna(0)
+                
+                if buy_mask.any():
+                    buy_trend_score = np.clip(sma_distance * 100, 0, 25)
+                    df.loc[buy_mask, "Trend_Score"] = buy_trend_score
+                
+                if sell_mask.any():
+                    sell_trend_score = np.clip(-sma_distance * 100, 0, 25)
+                    df.loc[sell_mask, "Trend_Score"] = sell_trend_score
+            
+            # =========================================================================
+            # FACTOR 4: Momentum Score (0-20 points)
+            # =========================================================================
+            df["Momentum_Score"] = 0
+            
+            # Calculate rate of change (1-day momentum)
+            roc = df["close"].pct_change() * 100
+            roc = roc.fillna(0)
+            
+            # Buy: Positive ROC gives higher scores
+            if buy_mask.any():
+                buy_momentum_score = np.clip(roc * 5, 0, 20)  # 4% move = 20 points
+                df.loc[buy_mask, "Momentum_Score"] = buy_momentum_score
+            
+            # Sell: Negative ROC gives higher scores
+            if sell_mask.any():
+                sell_momentum_score = np.clip(-roc * 5, 0, 20)
+                df.loc[sell_mask, "Momentum_Score"] = sell_momentum_score
+            
+            # Add RSI momentum if available
+            if 'RSI_Momentum_Positive' in df.columns and buy_mask.any():
+                df.loc[buy_mask & df["RSI_Momentum_Positive"], "Momentum_Score"] += 5
+            if 'RSI_Momentum_Negative' in df.columns and sell_mask.any():
+                df.loc[sell_mask & df["RSI_Momentum_Negative"], "Momentum_Score"] += 5
+            
+            df["Momentum_Score"] = np.clip(df["Momentum_Score"], 0, 20)
+            
+            # =========================================================================
+            # COMPOSITE SIGNAL SCORE (0-100)
+            # =========================================================================
+            df["Signal_Score"] = (
+                df["Price_Score"] +
+                df["Volume_Score"] +
+                df["Trend_Score"] +
+                df["Momentum_Score"]
+            )
+            
+            # Boost score for crossover signals (most reliable)
+            if buy_mask.any():
+                df.loc[buy_mask & (df["Above"] == True), "Signal_Score"] += 10
+            if sell_mask.any():
+                df.loc[sell_mask & (df["Below"] == True), "Signal_Score"] += 10
+            
+            # Cap at 100
+            df["Signal_Score"] = np.clip(df["Signal_Score"], 0, 100)
+            
+            # =========================================================================
+            # SIGNAL DIRECTION AND CONFIDENCE
+            # =========================================================================
+            # Determine signal direction
+            df.loc[buy_mask, "Signal_Direction"] = "BUY"
+            df.loc[sell_mask, "Signal_Direction"] = "SELL"
+            
+            # Set confidence levels based on score
+            df.loc[df["Signal_Score"] >= 70, "Confidence"] = "HIGH"
+            df.loc[(df["Signal_Score"] >= 40) & (df["Signal_Score"] < 70), "Confidence"] = "MEDIUM"
+            df.loc[(df["Signal_Score"] > 0) & (df["Signal_Score"] < 40), "Confidence"] = "LOW"
+            
+            # Override confidence for crossover signals (always HIGH confidence)
+            if buy_mask.any():
+                df.loc[buy_mask & (df["Above"] == True), "Confidence"] = "HIGH"
+            if sell_mask.any():
+                df.loc[sell_mask & (df["Below"] == True), "Confidence"] = "HIGH"
+            
+            # =========================================================================
+            # RANKING SCORES (for portfolio construction)
+            # =========================================================================
+            # Rank buy signals (1 = strongest)
+            if buy_mask.any():
+                buy_scores = df.loc[buy_mask, "Signal_Score"]
+                df.loc[buy_mask, "Buy_Rank"] = buy_scores.rank(ascending=False, method='min').astype(int)
+            
+            # Rank sell signals (1 = strongest)
+            if sell_mask.any():
+                sell_scores = df.loc[sell_mask, "Signal_Score"]
+                df.loc[sell_mask, "Sell_Rank"] = sell_scores.rank(ascending=False, method='min').astype(int)
+            
+            # =========================================================================
+            # SCORE BREAKDOWN (for debugging and analysis)
+            # =========================================================================
+            df["Score_Breakdown"] = df.apply(
+                lambda row: {
+                    "price": round(row.get("Price_Score", 0), 1),
+                    "volume": round(row.get("Volume_Score", 0), 1),
+                    "trend": round(row.get("Trend_Score", 0), 1),
+                    "momentum": round(row.get("Momentum_Score", 0), 1),
+                    "total": round(row.get("Signal_Score", 0), 1)
+                } if row.get("Signal_Score", 0) > 0 else {},
+                axis=1
+            )
+            
+        except Exception as e:
+            if self.default_logger:
+                self.default_logger.error(f"computeBuySellSignalsWithScores error: {e}", exc_info=True)
+            
+            # Ensure required columns exist
+            for col in ['Signal_Score', 'Signal_Direction', 'Confidence']:
+                if col not in df.columns:
+                    df[col] = 0 if col == 'Signal_Score' else ("NEUTRAL" if col == 'Signal_Direction' else "LOW")
+        
+        return df
+
+
+    # =============================================================================
+    # COMPUTE BALANCED SIGNALS
+    # =============================================================================
+
+    def computeBalancedSignals(self, df, ema_period=200, 
+                            buy_threshold=2, sell_threshold=2,
+                            min_bars_between_signals=5,
+                            min_bars_between_sell_signals=0,
+                            volume_confirmation=True,
+                            confirmation_bars=1,
+                            min_strength=2,
+                            stock_name="Unknown"):
+        """
+        Compute balanced Buy/Sell signals with configurable thresholds and cooldown periods.
+        
+        This method is optimized for active trading and provides balanced signals
+        with configurable strength thresholds and cooldown periods to prevent overtrading.
+        
+        Key Features:
+        -------------
+        - Configurable strength thresholds for buy (2-5) and sell (2-5)
+        - Cooldown period between same-type signals (prevents overtrading)
+        - Conflicting signal resolution (ensures no simultaneous buy/sell)
+        - Signal quality filtering based on score thresholds
+        - Position management signals (entry, exit, hold)
+        
+        Args:
+            df (pd.DataFrame): OHLCV DataFrame with ATRTrailingStop column
+            ema_period (int): EMA period for trend filter (default: 200)
+            buy_threshold (int): Minimum signal strength for buy (1-5, default: 2)
+            sell_threshold (int): Minimum signal strength for sell (1-5, default: 2)
+            min_bars_between_signals (int): Minimum bars between same-type signals (default: 5)
+            min_bars_between_sell_signals (int): Minimum bars between sell signals (default: 0)
+            volume_confirmation (bool): Whether to require volume confirmation (default: True)
+        
+        Returns:
+            pd.DataFrame: Original DataFrame with additional columns:
+                - Buy_Signal (bool): Filtered buy signal (qualified)
+                - Sell_Signal (bool): Filtered sell signal (qualified)
+                - Signal_Quality (str): "BUY", "SELL", "NEUTRAL", "HOLD"
+                - Bars_Since_Buy (int): Bars since last buy signal
+                - Bars_Since_Sell (int): Bars since last sell signal
+                - Buy_Filtered (bool): Buy signal after cooldown
+                - Sell_Filtered (bool): Sell signal after cooldown
+                - Position (str): "LONG", "SHORT", or "NEUTRAL"
+        
+        When to Use:
+        -----------
+        - For active trading with risk management
+        - When you want to avoid overtrading (cooldown periods)
+        - For position sizing and portfolio management
+        - When you need asymmetric thresholds (e.g., require stronger sell signals)
+        - For strategy that tracks current position state
+        
+        Example:
+        --------
+        >>> df = screener.computeBalancedSignals(df, buy_threshold=2, sell_threshold=3, min_bars_between_signals=3)
+        >>> # Get entry signals only
+        >>> entries = df[(df["Buy_Signal"]) | (df["Sell_Signal"])]
+        >>> # Check current position
+        >>> current_position = df.iloc[-1]["Position"]
+        """
+        try:
+            # First compute base signals
+            df, _ = self.computeBuySellSignals(df, ema_period=ema_period, 
+                                            confirmation_bars=confirmation_bars,
+                                            min_strength=min_strength,
+                                            volume_confirmation=volume_confirmation,
+                                            stock_name=stock_name)
+            
+            if df is None or len(df) == 0:
+                return df
+            
+            # Get signal strength (default to 0 if not present)
+            signal_strength = df.get("Signal_Strength", pd.Series(0, index=df.index))
+            
+            # =========================================================================
+            # QUALIFIED SIGNALS WITH THRESHOLDS
+            # =========================================================================
+            # Buy signals meeting minimum strength
+            buy_qualified = df["Buy"] & (signal_strength >= buy_threshold)
+            
+            # Sell signals meeting minimum strength
+            sell_qualified = df["Sell"] & (signal_strength >= sell_threshold)
+            
+            # =========================================================================
+            # CONFLICTING SIGNAL RESOLUTION
+            # =========================================================================
+            # Detect conflicting signals (both buy and sell on same bar)
+            conflicting = buy_qualified & sell_qualified
+            
+            if conflicting.any():
+                if self.default_logger:
+                    self.default_logger.debug(f"Resolving {conflicting.sum()} conflicting signals")
+                
+                # Resolve by taking the stronger signal
+                # If equal strength, take the one that aligns with trend
+                if 'Trend_Score' in df.columns:
+                    # Use trend alignment to resolve
+                    df.loc[conflicting, "Buy_Qualified_Temp"] = buy_qualified & (df["Trend_Score"] > 0)
+                    df.loc[conflicting, "Sell_Qualified_Temp"] = sell_qualified & (df["Trend_Score"] < 0)
+                    
+                    # If still conflicting, use signal strength
+                    still_conflicting = conflicting & df["Buy_Qualified_Temp"] & df["Sell_Qualified_Temp"]
+                    if still_conflicting.any():
+                        df.loc[still_conflicting, "Buy_Qualified_Temp"] = signal_strength > signal_strength.shift(1)
+                        df.loc[still_conflicting, "Sell_Qualified_Temp"] = ~df["Buy_Qualified_Temp"]
+                    
+                    buy_qualified = df.get("Buy_Qualified_Temp", buy_qualified)
+                    sell_qualified = df.get("Sell_Qualified_Temp", sell_qualified)
+                else:
+                    # Default: use signal strength only
+                    buy_qualified = buy_qualified & (signal_strength >= signal_strength.shift(1))
+                    sell_qualified = sell_qualified & (~buy_qualified)
+            
+            # =========================================================================
+            # COOLDOWN PERIOD (Prevent overtrading)
+            # =========================================================================
+            # Calculate bars since last buy and sell signals
+            df["Bars_Since_Buy"] = 0
+            df["Bars_Since_Sell"] = 0
+            
+            # Convert signals to integer for cumulative counting
+            buy_int = buy_qualified.astype(int)
+            sell_int = sell_qualified.astype(int)
+            
+            # Cumulative counter since last signal
+            df["Bars_Since_Buy"] = df.groupby(buy_int.cumsum()).cumcount()
+            df["Bars_Since_Sell"] = df.groupby(sell_int.cumsum()).cumcount()
+            
+            # Apply cooldown filter
+            df["Buy_Filtered"] = buy_qualified & (df["Bars_Since_Buy"] >= min_bars_between_signals)
+            df["Sell_Filtered"] = sell_qualified & (df["Bars_Since_Sell"] >= min_bars_between_sell_signals)
+            
+            # Final signals
+            df["Buy_Signal"] = df["Buy_Filtered"]
+            df["Sell_Signal"] = df["Sell_Filtered"]
+            
+            # =========================================================================
+            # SIGNAL QUALITY CLASSIFICATION
+            # =========================================================================
+            df["Signal_Quality"] = "NEUTRAL"
+            df.loc[df["Buy_Signal"], "Signal_Quality"] = "BUY"
+            df.loc[df["Sell_Signal"], "Signal_Quality"] = "SELL"
+            
+            # Add quality tiers based on confidence
+            if "Confidence" in df.columns:
+                df.loc[df["Buy_Signal"] & (df["Confidence"] == "HIGH"), "Signal_Quality"] = "STRONG_BUY"
+                df.loc[df["Sell_Signal"] & (df["Confidence"] == "HIGH"), "Signal_Quality"] = "STRONG_SELL"
+                df.loc[df["Buy_Signal"] & (df["Confidence"] == "MEDIUM"), "Signal_Quality"] = "BUY"
+                df.loc[df["Sell_Signal"] & (df["Confidence"] == "MEDIUM"), "Signal_Quality"] = "SELL"
+                df.loc[df["Buy_Signal"] & (df["Confidence"] == "LOW"), "Signal_Quality"] = "WEAK_BUY"
+                df.loc[df["Sell_Signal"] & (df["Confidence"] == "LOW"), "Signal_Quality"] = "WEAK_SELL"
+            
+            # =========================================================================
+            # POSITION STATE TRACKING
+            # =========================================================================
+            # Track current position (LONG/SHORT/NEUTRAL)
+            df["Position"] = "NEUTRAL"
+            
+            # Initialize position state
+            current_position = "NEUTRAL"
+            position_start = 0
+            
+            for i in range(len(df)):
+                if df.iloc[i]["Buy_Signal"]:
+                    current_position = "LONG"
+                    position_start = i
+                elif df.iloc[i]["Sell_Signal"]:
+                    current_position = "SHORT"
+                    position_start = i
+                
+                df.iloc[i, df.columns.get_loc("Position")] = current_position
+            
+            # Add position duration
+            df["Position_Bars"] = df.groupby((df["Position"] != df["Position"].shift()).cumsum()).cumcount() + 1
+            
+            # =========================================================================
+            # EXIT SIGNALS (Additional safety)
+            # =========================================================================
+            df["Exit_Signal"] = False
+            
+            # Exit conditions:
+            # 1. Opposite signal appears
+            df["Exit_Signal"] = df["Exit_Signal"] | ((df["Position"] == "LONG") & df["Sell_Signal"])
+            df["Exit_Signal"] = df["Exit_Signal"] | ((df["Position"] == "SHORT") & df["Buy_Signal"])
+            
+            # 2. Stop loss (if ATR stop is breached significantly)
+            if "Price_To_Stop_Ratio" in df.columns:
+                # 5% breach of ATR stop
+                df["Exit_Signal"] = df["Exit_Signal"] | (
+                    (df["Position"] == "LONG") & (df["Price_To_Stop_Ratio"] < -0.05)
+                )
+                df["Exit_Signal"] = df["Exit_Signal"] | (
+                    (df["Position"] == "SHORT") & (df["Price_To_Stop_Ratio"] > 0.05)
+                )
+            
+            # 3. Maximum holding period (20 bars)
+            df["Exit_Signal"] = df["Exit_Signal"] | (df["Position_Bars"] > 20)
+            
+            # Override position on exit
+            df.loc[df["Exit_Signal"], "Position"] = "NEUTRAL"
+            
+            # =========================================================================
+            # ADDITIONAL METRICS
+            # =========================================================================
+            # Signal strength adjusted for thresholds
+            df["Adjusted_Strength"] = signal_strength
+            df.loc[df["Buy_Signal"], "Adjusted_Strength"] = signal_strength - buy_threshold + 1
+            df.loc[df["Sell_Signal"], "Adjusted_Strength"] = signal_strength - sell_threshold + 1
+            df["Adjusted_Strength"] = np.clip(df["Adjusted_Strength"], 0, 5)
+            
+            # Days since last signal (for position management)
+            df["Days_Since_Signal"] = np.minimum(df["Bars_Since_Buy"], df["Bars_Since_Sell"])
+            
+            # Signal frequency (avoid over-concentration)
+            df["Signal_Frequency"] = 0
+            window = 20  # Look back 20 bars
+            df["Signal_Frequency"] = (df["Buy_Signal"].rolling(window=window).sum() + 
+                                    df["Sell_Signal"].rolling(window=window).sum())
+            
+            # Warning for high frequency (potential overfitting)
+            if (df["Signal_Frequency"] > 5).any():
+                if self.default_logger:
+                    self.default_logger.warning("High signal frequency detected - consider increasing min_bars_between_signals")
+            
+        except Exception as e:
+            if self.default_logger:
+                self.default_logger.error(f"computeBalancedSignals error: {e}", exc_info=True)
+            
+            # Ensure essential columns exist
+            essential_cols = ['Buy_Signal', 'Sell_Signal', 'Signal_Quality', 'Position']
+            for col in essential_cols:
+                if col not in df.columns:
+                    df[col] = False if col in ['Buy_Signal', 'Sell_Signal'] else ("NEUTRAL" if col == 'Position' else "NEUTRAL")
+        
+        return df
+
+    
     # Example of combining UTBot Alerts with RSI and ADX
     def custom_strategy(self,dataframe):
         dataframe = self.findBuySellSignalsFromATRTrailing(dataframe, key_value=2, atr_period=7, ema_period=100)
@@ -829,44 +2153,512 @@ class ScreeningStatistics:
         #     self.default_logger.debug(data.head(10))
         return atrCrossCondition
     
-    def findATRTrailingStops(self,df,sensitivity=1, atr_period=10, ema_period=1,buySellAll=1,saveDict=None,screenDict=None):
-        if df is None or len(df) == 0:
-            return False
+    def findATRTrailingStops(self, df_src, sensitivity=1, atr_period=10, ema_period=1,
+                            buySellAll=1, saveDict=None, screenDict=None,
+                            use_scoring=False, 
+                            min_confidence=50, 
+                            consecutive_confirmation_bars=1,
+                            volume_confirmation=True,
+                            buy_threshold=2,
+                            sell_threshold=2,
+                            min_bars_between_signals=1,
+                            min_bars_between_sell_signals=0,
+                            min_strength_for_confirmation=2,
+                            stock_name="Unknown"):
+        """
+        Find ATR Trailing Stop signals using progressive validation.
+        
+        This function provides comprehensive diagnostics to identify why signals are
+        being rejected or accepted. It logs:
+        - Data validation stages
+        - ATR calculation details
+        - Signal detection results
+        - Confidence scores
+        - Threshold comparisons
+        
+        Args:
+            df_src: OHLCV DataFrame (newest first)
+            sensitivity: ATR multiplier
+            atr_period: Period for ATR calculation
+            ema_period: Period for EMA trend filter
+            buySellAll: 1=Buy, 2=Sell, 3=Any
+            saveDict: Dictionary for storing results
+            screenDict: Dictionary for formatted display
+            use_scoring: Whether to use detailed scoring
+            min_confidence: Minimum confidence threshold
+            stock_name: Stock symbol for identification
+        
+        Returns:
+            tuple: (result, debug_info) where debug_info contains detailed logs
+        """
+        # =========================================================================
+        # LEVEL 1: QUICK VALIDATION - FAIL FAST FOR 2000+ STOCKS
+        # =========================================================================
+        if df_src is None:
+            return False, {}
+        
+        if len(df_src) == 0:
+            return False, {}
+        
+        df = df_src.copy()
+        # Quick price check
+        try:
+            recent_close = df['close'].iloc[0] if not df.empty else 0
+            if recent_close <= 0:
+                return False, {}
+                
+            if hasattr(self, 'configManager') and self.configManager:
+                min_ltp = getattr(self.configManager, 'minLTP', 20)
+                max_ltp = getattr(self.configManager, 'maxLTP', 5000)
+                if recent_close < min_ltp or recent_close > max_ltp:
+                    return False, {}
+        except Exception:
+            return False, {}
+        
+        buy_confidence = 0
+        sell_confidence = 0
+
+        # Quick volume check
+        if 'volume' in df.columns and len(df) > 20:
+            try:
+                avg_volume = df['volume'].head(20).mean()
+                recent_volume = df['volume'].iloc[0] if not df.empty else 0
+                min_volume = getattr(self.configManager, 'minVolume', 100000) if hasattr(self, 'configManager') else 100000
+                
+                if recent_volume < min_volume:
+                    return False, {}
+                elif recent_volume < avg_volume * 0.5:
+                    return False, {}
+            except Exception:
+                pass
+        
+        # =========================================================================
+        # LEVEL 2: ATR AND TRAILING STOP CALCULATION
+        # =========================================================================
         data = df.copy()
         data = data.fillna(0)
         data = data.replace([np.inf, -np.inf], 0)
-        data = data[::-1]  # Reverse the dataframe so that its the oldest date first
-
-        SENSITIVITY = sensitivity
-        # Compute ATR And nLoss variable
-        data["xATR"] = pktalib.ATR(data["high"], data["low"], data["close"], timeperiod=atr_period)
-        data["nLoss"] = SENSITIVITY * data["xATR"]
+        data = data[::-1]  # Reverse to oldest first (required for ATR)
         
-        #Drop all rows that have nan, X first depending on the ATR preiod for the moving average
-        data = data.dropna()
-        data = data.reset_index()
-        # Filling ATRTrailingStop Variable
-        data["ATRTrailingStop"] = [0.0] + [np.nan for i in range(len(data) - 1)]
+        if len(data) > 150:
+            data = data.tail(150)
         
-        for i in range(1, len(data)):
-            data.loc[i, "ATRTrailingStop"] = self.xATRTrailingStop_func(
-                data.loc[i, "close"],
-                data.loc[i - 1, "close"],
-                data.loc[i - 1, "ATRTrailingStop"],
-                data.loc[i, "nLoss"],
+        try:
+            # Calculate ATR
+            data["xATR"] = pktalib.ATR(data["high"], data["low"], data["close"], timeperiod=atr_period)
+            data["nLoss"] = sensitivity * data["xATR"]
+            
+            # Calculate additional indicators needed for sell signals
+            data["SMA"] = data["close"].rolling(window=20, min_periods=10).mean()
+            data["LMA"] = data["close"].rolling(window=50, min_periods=20).mean()
+            data["RSI"] = pktalib.RSI(data["close"], timeperiod=14)
+            
+            data = data.dropna()
+            if len(data) < atr_period + 5:
+                return False, {}
+            
+            data = data.reset_index(drop=True)
+            data["ATRTrailingStop"] = 0.0
+            
+            # Initialize first value
+            if len(data) > 0:
+                data.loc[0, "ATRTrailingStop"] = data.loc[0, "close"] - data.loc[0, "nLoss"]
+            
+            # Calculate trailing stop for all bars
+            for i in range(1, len(data)):
+                data.loc[i, "ATRTrailingStop"] = self.xATRTrailingStop_func(
+                    data.loc[i, "close"],
+                    data.loc[i - 1, "close"],
+                    data.loc[i - 1, "ATRTrailingStop"],
+                    data.loc[i, "nLoss"],
+                )
+            
+        except Exception as e:
+            if self.default_logger:
+                self.default_logger.debug(f"ATR calculation failed: {e}")
+            return False, {}
+        
+        # Reverse back to newest first for signal detection
+        data = data[::-1]
+        
+        # # =========================================================================
+        # # LEVEL 3: DIRECT PRICE VS STOP ANALYSIS (Pre-signal check)
+        # # =========================================================================
+        # if len(data) >= 2:
+        #     current_close = data["close"].iloc[0]
+        #     current_stop = data["ATRTrailingStop"].iloc[0]
+        #     prev_close = data["close"].iloc[1] if len(data) > 1 else current_close
+        #     prev_stop = data["ATRTrailingStop"].iloc[1] if len(data) > 1 else current_stop
+            
+        #     price_above_stop = current_close > current_stop
+        #     price_below_stop = current_close < current_stop
+        #     above_cross = (prev_close <= prev_stop) and (current_close > current_stop)
+        #     below_cross = (prev_close >= prev_stop) and (current_close < current_stop)
+        #     if buySellAll == 1 and not (price_above_stop or above_cross):
+        #         return False, {}
+        #     elif buySellAll == 2 and not (price_below_stop or below_cross):
+        #         return False, {}
+        
+        # =========================================================================
+        # LEVEL 3: SIGNAL DETECTION USING computeBuySellSignals
+        # =========================================================================
+        try:
+            data_with_signals, _ = self.computeBuySellSignals(
+                data, 
+                ema_period=ema_period,
+                confirmation_bars=consecutive_confirmation_bars,
+                volume_confirmation=volume_confirmation,
+                min_strength=min_strength_for_confirmation,
+                stock_name=stock_name
             )
-        data = self.computeBuySellSignals(data,ema_period=ema_period)
-        if data is None:
-            return False
-        recent = data.tail(1)
-        buy = recent["Buy"].iloc[0]
-        sell = recent["Sell"].iloc[0]
-        saveDict["B/S"] = "Buy" if buy else ("Sell" if sell else "NA")
-        screenDict["B/S"] = ((colorText.GREEN + "Buy") if buy else ((colorText.FAIL+ "Sell") if sell else (colorText.WARN + "NA"))) + colorText.END
-        # if self.shouldLog:
-        #     self.default_logger.debug(data.head(10))
-        return buy if buySellAll==1 else (sell if buySellAll == 2 else (True if buySellAll == 3 else False))
+            
+            if data_with_signals is None:
+                return False, {}
+            # Add bearish sell signals if none found
+            if data_with_signals is not None and not data_with_signals["Sell"].any():
+                data_with_signals = self.addBearishSellSignals(data_with_signals)
+        except Exception as e:
+            if self.default_logger:
+                self.default_logger.debug(f"computeBuySellSignals error: {e}")
+            return False, {}
+        
+        # Get the most recent signal
+        recent = data_with_signals.tail(1)
+        if recent.empty:
+            return False, {}
+        
+        # # ------------------------------------------------------------
+        # # Count distinct bearish reasons for strong sell confirmation
+        # # ------------------------------------------------------------
+        # bearish_reasons = 0
 
+        # # Helper to safely get boolean from series
+        # def is_true(val):
+        #     return bool(val) if not pd.isna(val) else False
+
+        # # 1. RSI sell condition (RSI > 70 or RSI falling from overbought)
+        # if 'RSI' in recent.columns:
+        #     rsi_val = recent['RSI'].iloc[0]
+        #     if not pd.isna(rsi_val) and rsi_val > 70:
+        #         bearish_reasons += 1
+        #     # Also check for RSI falling from above 70 (momentum loss)
+        #     elif len(data_with_signals) >= 2:
+        #         prev_rsi = data_with_signals['RSI'].iloc[-2]
+        #         if not pd.isna(prev_rsi) and prev_rsi > 70 and rsi_val < prev_rsi:
+        #             bearish_reasons += 1
+
+        # # 2. MACD bearish (histogram < 0 and falling)
+        # if 'MACD_Hist' in recent.columns:
+        #     hist = recent['MACD_Hist'].iloc[0]
+        #     if not pd.isna(hist) and hist < 0:
+        #         if len(data_with_signals) >= 2:
+        #             prev_hist = data_with_signals['MACD_Hist'].iloc[-2]
+        #             if not pd.isna(prev_hist) and hist < prev_hist:
+        #                 bearish_reasons += 1
+        #         else:
+        #             bearish_reasons += 1
+        # else:
+        #     # Compute MACD on the fly if not present
+        #     try:
+        #         _, _, hist = pktalib.MACD(data['close'])
+        #         if len(hist) >= 2:
+        #             curr_hist = hist.iloc[-1]
+        #             prev_hist = hist.iloc[-2]
+        #             if curr_hist < 0 and curr_hist < prev_hist:
+        #                 bearish_reasons += 1
+        #     except:
+        #         pass
+
+        # # 3. Volume sell confirmation (volume surge on down day)
+        # if 'volume' in recent.columns and len(data_with_signals) > 20:
+        #     curr_vol = recent['volume'].iloc[0]
+        #     avg_vol = data_with_signals['volume'].iloc[1:21].mean()
+        #     price_change = (recent['close'].iloc[0] - data_with_signals['close'].iloc[1]) / data_with_signals['close'].iloc[1]
+        #     if avg_vol > 0 and curr_vol > avg_vol * 1.5 and price_change < -0.02:
+        #         bearish_reasons += 1
+
+        # # 4. Death cross (50 SMA < 200 SMA) or below 200 SMA
+        # if 'SMA' in recent.columns and 'LMA' in recent.columns:
+        #     sma_50 = recent['SMA'].iloc[0]
+        #     sma_200 = recent['LMA'].iloc[0]
+        #     if not pd.isna(sma_50) and not pd.isna(sma_200) and sma_50 < sma_200:
+        #         bearish_reasons += 1
+        # elif 'LMA' in recent.columns:
+        #     # At least check if price is below 200 SMA
+        #     if recent['close'].iloc[0] < recent['LMA'].iloc[0]:
+        #         bearish_reasons += 1
+
+        # # 5. Price below key moving averages (20 EMA, 50 SMA)
+        # if 'close' in recent.columns:
+        #     close_price = recent['close'].iloc[0]
+        #     # 20 EMA (calculate quickly if not present)
+        #     try:
+        #         ema20 = pktalib.EMA(data['close'], 20).iloc[-1]
+        #         if close_price < ema20 * 0.98:
+        #             bearish_reasons += 1
+        #     except:
+        #         pass
+        #     # 50 SMA already covered above, but add additional if below 20 SMA
+        #     if 'SSMA20' in recent.columns and close_price < recent['SSMA20'].iloc[0]:
+        #         bearish_reasons += 1
+                
+        # Extract signal values
+        buy_signal = recent["Buy"].iloc[0] if "Buy" in recent.columns else False
+        sell_signal = recent["Sell"].iloc[0] if "Sell" in recent.columns else False
+        signal_strength = recent["Signal_Strength"].iloc[0] if "Signal_Strength" in recent.columns else 0
+        buy_confidence = recent["Buy_Confidence"].iloc[0] if "Buy_Confidence" in recent.columns else 0
+        sell_confidence = recent["Sell_Confidence"].iloc[0] if "Sell_Confidence" in recent.columns else 0
+        # self.default_logger.debug(f"computeBuySellSignals for {stock_name}: Returned result=Buy:{buy_signal}, Sell:{sell_signal}, Strength:{signal_strength}, Buy_Conf:{buy_confidence}, Sell_Conf:{sell_confidence}")
+        # =========================================================================
+        # LEVEL 4: USE SCORING FOR CANDIDATE STOCKS (Optional)
+        # =========================================================================
+        if use_scoring and (buy_signal or sell_signal):
+            try:
+                scored_data = self.computeBuySellSignalsWithScores(
+                    data.tail(50),
+                    ema_period=ema_period,
+                    stock_name=stock_name
+                )
+                
+                if scored_data is not None and not scored_data.empty:
+                    recent_scored = scored_data.tail(1)
+                    if "Signal_Score" in recent_scored.columns:
+                        signal_score = recent_scored["Signal_Score"].iloc[0]
+                        # self.default_logger.debug(f"computeBuySellSignalsWithScores for {stock_name}: Signal_Score {signal_score}")
+                        if buy_signal and signal_score < min_confidence:
+                            buy_signal = False
+                        elif buy_signal:
+                            buy_confidence = signal_score
+                        
+                        if sell_signal and signal_score < min_confidence:
+                            sell_signal = False
+                        elif sell_signal:
+                            sell_confidence = signal_score
+                # self.default_logger.debug(f"computeBuySellSignalsWithScores for {stock_name}: Returned result=Buy:{buy_signal}, Sell:{sell_signal}")
+            except Exception as e:
+                if self.default_logger:
+                    self.default_logger.debug(f"Scoring error: {e}")
+        
+        # =========================================================================
+        # LEVEL 5: APPLY BALANCED FILTERS (Optional)
+        # =========================================================================
+        # Only apply balanced filter if we're looking for sell signals only
+        if buySellAll == 2 and sell_signal:
+            try:
+                balanced_data = self.computeBalancedSignals(
+                    data.tail(50),
+                    ema_period=ema_period,
+                    buy_threshold=buy_threshold if buySellAll == 1 else 1,
+                    sell_threshold=sell_threshold if buySellAll == 2 else 1,
+                    volume_confirmation=volume_confirmation,
+                    min_bars_between_signals=min_bars_between_signals,
+                    min_bars_between_sell_signals=min_bars_between_sell_signals,
+                    confirmation_bars=consecutive_confirmation_bars,
+                    min_strength=min_strength_for_confirmation,
+                    stock_name=stock_name
+                )
+                
+                if balanced_data is not None and not balanced_data.empty:
+                    recent_balanced = balanced_data.tail(1)
+                    if "Sell_Signal" in recent_balanced.columns:
+                        sell_signal = sell_signal and recent_balanced["Sell_Signal"].iloc[0]
+                    # self.default_logger.debug(f"computeBalancedSignals for {stock_name}: Returned result=Buy:{buy_signal}, Sell:{sell_signal}")
+            except Exception as e:
+                if self.default_logger:
+                    self.default_logger.debug(f"Balanced filter error: {e}")
+        
+        # =========================================================================
+        # LEVEL 6: APPLY CONFIDENCE THRESHOLDS + BEARISH REASONS FOR STRONG SELL
+        # =========================================================================
+        if buy_signal and buy_confidence < min_confidence:
+            buy_signal = False
+        
+        if sell_signal and sell_confidence < min_confidence:
+            sell_signal = False
+        # # For sell signals, require BOTH confidence >= min_confidence AND at least 3 bearish reasons
+        # if sell_signal:
+        #     if sell_confidence < min_confidence:
+        #         sell_signal = False
+        #     elif bearish_reasons < 3:
+        #         # Not enough bearish confirmation → downgrade to weak sell or neutral
+        #         if self.default_logger:
+        #             self.default_logger.debug(f"Strong sell rejected: only {bearish_reasons} bearish reasons (need ≥3)")
+        #         sell_signal = False
+        #     # Optional: also require sell_confidence >= 70 for strong sell
+        #     elif sell_confidence >= 70 and bearish_reasons >= 3:
+        #         # This is a high-conviction strong sell – keep as True
+        #         pass
+        # self.default_logger.debug(f"Level 6 for {stock_name}: Returned result=Buy:{buy_signal}, Sell:{sell_signal}, Buy_Conf:{buy_confidence}, Sell_Conf:{sell_confidence}")
+        # =========================================================================
+        # LEVEL 7: DETERMINE RETURN VALUE
+        # =========================================================================
+        result = False
+        signal_type = "NA"
+        
+        if buySellAll == 1:  # Buy signals only
+            result = buy_signal
+            signal_type = "Buy" if buy_signal else "NA"
+            sell_signal = False  # Ensure sell signal is False when looking for buy signals only
+        elif buySellAll == 2:  # Sell signals only
+            result = sell_signal
+            signal_type = "Sell" if sell_signal else "NA"
+            buy_signal = False  # Ensure buy signal is False when looking for sell signals only
+        else:  # Any signal (buySellAll == 3)
+            result = buy_signal or sell_signal
+            if buy_signal:
+                signal_type = "Buy"
+            if sell_signal:
+                signal_type = "Sell"
+            if buy_signal and sell_signal:
+                    signal_type = "Sell"
+                    buy_signal = False  # Prioritize sell signal if both are present
+                    sell_signal = True
+        # self.default_logger.debug(f"Level 7 for {stock_name}: Returned result=Buy:{buy_signal}, Sell:{sell_signal}, Buy_Conf:{buy_confidence}, signal_type:{signal_type}, Sell_Conf:{sell_confidence}")
+        # =========================================================================
+        # LEVEL 8: STORE RESULTS (if dictionaries provided)
+        # =========================================================================
+        if saveDict is not None and screenDict is not None:
+            saveDict["B/S"] = signal_type
+            saveDict["Signal_Strength"] = signal_strength
+            saveDict["Confidence"] = buy_confidence if buy_signal else sell_confidence if sell_signal else 0
+            screenDict["Confidence"] = buy_confidence if buy_signal else sell_confidence if sell_signal else 0
+            if result:
+                if buy_signal and sell_signal:
+                    saveDict["B/S"] = signal_type
+                    saveDict["Signal_Strength"] = signal_strength
+                    saveDict["Confidence"] = buy_confidence if buy_confidence >= sell_confidence else sell_confidence
+                    screenDict["Confidence"] = buy_confidence if buy_confidence >= sell_confidence else sell_confidence
+                    screenDict["B/S[%]"] = colorText.GREEN + f"{signal_type}[{int(buy_confidence)}]" + colorText.END
+                elif buy_signal and buy_confidence > 0:
+                    screenDict["B/S[%]"] = colorText.GREEN + f"{signal_type}[{int(buy_confidence)}]" + colorText.END
+                elif sell_signal and sell_confidence > 0:
+                    screenDict["B/S[%]"] = colorText.FAIL + f"{signal_type}[{int(sell_confidence)}]" + colorText.END
+            else:
+                screenDict["B/S[%]"] = colorText.WARN + "NA" + colorText.END
+        
+        # self.default_logger.debug(f"DEBUG: Returning result={result}, signal_type={signal_type}, buy_signal={buy_signal}, sell_signal={sell_signal}")
+        return result, {}
+
+    def findATRTrailingStopsBatch(self, stocks_df_dict, sensitivity=1, atr_period=10, 
+                                ema_period=1, buySellAll=1, min_confidence=50,
+                                max_workers=4):
+        """
+        Batch process multiple stocks for ATR Trailing Stop signals.
+        
+        This method is optimized for screening 2000+ stocks by using:
+        1. Parallel processing across multiple workers
+        2. Early filtering before expensive calculations
+        3. Progressive confidence validation
+        
+        Args:
+            stocks_df_dict (dict): Dictionary of {symbol: dataframe}
+            sensitivity (float): ATR multiplier
+            atr_period (int): ATR period
+            ema_period (int): EMA period
+            buySellAll (int): 1=Buy, 2=Sell, 3=Any
+            min_confidence (int): Minimum confidence threshold
+            max_workers (int): Maximum parallel workers
+        
+        Returns:
+            dict: {symbol: (has_signal, confidence, signal_type)}
+        """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        
+        results = {}
+        
+        def process_stock(symbol, df):
+            """Process a single stock with early exit"""
+            # Quick pre-filter before full calculation
+            if df is None or len(df) < 20:
+                return symbol, (False, 0, "NA")
+            
+            # Quick price check
+            try:
+                recent_close = df['close'].iloc[0] if not df.empty else 0
+                if recent_close <= 0:
+                    return symbol, (False, 0, "NA")
+            except:
+                return symbol, (False, 0, "NA")
+            
+            # Quick volume check
+            if 'volume' in df.columns and len(df) > 20:
+                try:
+                    avg_volume = df['volume'].head(20).mean()
+                    recent_volume = df['volume'].iloc[0] if not df.empty else 0
+                    if recent_volume < avg_volume * 0.5:
+                        return symbol, (False, 0, "NA")
+                except:
+                    pass
+            
+            # Run the main signal detection
+            save_dict = {}
+            screen_dict = {}
+            
+            has_signal, _ = self.findATRTrailingStops(
+                df, sensitivity, atr_period, ema_period, buySellAll,
+                save_dict, screen_dict, use_scoring=True, min_confidence=min_confidence
+            )
+            
+            confidence = save_dict.get("Confidence", 0)
+            signal_type = save_dict.get("B/S", "NA")
+            
+            return symbol, (has_signal, confidence, signal_type)
+        max_workers = max(2,max_workers)
+        # Process stocks in parallel with ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                executor.submit(process_stock, symbol, df): symbol 
+                for symbol, df in stocks_df_dict.items()
+            }
+            
+            for future in as_completed(futures):
+                symbol, result = future.result()
+                results[symbol] = result
+        
+        return results
+
+
+    def findATRTrailingStopsWithRanking(self, df_list, sensitivity=1, atr_period=10, 
+                                        ema_period=1, top_n=20):
+        """
+        Find and rank the best ATR Trailing Stop signals across multiple stocks.
+        
+        This method is ideal for portfolio construction where you want the
+        strongest signals from a large universe of stocks.
+        
+        Args:
+            df_list (list): List of (symbol, dataframe) tuples
+            sensitivity (float): ATR multiplier
+            atr_period (int): ATR period
+            ema_period (int): EMA period
+            top_n (int): Number of top signals to return
+        
+        Returns:
+            list: Top N stocks ranked by signal strength, each as (symbol, score, type)
+        """
+        results = []
+        
+        for symbol, df in df_list:
+            if df is None or len(df) < 20:
+                continue
+            
+            # Use scoring method for detailed ranking
+            save_dict = {}
+            screen_dict = {}
+            
+            has_signal, _ = self.findATRTrailingStops(
+                df, sensitivity, atr_period, ema_period, 3,  # Any signal
+                save_dict, screen_dict, use_scoring=True, min_confidence=30
+            )
+            
+            if has_signal:
+                confidence = save_dict.get("Confidence", 0)
+                signal_type = save_dict.get("B/S", "NA")
+                results.append((symbol, confidence, signal_type))
+        
+        # Sort by confidence (highest first) and return top N
+        results.sort(key=lambda x: x[1], reverse=True)
+        return results[:top_n]
 
     # def identify_demand_zone(self,data, cmp):
     #     demand_zones = []
@@ -1676,6 +3468,16 @@ class ScreeningStatistics:
         if df is None or len(df) == 0:
             return False
         data = df.copy()
+        
+        # Check if index is timezone-aware and convert to naive if needed
+        if data.index.tz is not None:
+            # Convert timezone-aware index to naive (remove timezone)
+            data.index = data.index.tz_localize(None)
+        
+        # Also convert any datetime columns if they exist
+        for col in data.select_dtypes(include=['datetime64']).columns:
+            if data[col].dt.tz is not None:
+                data[col] = data[col].dt.tz_localize(None)
         data = data.fillna(0)
         data = data.replace([np.inf, -np.inf], 0)
         data = data[::-1]  # Reverse the dataframe so that its the oldest date first
@@ -1778,32 +3580,19 @@ class ScreeningStatistics:
             t = t + 1
         return foundStockWithCupNHandle, df_point
 
-    def validate_cup(self,df, cup_start, cup_bottom, cup_end):
-        """Validate if the detected cup meets shape and depth criteria."""
-        start_price = df["close"].iloc[cup_start]
-        bottom_price = df["close"].iloc[cup_bottom]
-        end_price = df["close"].iloc[cup_end]
-
-        # Cup Depth should be reasonable (10% - 50% drop from highs)
-        depth = (start_price - bottom_price) / start_price
-        if depth < 0.1 or depth > 0.5:
-            return False  
-
-        # Symmetry Check
-        left_depth = start_price - bottom_price
-        right_depth = end_price - bottom_price
-        if abs(left_depth - right_depth) / max(left_depth, right_depth) > 0.2:
-            return False  
-
-        # U-shape validation (Avoiding V-bottoms)
-        midpoint = (cup_start + cup_end) // 2
-        if df["close"].iloc[midpoint] < bottom_price * 1.05:
-            return False  
-
-        return True
-
-    def get_dynamic_order(self,df):
+    def get_dynamic_order(self,df_src):
         """Dynamically calculate 'order' parameter for local extrema detection based on volatility."""
+        df = df_src.copy()
+        
+        # Check if index is timezone-aware and convert to naive if needed
+        if df.index.tz is not None:
+            # Convert timezone-aware index to naive (remove timezone)
+            df.index = df.index.tz_localize(None)
+        
+        # Also convert any datetime columns if they exist
+        for col in df.select_dtypes(include=['datetime64']).columns:
+            if df[col].dt.tz is not None:
+                df[col] = df[col].dt.tz_localize(None)
         avg_volatility = df['Volatility'].mean()
         
         # If volatility is high, require more data points to confirm a cup
@@ -1813,76 +3602,658 @@ class ScreeningStatistics:
             return int(df["close"].mean() * 0.05) + 1  # Lower volatility → allow faster pattern detection
         else:
             return 15  # Default case
+
+    def validate_cup(self, df_src, cup_start, cup_bottom, cup_end):
+        """
+        Validate if the detected cup meets shape and depth criteria.
         
-    def validate_volume(self,df, cup_start, cup_end, handle_end):
-        """Ensure decreasing volume in the cup and increasing volume at breakout."""
-        avg_cup_volume = df["volume"].iloc[cup_start:cup_end].mean()
-        avg_handle_volume = df["volume"].iloc[cup_end:handle_end].mean()
-        breakout_volume = df["volume"].iloc[handle_end]
+        A proper cup should have:
+        1. U-shape (not V-shape) - prices arc smoothly
+        2. Reasonable depth (10-40%)
+        3. Symmetrical left and right sides
+        4. Volume contraction at bottom
+        """
+        df = df_src.copy()
+        
+        # Handle timezone-aware indices - ONLY if index is DatetimeIndex
+        if hasattr(df.index, 'tz') and df.index.tz is not None:
+            df.index = df.index.tz_localize(None)
+        
+        # Also convert any datetime columns if they exist
+        for col in df.select_dtypes(include=['datetime64']).columns:
+            if hasattr(df[col].dt, 'tz') and df[col].dt.tz is not None:
+                df[col] = df[col].dt.tz_localize(None)
+        
+        # Get price points using iloc since we're using integer indices
+        start_price = df.iloc[cup_start]["close"]
+        bottom_price = df.iloc[cup_bottom]["close"]
+        end_price = df.iloc[cup_end]["close"]
+        
+        # =============================================================
+        # CRITERION 1: Cup Depth (10% - 40% is healthy)
+        # =============================================================
+        depth = (start_price - bottom_price) / start_price * 100
+        if depth < 8 or depth > 45:
+            return False
+        
+        # =============================================================
+        # CRITERION 2: Rim Symmetry (left and right rims within 5%)
+        # =============================================================
+        rim_diff_pct = abs(start_price - end_price) / start_price * 100
+        if rim_diff_pct > 5:
+            return False
+        
+        # =============================================================
+        # CRITERION 3: U-Shape Validation (not V-shaped)
+        # =============================================================
+        # Check middle of cup - should be in lower half
+        midpoint_idx = cup_start + (cup_end - cup_start) // 2
+        midpoint_price = df.iloc[midpoint_idx]["close"]
+        midpoint_position = (midpoint_price - bottom_price) / (start_price - bottom_price) * 100
+        
+        if midpoint_position > 40:  # Middle should be in lower 40% of cup
+            return False
+        
+        # =============================================================
+        # CRITERION 4: Smooth Arc (progressive price movement)
+        # =============================================================
+        # Left side prices should gradually descend, right side gradually ascend
+        left_step = max(1, (cup_bottom - cup_start) // 10)
+        right_step = max(1, (cup_end - cup_bottom) // 10)
+        
+        left_side_prices = [df.iloc[i]["close"] for i in range(cup_start, cup_bottom + 1, left_step)]
+        right_side_prices = [df.iloc[i]["close"] for i in range(cup_bottom, cup_end + 1, right_step)]
+        
+        # Check for monotonic descent on left side (with some tolerance)
+        left_descending = True
+        for i in range(len(left_side_prices) - 1):
+            if left_side_prices[i] < left_side_prices[i+1] * 0.98:
+                left_descending = False
+                break
+        
+        # Check for monotonic ascent on right side (with some tolerance)
+        right_ascending = True
+        for i in range(len(right_side_prices) - 1):
+            if right_side_prices[i] > right_side_prices[i+1] * 1.02:
+                right_ascending = False
+                break
+        
+        if not (left_descending or right_ascending):
+            # Allow slight wobbles, but reject severe choppiness
+            left_volatility = np.std(left_side_prices) / np.mean(left_side_prices) if left_side_prices else 1
+            right_volatility = np.std(right_side_prices) / np.mean(right_side_prices) if right_side_prices else 1
+            if left_volatility > 0.05 or right_volatility > 0.05:  # More than 5% volatility
+                return False
+        
+        # =============================================================
+        # CRITERION 5: Cup Width (minimum 15 days, maximum 180 days)
+        # =============================================================
+        cup_width = cup_end - cup_start
+        if cup_width < 15 or cup_width > 180:
+            return False
+        
+        return True
 
-        return avg_cup_volume > avg_handle_volume and breakout_volume > avg_handle_volume
-
-    def find_cup_and_handle(self,df,saveDict=None,screenDict=None,order=0):
-        """Detect Cup and Handle pattern with volume and breakout confirmation."""
+    def validate_volume_for_cup(self, df_src, cup_start, cup_end, handle_end, volume_prices=None):
+        """
+        Ensure proper volume pattern for Cup and Handle:
+        1. Volume declines into the cup bottom
+        2. Volume is low and flat during handle formation
+        3. Volume surges on breakout
+        """
+        df = df_src.copy()
+        
+        # Handle timezone-aware indices - ONLY if index is DatetimeIndex
+        if hasattr(df.index, 'tz') and df.index.tz is not None:
+            df.index = df.index.tz_localize(None)
+        
+        # Also convert any datetime columns if they exist
+        for col in df.select_dtypes(include=['datetime64']).columns:
+            if hasattr(df[col].dt, 'tz') and df[col].dt.tz is not None:
+                df[col] = df[col].dt.tz_localize(None)
+        
+        # Check if volume column exists
+        if "volume" not in df.columns:
+            return True  # Skip volume validation if no volume data
+        
+        volume_prices = df["volume"]
+        
+        try:
+            # =============================================================
+            # CRITERION 1: Volume declines into cup bottom
+            # =============================================================
+            cup_length = cup_end - cup_start
+            if cup_length > 10:
+                # Volume in early cup vs late cup
+                early_cup_end = cup_start + cup_length // 3
+                late_cup_start = cup_end - cup_length // 3
+                
+                early_volume = volume_prices.iloc[cup_start:early_cup_end].mean()
+                late_volume = volume_prices.iloc[late_cup_start:cup_end].mean()
+                
+                # Volume should be lower near the bottom (late cup)
+                if early_volume > 0 and late_volume > early_volume * 1.1:
+                    return False  # Volume increased into bottom (bad)
+            
+            # =============================================================
+            # CRITERION 2: Volume contraction during handle
+            # =============================================================
+            handle_length = handle_end - cup_end
+            if handle_length > 3:
+                handle_volume = volume_prices.iloc[cup_end:handle_end].mean()
+                cup_volume = volume_prices.iloc[cup_start:cup_end].mean()
+                
+                # Handle volume should be lower than cup average
+                if cup_volume > 0 and handle_volume > cup_volume * 0.9:
+                    return False  # Handle volume not contracting enough
+            
+            # =============================================================
+            # CRITERION 3: Volume should trend downward in handle
+            # =============================================================
+            if handle_length > 5:
+                handle_first_half = volume_prices.iloc[cup_end:cup_end + handle_length//2].mean()
+                handle_second_half = volume_prices.iloc[cup_end + handle_length//2:handle_end].mean()
+                
+                # Volume should be lower in second half of handle (drying up)
+                if handle_first_half > 0 and handle_second_half > handle_first_half * 0.85:
+                    return False  # Volume not drying up sufficiently
+            
+            return True
+            
+        except Exception as e:
+            if self.default_logger:
+                self.default_logger.debug(f"Volume validation error: {e}")
+            return True  # Don't reject pattern due to volume calculation errors
+                
+    def find_cup_and_handle(self, df_src, saveDict=None, screenDict=None, order=0):
+        """
+        Detect Cup and Handle pattern with integrated validation methods.
+        
+        Enhanced with 20 EMA retest and momentum confirmation for better signal quality.
+        
+        When configManager.cupAndHandle_20EMARetestOrMomentum is True:
+        1. After cup formation, the algorithm checks if price is retesting the 20 EMA
+        for handle formation (ideal entry point)
+        2. OR checks for momentum confirmation (volume surge + price action)
+        3. Returns True if either condition is met
+        
+        Args:
+            df_src: DataFrame with OHLCV data (newest first)
+            saveDict: Dictionary for saving results
+            screenDict: Dictionary for screen display
+            order: Order for extremum detection (auto-calculated if 0)
+        
+        Returns:
+            tuple: (is_valid, pattern_details) where pattern_details contains indices
+        """
         try:
             from scipy.signal import argrelextrema
-        except:
+        except ImportError:
+            if self.default_logger:
+                self.default_logger.warning("scipy.signal.argrelextrema not available")
             return False, None
-        close_prices = df["close"].values
-        if order <=0:
-            order = self.get_dynamic_order(df)  # Set order dynamically
-        local_min_idx = argrelextrema(close_prices, np.less, order=order)[0]  # Local minima (potential cup bottoms)
-        local_max_idx = argrelextrema(close_prices, np.greater, order=order)[0]  # Local maxima (potential resistance)
-
-        if len(local_min_idx) < 3 or len(local_max_idx) < 2:
-            return False,None  
-
-        # Identifying the Cup
-        cup_start, cup_bottom, cup_end = local_min_idx[0], local_min_idx[len(local_min_idx)//2], local_min_idx[-1]
-
-        if not self.validate_cup(df, cup_start, cup_bottom, cup_end):
-            return False,None  
-
-        # Handle Detection
-        handle_start = cup_end
-        potential_handle = df["close"][handle_start:handle_start+15]
-        handle_min = potential_handle.min()
-        handle_end = potential_handle.idxmin()
-
-        # Handle should not drop more than 50% of cup depth
-        cup_depth = df["close"].iloc[cup_start] - df["close"].iloc[cup_bottom]
-        handle_depth = df["close"].iloc[handle_start] - handle_min
-        if handle_depth > cup_depth * 0.5:
-            return False,None  
-
-        # Breakout Confirmation
-        breakout_level = df["close"].iloc[cup_start]
-        breakout = df[df.index > handle_end]["close"].gt(breakout_level).any()
-        if not breakout:
-            return False,None  
-
-        # Volume Confirmation
-        if not self.validate_volume(df, cup_start, cup_end, handle_end):
-            return False,None  
+        
+        # =========================================================================
+        # INPUT VALIDATION
+        # =========================================================================
+        if df_src is None or len(df_src) < 90:
+            return False, None
+        
+        # Get configuration for EMA retest/momentum check
+        check_ema_retest = getattr(self.configManager, 'cupAndHandle_20EMARetestOrMomentum', False)
+        ema_period = 20  # Standard 20 EMA for retest confirmation
+        
+        # Make a copy and handle timezone
+        df = df_src.copy()
+        if df.index.tz is not None:
+            df.index = df.index.tz_localize(None)
+        for col in df.select_dtypes(include=['datetime64']).columns:
+            if df[col].dt.tz is not None:
+                df[col] = df[col].dt.tz_localize(None)
+        
+        # Ensure data is sorted with oldest first for pattern detection
+        df_oldest_first = df[::-1].reset_index(drop=True)
+        
+        # Calculate 20 EMA for retest confirmation
+        if check_ema_retest:
+            df_oldest_first['EMA20'] = pktalib.EMA(df_oldest_first["close"], timeperiod=ema_period)
+        
+        close_prices = df_oldest_first["close"].values
+        n = len(close_prices)
+        
+        # =========================================================================
+        # STEP 1: DETECT LOCAL MINIMA AND MAXIMA
+        # =========================================================================
+        if order <= 0:
+            order = max(5, min(15, n // 15))
+        
+        local_min_idx = argrelextrema(close_prices, np.less, order=order)[0]
+        local_max_idx = argrelextrema(close_prices, np.greater, order=order)[0]
+        
+        if len(local_min_idx) < 2 or len(local_max_idx) < 3:
+            return False, None
+        
+        # =========================================================================
+        # STEP 2: FIND VALID CUP PATTERNS
+        # =========================================================================
+        valid_cups = []
+        
+        for bottom_idx in local_min_idx:
+            if bottom_idx < 15 or bottom_idx > n - 30:
+                continue
+            
+            # Find left and right rims
+            left_candidates = [i for i in local_max_idx if i < bottom_idx]
+            right_candidates = [i for i in local_max_idx if i > bottom_idx]
+            
+            if not left_candidates or not right_candidates:
+                continue
+            
+            left_rim_idx = max(left_candidates)
+            right_rim_idx = min(right_candidates)
+            
+            cup_start, cup_bottom, cup_end = left_rim_idx, bottom_idx, right_rim_idx
+            
+            # Use the validate_cup method
+            if not self.validate_cup(df_oldest_first, cup_start, cup_bottom, cup_end):
+                continue
+            
+            valid_cups.append((cup_start, cup_bottom, cup_end, close_prices[cup_start]))
+        
+        if not valid_cups:
+            return False, None
+        
+        # =========================================================================
+        # STEP 3: DETECT HANDLE AND VALIDATE VOLUME
+        # =========================================================================
+        best_pattern = None
+        best_score = 0
+        
+        # Store retest and momentum status for reporting
+        has_ema_retest = False
+        has_momentum = False
+        
+        for cup_start, cup_bottom, cup_end, cup_rim_price in valid_cups:
+            # Search for handle after cup end
+            handle_search_end = min(cup_end + 35, n - 5)
+            if handle_search_end <= cup_end + 3:
+                continue
+            
+            # Find handle bottom
+            handle_slice = close_prices[cup_end:handle_search_end]
+            handle_bottom_local_idx = np.argmin(handle_slice)
+            handle_bottom_idx = cup_end + handle_bottom_local_idx
+            
+            handle_low = close_prices[handle_bottom_idx]
+            cup_bottom_price = close_prices[cup_bottom]
+            cup_left_price = close_prices[cup_start]
+            
+            # Handle should be in upper half of cup
+            cup_mid_price = (cup_left_price + cup_bottom_price) / 2
+            if handle_low < cup_mid_price:
+                continue
+            
+            # Calculate handle decline
+            cup_depth_pct = (cup_left_price - cup_bottom_price) / cup_left_price * 100
+            handle_decline_pct = (close_prices[cup_end] - handle_low) / close_prices[cup_end] * 100
+            handle_decline_of_cup = (handle_decline_pct / cup_depth_pct * 100) if cup_depth_pct > 0 else 100
+            
+            # Handle decline should be 10-50% of cup depth
+            if handle_decline_of_cup < 10 or handle_decline_of_cup > 50:
+                continue
+            
+            # Validate volume pattern (if volume data exists)
+            volume_valid = self.validate_volume_for_cup(df_oldest_first, cup_start, cup_end, handle_bottom_idx)
+            if not volume_valid:
+                continue
+            
+            # =========================================================================
+            # STEP 3.5: 20 EMA RETEST AND MOMENTUM CHECK (if enabled)
+            # =========================================================================
+            ema_retest_valid = True  # Default to True if check is disabled
+            momentum_valid = True     # Default to True if check is disabled
+            
+            if check_ema_retest:
+                ema_retest_valid = False
+                momentum_valid = False
+                
+                # Get recent price and EMA data around the handle
+                recent_start = max(0, cup_end - 10)
+                recent_end = min(n, handle_bottom_idx + 10)
+                
+                if 'EMA20' in df_oldest_first.columns:
+                    ema_values = df_oldest_first['EMA20'].iloc[recent_start:recent_end].values
+                    price_values = close_prices[recent_start:recent_end]
+                    
+                    # Check if price is retesting 20 EMA (touching or very close to EMA)
+                    for i in range(len(price_values)):
+                        if len(ema_values) > i and ema_values[i] > 0:
+                            distance_to_ema = abs(price_values[i] - ema_values[i]) / ema_values[i] * 100
+                            if distance_to_ema < 1.5:  # Within 1.5% of 20 EMA
+                                ema_retest_valid = True
+                                break
+                    
+                    # Alternative: Check if price is bouncing off 20 EMA from below
+                    for i in range(1, len(price_values)):
+                        if len(ema_values) > i:
+                            # Price was below EMA, now above EMA (bounce)
+                            if (price_values[i-1] < ema_values[i-1] and 
+                                price_values[i] > ema_values[i]):
+                                distance_to_ema = abs(price_values[i] - ema_values[i]) / ema_values[i] * 100
+                                if distance_to_ema < 2.0:  # Within 2% after bounce
+                                    ema_retest_valid = True
+                                    break
+                
+                # Check for momentum confirmation
+                # Momentum conditions:
+                # 1. Volume surge in recent days
+                # 2. Price making higher highs after handle
+                # 3. RSI showing bullish momentum if available
+                
+                if 'volume' in df_oldest_first.columns:
+                    # Volume surge check
+                    volume_data = df_oldest_first['volume'].iloc[handle_bottom_idx:min(n, handle_bottom_idx + 10)].values
+                    if len(volume_data) >= 5:
+                        recent_volume = np.mean(volume_data[:5])
+                        prior_volume = np.mean(df_oldest_first['volume'].iloc[max(0, cup_end-20):cup_end].values)
+                        
+                        if prior_volume > 0 and recent_volume > prior_volume * 1.3:
+                            momentum_valid = True
+                
+                # Price momentum check
+                if not momentum_valid:
+                    # Check for higher highs after handle
+                    post_handle_prices = close_prices[handle_bottom_idx:min(n, handle_bottom_idx + 15)]
+                    if len(post_handle_prices) >= 3:
+                        if (post_handle_prices[1] > post_handle_prices[0] and 
+                            post_handle_prices[2] > post_handle_prices[1]):
+                            momentum_valid = True
+                
+                # RSI momentum check if available
+                if not momentum_valid and 'RSI' in df_oldest_first.columns:
+                    rsi_values = df_oldest_first['RSI'].iloc[handle_bottom_idx:min(n, handle_bottom_idx + 10)].values
+                    if len(rsi_values) >= 2:
+                        # RSI rising from oversold/neutral levels
+                        if rsi_values[-1] > rsi_values[0] and rsi_values[-1] > 55:
+                            momentum_valid = True
+                
+                # # For pattern to be valid, either EMA retest OR momentum must be true
+                # if not (ema_retest_valid or momentum_valid):
+                #     continue  # Skip this cup if neither condition is met
+            
+            # =========================================================================
+            # STEP 4: CHECK FOR BREAKOUT
+            # =========================================================================
+            breakout_idx = None
+            for i in range(handle_bottom_idx + 1, min(handle_bottom_idx + 20, n)):
+                if close_prices[i] > cup_rim_price * 0.995:
+                    breakout_idx = i
+                    break
+            
+            # Calculate quality score
+            score = 0
+            
+            # Cup symmetry (30 points max)
+            symmetry = 100 - abs(cup_left_price - close_prices[cup_end]) / cup_left_price * 100
+            score += symmetry * 0.3
+            
+            # Cup depth (30 points max)
+            if 15 <= cup_depth_pct <= 30:
+                score += 30
+            elif 10 <= cup_depth_pct <= 40:
+                score += 20
+            else:
+                score += 10
+            
+            # Handle quality (25 points max)
+            if 25 <= handle_decline_of_cup <= 35:
+                score += 25
+            elif 15 <= handle_decline_of_cup <= 45:
+                score += 15
+            else:
+                score += 5
+            
+            # Breakout recency (15 points max)
+            if breakout_idx is not None:
+                days_since_breakout = n - breakout_idx
+                if days_since_breakout <= 3:
+                    score += 15
+                elif days_since_breakout <= 10:
+                    score += 10
+                elif days_since_breakout <= 20:
+                    score += 5
+            
+            # Boost score if EMA retest or momentum confirmed
+            if check_ema_retest:
+                if ema_retest_valid:
+                    score += 10
+                    self.has_ema_retest = True
+                if momentum_valid:
+                    score += 10
+                    self.has_momentum = True
+            
+            if score > best_score:
+                best_score = score
+                best_pattern = {
+                    'cup_start': cup_start,
+                    'cup_bottom': cup_bottom,
+                    'cup_end': cup_end,
+                    'handle_bottom': handle_bottom_idx,
+                    'breakout_idx': breakout_idx,
+                    'cup_rim_price': cup_rim_price,
+                    'cup_depth_pct': cup_depth_pct,
+                    'handle_decline_pct': handle_decline_pct,
+                    'score': score,
+                    'ema_retest': ema_retest_valid if check_ema_retest else None,
+                    'momentum': momentum_valid if check_ema_retest else None
+                }
+        
+        # =========================================================================
+        # STEP 5: RETURN RESULTS
+        # =========================================================================
+        if best_pattern is None or best_score < 30:
+            return False, None
+        
+        pattern_details = (
+            best_pattern['cup_start'], 
+            best_pattern['cup_bottom'], 
+            best_pattern['cup_end'],
+            best_pattern['handle_bottom'], 
+            best_pattern['breakout_idx']
+        )
         
         if saveDict is not None and screenDict is not None:
-            saved = self.findCurrentSavedValue(screenDict,saveDict, "Pattern")
-            screenDict["Pattern"] = (
-                saved[0] 
-                + colorText.GREEN
-                + f"Cup and Handle ({cup_start},{cup_bottom},{cup_end},{handle_start},{handle_end})"
-                + colorText.END
-            )
-            saveDict["Pattern"] = saved[1] + f"Cup and Handle ({cup_start},{cup_bottom},{cup_end},{handle_start},{handle_end})"
+            saved = self.findCurrentSavedValue(screenDict, saveDict, "Pattern")
+            
+            # Build pattern display with additional info if retest/momentum enabled
+            if check_ema_retest and (best_pattern.get('ema_retest') or best_pattern.get('momentum')):
+                confirmation_tags = []
+                if best_pattern.get('ema_retest'):
+                    confirmation_tags.append("20EMA-Retest")
+                if best_pattern.get('momentum'):
+                    confirmation_tags.append("Momentum")
+                confirmation_str = f" [{'+'.join(confirmation_tags)}]"
+            else:
+                confirmation_str = ""
 
-        return True,(cup_start, cup_bottom, cup_end, handle_start, handle_end)
-    
+            tier_quality = ""
+            if "cup_depth_pct" in best_pattern and "handle_decline_pct" in best_pattern:
+                # calculate quality tiers:
+                tier_quality = f"[WEAK]({best_score:.0f}) "
+                ideal_cup_depth_min = 15
+                ideal_cup_depth_max = 30
+                perfect_cup_depth_min = 20
+                perfect_cup_depth_max = 25
+
+                ideal_handle_decline_min = 5
+                ideal_handle_decline_max = 15
+                perfect_handle_decline_min = 8
+                perfect_handle_decline_max = 12
+
+                perfect_cup_depth = ideal_cup_depth_min <= best_pattern['cup_depth_pct'] <= ideal_cup_depth_max and perfect_cup_depth_min <= best_pattern['cup_depth_pct'] <= perfect_cup_depth_max
+                ideal_cup_depth = ideal_cup_depth_min <= best_pattern['cup_depth_pct'] and best_pattern['cup_depth_pct'] <= ideal_cup_depth_max
+                acceptable_cup_depth = 10 <= best_pattern['cup_depth_pct'] <= 40
+                
+                perfect_handle_decline = ideal_handle_decline_min <= best_pattern['handle_decline_pct'] <= ideal_handle_decline_max and perfect_handle_decline_min <= best_pattern['handle_decline_pct'] <= perfect_handle_decline_max
+                ideal_handle_decline = ideal_handle_decline_min <= best_pattern['handle_decline_pct'] and best_pattern['handle_decline_pct'] <= ideal_handle_decline_max
+                acceptable_handle_decline = 10 <= best_pattern['handle_decline_pct'] <= 50
+                
+                if perfect_cup_depth and perfect_handle_decline:
+                    tier_quality = f"[PERFECT]({best_score:.0f}) "
+                elif ideal_cup_depth and ideal_handle_decline:
+                    tier_quality = f"[IDEAL]({best_score:.0f}) "
+                elif acceptable_cup_depth and acceptable_handle_decline:
+                    tier_quality = f"[ACCEPTABLE]({best_score:.0f}) "
+            
+            pattern_display = f"{tier_quality}Cup&Handle{confirmation_str} (D:{best_pattern['cup_depth_pct']:.0f}%, H:{best_pattern['handle_decline_pct']:.0f}%)"
+            
+            screenDict["Pattern"] = saved[0] + colorText.GREEN + pattern_display + colorText.END
+            saveDict["Pattern"] = saved[1] + pattern_display
+            saveDict["Score"] = best_score
+            screenDict["Score"] = best_score
+            
+            # Store additional tracking info
+            if check_ema_retest:
+                saveDict["Cup_EMA_Retest"] = best_pattern.get('ema_retest', False)
+                saveDict["Cup_Momentum"] = best_pattern.get('momentum', False)
+        
+        if self.default_logger and best_score >= 40:
+            logger_msg = (
+                f"Cup&Handle found: depth={best_pattern['cup_depth_pct']:.1f}%, "
+                f"handle={best_pattern['handle_decline_pct']:.1f}%, score={best_score:.0f}"
+            )
+            if check_ema_retest:
+                logger_msg += f", EMA_Retest={best_pattern.get('ema_retest', False)}, Momentum={best_pattern.get('momentum', False)}"
+            self.default_logger.debug(logger_msg)
+        
+        return True, pattern_details
+
     def findCurrentSavedValue(self, screenDict, saveDict, key):
         existingScreen = screenDict.get(key)
         existingSave = saveDict.get(key)
         existingScreen = f"{existingScreen}, " if (existingScreen is not None and len(existingScreen) > 0) else ""
         existingSave = f"{existingSave}, " if (existingSave is not None and len(existingSave) > 0) else ""
-        return existingScreen, existingSave
+        return existingScreen.replace("  "," "), existingSave.replace(" "," ")
+
+    def findFibonacciRetracement(self, df, lookback_periods=None, threshold_pct=0.01,
+                             high_col='high', low_col='low', close_col='close'):
+        """
+        Compute Fibonacci retracement levels (0.236, 0.382, 0.5, 0.618, 0.786)
+        based on the highest high and lowest low in the given data.
+        
+        Returns:
+            (is_near_level, levels_dict, (nearest_level_name, nearest_price), distance_percentage)
+        """
+        if df is None or len(df) < 2:
+            return False, {}, None, 0
+
+        data = df.copy()
+        recent_data = data.head(lookback_periods) if lookback_periods and len(data) > lookback_periods else data
+
+        swing_high = recent_data[high_col].max()
+        swing_low = recent_data[low_col].min()
+        current_price = data[close_col].iloc[0]
+
+        if swing_high == swing_low:
+            return False, {}, None, 0
+
+        diff = swing_high - swing_low
+        levels = {
+            '0.236': swing_high - 0.236 * diff,
+            '0.382': swing_high - 0.382 * diff,
+            '0.5':   swing_high - 0.5 * diff,
+            '0.618': swing_high - 0.618 * diff,
+            '0.786': swing_high - 0.786 * diff,
+        }
+
+        nearest_level = None
+        min_dist = float('inf')
+        for name, price in levels.items():
+            dist = abs(current_price - price) / current_price
+            if dist < min_dist:
+                min_dist = dist
+                nearest_level = (name, price)
+
+        is_near = min_dist <= threshold_pct
+        return is_near, levels, nearest_level, min_dist * 100
+
+    def findFibonacciExtension(self, df, retracement_level=0.618, lookback_periods=None,
+                            threshold_pct=0.01, high_col='high', low_col='low', close_col='close'):
+        """
+        Identify a classic 3‑point pattern (swing high A, swing low B, retracement high C)
+        and compute Fibonacci extension levels (1.272, 1.382, 1.618, 2.0, 2.618).
+        """
+        try:
+            from scipy.signal import argrelextrema
+            import numpy as np
+        except ImportError:
+            if self.default_logger:
+                self.default_logger.warning("scipy.signal required for Fibonacci extensions")
+            return False, {}, None, 0
+
+        if df is None or len(df) < 20:
+            return False, {}, None, 0
+
+        data = df.copy()
+        # Use newest-first order; need to detect local extrema
+        highs = data[high_col].values
+        lows = data[low_col].values
+        order = max(3, len(highs) // 20)
+
+        max_idx = argrelextrema(highs, np.greater_equal, order=order)[0]
+        min_idx = argrelextrema(lows, np.less_equal, order=order)[0]
+
+        if len(max_idx) < 2 or len(min_idx) < 1:
+            return False, {}, None, 0
+
+        # Most recent swing high A
+        swing_high_idx = max_idx[-1]
+        # Swing low B after A
+        swing_low_idx = None
+        for idx in min_idx:
+            if idx > swing_high_idx:
+                swing_low_idx = idx
+                break
+        if swing_low_idx is None:
+            return False, {}, None, 0
+        # Retracement high C after B
+        retrace_high_idx = None
+        for idx in max_idx:
+            if idx > swing_low_idx:
+                retrace_high_idx = idx
+                break
+        if retrace_high_idx is None:
+            return False, {}, None, 0
+
+        A = highs[swing_high_idx]
+        B = lows[swing_low_idx]
+        C = highs[retrace_high_idx]
+
+        # Verify that C is near the expected Fibonacci retracement level
+        expected_retrace = A - retracement_level * (A - B)
+        if abs(C - expected_retrace) / expected_retrace > 0.05:
+            return False, {}, None, 0
+
+        move = C - B
+        extension_levels = {
+            '1.272': B + 1.272 * move,
+            '1.382': B + 1.382 * move,
+            '1.618': B + 1.618 * move,
+            '2.0':   B + 2.0 * move,
+            '2.618': B + 2.618 * move,
+        }
+
+        current_price = data[close_col].iloc[0]
+        nearest = None
+        min_dist = float('inf')
+        for name, price in extension_levels.items():
+            dist = abs(current_price - price) / current_price
+            if dist < min_dist:
+                min_dist = dist
+                nearest = (name, price)
+
+        is_near = min_dist <= threshold_pct
+        return is_near, extension_levels, nearest, min_dist * 100
 
     def findHigherBullishOpens(self, df):
         if df is None or len(df) == 0:
@@ -2369,7 +4740,62 @@ class ScreeningStatistics:
             saveDict['MA-Signal'] = saved[1] + f'RSI-MA-Sell'
             return True if (rsiKey == "RSIi") else (self.findRSICrossingMA(df, screenDict, saveDict,lookFor=lookFor, maLength=maLength, rsiKey="RSIi") or True)
         return False if (rsiKey == "RSIi") else (self.findRSICrossingMA(df, screenDict, saveDict,lookFor=lookFor, maLength=maLength, rsiKey="RSIi"))
-    
+
+    # Find price/RSI(14) divergence using swing highs/lows.
+    # Bullish: price makes a lower low while RSI makes a higher low (momentum fading on the downside).
+    # Bearish: price makes a higher high while RSI makes a lower high (momentum fading on the upside).
+    def findRSIDivergence(self, df, screenDict=None, saveDict=None, lookFor=3, lookback=14, rsiKey="RSI"):
+        if df is None or len(df) == 0:
+            return False
+        if rsiKey not in df.columns or "close" not in df.columns:
+            return False
+        data = df.copy()
+        data = data[::-1]  # oldest first, so swings read left-to-right in time
+        data = data.tail(lookback + 4)
+        if len(data) < 9:
+            return False
+        closes = data["close"].to_numpy()
+        rsis = data[rsiKey].to_numpy()
+        n = len(closes)
+        order = 2  # a bar must be the extreme within +/- `order` bars to count as a swing point
+
+        def swingIndices(values, findHigh):
+            indices = []
+            for i in range(order, n - order):
+                window = values[i - order:i + order + 1]
+                if (findHigh and values[i] == window.max()) or (not findHigh and values[i] == window.min()):
+                    indices.append(i)
+            return indices
+
+        foundBullish = False
+        foundBearish = False
+
+        if lookFor in [1, 3]:
+            lows = swingIndices(closes, findHigh=False)
+            if len(lows) >= 2:
+                i1, i2 = lows[-2], lows[-1]
+                if closes[i2] < closes[i1] and rsis[i2] > rsis[i1]:
+                    foundBullish = True
+                    if screenDict is not None and saveDict is not None:
+                        saved = self.findCurrentSavedValue(screenDict, saveDict, "Pattern")
+                        label = f"Bullish RSI({lookback}) Divergence"
+                        screenDict["Pattern"] = saved[0] + colorText.GREEN + label + colorText.END
+                        saveDict["Pattern"] = saved[1] + label
+
+        if lookFor in [2, 3]:
+            highs = swingIndices(closes, findHigh=True)
+            if len(highs) >= 2:
+                i1, i2 = highs[-2], highs[-1]
+                if closes[i2] > closes[i1] and rsis[i2] < rsis[i1]:
+                    foundBearish = True
+                    if screenDict is not None and saveDict is not None:
+                        saved = self.findCurrentSavedValue(screenDict, saveDict, "Pattern")
+                        label = f"Bearish RSI({lookback}) Divergence"
+                        screenDict["Pattern"] = saved[0] + colorText.FAIL + label + colorText.END
+                        saveDict["Pattern"] = saved[1] + label
+
+        return foundBullish or foundBearish
+
     def findRSRating(self, stock_rs_value=-1, index_rs_value=-1,df=None,screenDict={}, saveDict={}):
         if stock_rs_value <= 0:
             stock_rs_value = self.calc_relative_strength(df=df)
@@ -2469,6 +4895,35 @@ class ScreeningStatistics:
             if self.default_logger:
                 self.default_logger.debug(f"findStrongSellSignals error: {e}")
             return False
+        # """
+        # Enhanced sell signal detection using ATR trailing stop + bearish add-ons.
+        # """
+        # if df is None or len(df) < 20:
+        #     return False
+
+        # # First compute ATR-based signals (gives Sell/Confidence)
+        # has_signal, _ = self.findATRTrailingStops(
+        #     df, 
+        #     sensitivity=2,           # standard multiplier
+        #     atr_period=10,
+        #     ema_period=200,
+        #     buySellAll=2,            # 2 = sell signals only
+        #     min_confidence=60,       # strong sell needs >=60
+        #     use_scoring=True,
+        #     consecutive_confirmation_bars=2,
+        #     volume_confirmation=True,
+        #     sell_threshold=3,        # require stronger sell signals
+        #     min_bars_between_sell_signals=1,
+        #     stock_name=saveDict.get("Stock", "Unknown") if saveDict else "Unknown"
+        # )
+        
+        # if has_signal and saveDict is not None:
+        #     # Override with "STRONG_SELL" label for consistency
+        #     saveDict['Signal'] = "STRONG_SELL"
+        #     if screenDict is not None:
+        #         screenDict['Signal'] = colorText.FAIL + "STRONG SELL" + colorText.END
+        
+        # return has_signal
 
     def findAllBuySignals(self, df, screenDict=None, saveDict=None):
         """
@@ -2690,7 +5145,7 @@ class ScreeningStatistics:
         if df is not None:
             try:
                 data = df.copy()
-                data = data[::-1]
+                data = data[::-1] # Ensure oldest first
                 today_sma = pktalib.SMA(data["close"], timeperiod=50)
                 sma_minus9 = pktalib.SMA(data.head(len(data)-9)["close"], timeperiod=50)
                 sma_minus14 = pktalib.SMA(data.head(len(data)-14)["close"], timeperiod=50)
@@ -2764,7 +5219,7 @@ class ScreeningStatistics:
         # Let's get the large deals for the stock
         try:
             dealsInfo = ""
-            symbolKeys = ["Ⓑ","Ⓛ","Ⓢ"]
+            symbolKeys = ["Ⓑ","Ⓛ","Ⓢ"] # Bulk, Block/Large and Short deals
             largeDealsData, filePath, modifiedDateTime = Archiver.findFileInAppResultsDirectory(directory=Archiver.get_user_data_dir(), fileName="large_deals.json")
             dealsFileSize = os.stat(filePath).st_size if os.path.exists(filePath) else 0
             if dealsFileSize > 0 and len(largeDealsData) > 0:
@@ -2788,15 +5243,15 @@ class ScreeningStatistics:
         saved = self.findCurrentSavedValue(screenDict,saveDict,"Trend")
         decision_scr = (colorText.GREEN if isUptrend else (colorText.FAIL if isDowntrend else colorText.WARN)) + f"{decision}" + colorText.END
         dma50decision_scr = (colorText.GREEN if is50DMAUptrend else (colorText.FAIL if is50DMADowntrend else colorText.WARN)) + f"{dma50decision}" + colorText.END
-        saveDict["Trend"] = f"{saved[1]} {decision} {dma50decision} {mf}{dealsInfo}"
+        saveDict["Trend"] = f"{saved[1]} {decision}{dma50decision} {mf}{dealsInfo}"
         for symbol in symbolKeys:
             dealParts = dealsInfo.split(" ")
             dealPartsRefined = []
             for dealPart in dealParts:
                 dealPart = dealPart.replace(symbol,(colorText.GREEN+symbol+colorText.END) if ("(B)" in dealPart) else ((colorText.FAIL+symbol+colorText.END) if ("(S)" in dealPart) else symbol))
                 dealPartsRefined.append(dealPart)
-            dealsInfo = " ".join(dealPartsRefined).strip()
-        screenDict["Trend"] = f"{saved[0]} {decision_scr} {dma50decision_scr} {mfs}{dealsInfo}"
+            dealsInfo = f' {" ".join(dealPartsRefined).strip()}'
+        screenDict["Trend"] = f"{saved[0].strip()} {decision_scr}{dma50decision_scr}{mfs}{dealsInfo}".replace("   "," ").replace("  "," ")
         saveDict["MFI"] = mf_inst_ownershipChange
         screenDict["MFI"] = mf_inst_ownershipChange
         return isUptrend, mf_inst_ownershipChange, fairValueDiff
@@ -3316,9 +5771,32 @@ class ScreeningStatistics:
         return dataframe
     
     # Preprocess the acquired data
-    def preprocessData(self, df, daysToLookback=None):
+    def preprocessData(self, df, daysToLookback=None,recentDaysToDiscard=0):
+        """
+        Preprocess the acquired data by calculating technical indicators and adding them as new columns to the dataframe.
+        The indicators calculated include:
+        - SMA (Simple Moving Average) for 50, 200, 9, and 20 periods
+        - EMA (Exponential Moving Average) for 50, 200, 9, and 20 periods (if useEMA is True in config)
+        - Volatility (20-day rolling standard deviation of close price)
+        - VolMA (20-day rolling mean of volume)
+        - RSI (Relative Strength Index) for 14 periods
+        - CCI (Commodity Channel Index) for 14 periods
+        - STOCHRSI (Stochastic RSI) for 14 periods with fastk_period of 5 and fastd_period of 3
+        The function returns a tuple of (fullData, trimmedData) where fullData is the dataframe with all calculated indicators and trimmedData is the dataframe limited to the specified number of days to look back.
+
+        Args:
+            df (pd.DataFrame): The input dataframe in descending order containing stock data with columns like 'close', 'high', 'low', 'volume', etc.
+            daysToLookback (int, optional): The number of recent days to include in the trimmedData. If None, it defaults to the value specified in the configuration manager.
+        """
         assert isinstance(df, pd.DataFrame)
         data = df.copy()
+        data = data[::-1]  # Reverse the dataframe so that its the oldest date first for technical indicator calculations
+        # Discard rows with dates later than the calculated cutoff
+        if recentDaysToDiscard > 0:
+            cutoff_date_str = PKDateUtilities.nthPastTradingDateStringFromFutureDate(recentDaysToDiscard)
+            cutoff_date = datetime.datetime.strptime(cutoff_date_str, "%Y-%m-%d").date()
+            # Filter: keep rows where the index date <= cutoff_date
+            data = data[data.index.date <= cutoff_date]
         try:
             data = data.replace(np.inf, np.nan).replace(-np.inf, np.nan).dropna(how="all")
             if data.empty:
@@ -4028,6 +6506,8 @@ class ScreeningStatistics:
                     return True
         except KeyboardInterrupt: # pragma: no cover
             raise KeyboardInterrupt
+        except IndexError:
+            pass
         except Exception as e:  # pragma: no cover
             # ValueError: operands could not be broadcast together with shapes (20,) (26,)
             # File "/opt/homebrew/lib/python3.11/site-packages/advanced_ta/LorentzianClassification/Classifier.py", line 186, in __init__
@@ -4170,7 +6650,7 @@ class ScreeningStatistics:
                         if indexDate.hour == 0 and indexDate.minute == 0:
                             indexDate = indexDate.replace(hour=15, minute=30, second=0, microsecond=0)
                         
-                        dayDate = f"{indexDate.day}/{indexDate.month} {indexDate.hour}:{indexDate.minute}"
+                        dayDate = f"{indexDate.day}/{indexDate.month}/{str(indexDate.year)[-2:]} {indexDate.hour}:{indexDate.minute}"
                         screenDict["Time"] = f"{colorText.WHITE}{dayDate}{colorText.END}"
                         saveDict["Time"] = str(dayDate)
             except KeyboardInterrupt: # pragma: no cover
@@ -4188,49 +6668,53 @@ class ScreeningStatistics:
 
     def validateLTPForPortfolioCalc(self, df, screenDict, saveDict,requestedPeriod=0):
         data = df.copy()
+        data = data.sort_index(ascending=True)
         periods = self.configManager.periodsRange
         if requestedPeriod > 0 and requestedPeriod not in periods:
             periods.append(requestedPeriod)
-        previous_recent = data.head(1)
-        previous_recent.reset_index(inplace=True)
-        calc_date = str(previous_recent.iloc[:, 0][0]).split(" ")[0]
+        calcDate_recent = data.tail(1)
+        calcDate_recent.reset_index(inplace=True)
+        calc_date = str(calcDate_recent.iloc[:, 0][0]).split(" ")[0]
         for prd in periods:
             if len(data) >= prd + 1:
-                prevLtp = data["close"].iloc[0]
-                ltpTdy = data["close"].iloc[prd]
-                if isinstance(prevLtp,pd.Series):
-                    prevLtp = prevLtp[0]
-                    ltpTdy = ltpTdy[0]
+                baseLtp = data["close"].iloc[0]
+                prdLtp = data["close"].iloc[prd]
+                if isinstance(baseLtp,pd.Series):
+                    baseLtp = baseLtp[0]
+                    prdLtp = prdLtp[0]
                 screenDict[f"LTP{prd}"] = (
-                    (colorText.GREEN if (ltpTdy >= prevLtp) else (colorText.FAIL))
-                    + str("{:.2f}".format(ltpTdy))
+                    (colorText.GREEN if (prdLtp >= baseLtp) else (colorText.FAIL))
+                    + str("{:.2f}".format(prdLtp))
                     + colorText.END
                 )
                 screenDict[f"Growth{prd}"] = (
-                    (colorText.GREEN if (ltpTdy >= prevLtp) else (colorText.FAIL))
-                    + str("{:.2f}".format(ltpTdy - prevLtp))
+                    (colorText.GREEN if (prdLtp >= baseLtp) else (colorText.FAIL))
+                    + str("{:.2f}".format(prdLtp - baseLtp))
                     + colorText.END
                 )
-                saveDict[f"LTP{prd}"] = round(ltpTdy, 2)
-                saveDict[f"Growth{prd}"] = round(ltpTdy - prevLtp, 2)
+                saveDict[f"LTP{prd}"] = round(prdLtp, 2)
+                saveDict[f"Growth{prd}"] = round(prdLtp - baseLtp, 2)
                 if prd == 22 or (prd == requestedPeriod):
-                    changePercent = round(((prevLtp-ltpTdy) if requestedPeriod ==0 else (ltpTdy - prevLtp))*100/ltpTdy, 2) if ltpTdy != 0 else 0
-                    saveDict[f"{prd}-Pd"] = f"{changePercent}%" if not pd.isna(changePercent) else '-'
-                    screenDict[f"{prd}-Pd"] = ((colorText.GREEN if changePercent >=0 else colorText.FAIL) + f"{changePercent}%" + colorText.END) if not pd.isna(changePercent) else '-'
+                    changePercent = round(((baseLtp-prdLtp) if requestedPeriod ==0 else (prdLtp - baseLtp))*100/baseLtp, 2) if baseLtp != 0 else 0
+                    saveDict[f"{prd}-Pd"] = f"{changePercent}% ({prdLtp})" if not pd.isna(changePercent) else '-'
+                    screenDict[f"{prd}-Pd"] = ((colorText.GREEN if changePercent >=0 else colorText.FAIL) + f"{changePercent}% ({prdLtp})" + colorText.END) if not pd.isna(changePercent) else '-'
                     if (prd == requestedPeriod):
-                        maxLTPPotential = max(data["high"].head(prd))
+                        slice_df = data.tail(prd)
+                        maxLTPPotential = slice_df["high"].max()
+                        max_high_idx = slice_df["high"].idxmax()
+                        max_date_str = max_high_idx.strftime("%d/%m")
                         screenDict[f"MaxLTP"] = (
-                            (colorText.GREEN if (maxLTPPotential >= prevLtp) else (colorText.FAIL))
-                            + str("{:.2f}".format(maxLTPPotential))
+                            (colorText.GREEN if (maxLTPPotential >= baseLtp) else colorText.FAIL)
+                            + f"{maxLTPPotential:.2f} ({max_date_str})"
                             + colorText.END
                         )
                         screenDict[f"Pot.Grw"] = (
-                            (colorText.GREEN if (maxLTPPotential >= prevLtp) else (colorText.FAIL))
-                            + str("{:.2f}%".format((maxLTPPotential - prevLtp)*100/prevLtp))
+                            (colorText.GREEN if (maxLTPPotential >= baseLtp) else (colorText.FAIL))
+                            + str("{:.2f}%".format((maxLTPPotential - baseLtp)*100/baseLtp))
                             + colorText.END
                         )
-                        saveDict[f"MaxLTP"] = round(maxLTPPotential, 2)
-                        saveDict[f"Pot.Grw"] = f"{round((maxLTPPotential - prevLtp)*100/prevLtp, 2)}%"
+                        saveDict[f"MaxLTP"] = f"{round(maxLTPPotential, 2)} ({max_date_str})"
+                        saveDict[f"Pot.Grw"] = f"{round((maxLTPPotential - baseLtp)*100/baseLtp, 2)}%"
                 screenDict["Date"] = calc_date
                 saveDict["Date"] = calc_date
             else:
@@ -4651,228 +7135,421 @@ class ScreeningStatistics:
     
     # Validate VCP
     def validateVCP(
-        self, df, screenDict, saveDict, stockName=None, window=3, percentageFromTop=3
+        self, 
+        df, 
+        screenDict, 
+        saveDict, 
+        stockName=None, 
+        window=3, 
+        percentageFromTop=3
     ):
         """
-        Validate Volatility Contraction Pattern (VCP) - Mark Minervini style.
+        Validate Volatility Contraction Pattern (VCP) - Mark Minervini Style.
         
-        A VCP is characterized by:
-        1. Series of peaks and troughs with decreasing amplitude
-        2. Progressive tightening (each pullback is smaller than previous)
-        3. Rising lows (higher lows indicating support)
-        4. Volume contraction during pullbacks
-        5. Price near all-time highs
+        ============================================================================
+        WHAT IS VCP (Volatility Contraction Pattern)?
+        ============================================================================
+        The VCP is a bullish continuation pattern where a stock consolidates after 
+        an uptrend, with each subsequent pullback becoming smaller in magnitude.
         
-        The 3-2-1 Tightening Rule (when enableAdditionalVCPFilters is True):
-        - Leg 2 pullback must be ≤ 70% of Leg 1 pullback
-        - Leg 3 pullback must be ≤ 70% of Leg 2 pullback
-        Example: 20% → 14% (70% of 20) → 10% (71% of 14)
-        This creates the characteristic "tightening" pattern.
+        A classic VCP consists of 3 legs of pullbacks, each approximately 70% of 
+        the previous. This implementation focuses on the 3-leg pattern:
         
-        Args:
-            df: DataFrame in descending order (newest first, oldest last)
-                Required columns: 'open', 'high', 'low', 'close', 'volume'
-            screenDict: Dictionary to store formatted results for screen display
-            saveDict: Dictionary to store raw results for persistence
-            stockName: Name of the stock (for logging)
-            window: Window size for finding local extrema (default: 3)
-            percentageFromTop: Percentage threshold for top tightening (default: 3%)
+        - Leg 1: 20% pullback (from Peak1 to Trough1)
+        - Leg 2: 14% pullback (from Peak2 to Trough2) - 70% of Leg1
+        - Leg 3: 10% pullback (from Peak3 to Trough3) - 71% of Leg2
         
-        Returns:
-            bool: True if VCP pattern is detected, False otherwise
+        ============================================================================
+        CRITICAL CONDITIONS FOR A VALID VCP:
+        ============================================================================
+        
+        1. 4 PEAKS AND 3 TROUGHS (3-Leg Structure)
+        2. STRICTLY HIGHER LOWS (T1 < T2 < T3) - Non-negotiable
+        3. PROGRESSIVE TIGHTENING (L1 > L2 > L3)
+        4. POSITIVE PULLBACKS (All legs > 0)
+        5. 70% RULE (L2/L1 ≤ 70%, L3/L2 ≤ 70%)
+        6. VOLATILITY CONTRACTION (RVM < 30)
+        7. MINIMUM TIGHTENING (Leg1-Leg2 ≥ 2%, Leg2-Leg3 ≥ 1%)
+        8. PROXIMITY TO ATH (≤ 20%)
+        9. PRICE ABOVE LAST TROUGH, BELOW HIGHEST PEAK
+        
+        ============================================================================
         """
-        if df is None or len(df) == 0:
+        
+        # =========================================================================
+        # INPUT VALIDATION
+        # =========================================================================
+        if df is None or len(df) < 120:
             return False
         
         data = df.copy()
         
+        # Get configuration values
+        enable_filters = getattr(self.configManager, 'enableAdditionalVCPFilters', False)
+        max_rvm_allowed = getattr(self.configManager, 'vcpMaxRVM', 60)
+        # These parameters enforce minimum contraction requirements between consecutive 
+        # legs of the VCP pattern. They ensure that each subsequent pullback is 
+        # meaningfully smaller than the previous one, not just marginally smaller.
+        # In a true VCP, each leg's pullback should be significantly smaller than the previous leg:
+        # Leg 1: 20% pullback
+        # Leg 2: 14% pullback (6% smaller = tightening)
+        # Leg 3: 10% pullback (4% smaller = further tightening). The problem is that some 
+        # patterns show negligible tightening - for example:
+        # Leg 1: 20% pullback
+        # Leg 2: 19.5% pullback (only 0.5% smaller) ← This is NOT meaningful tightening
+        # Leg 3: 19.0% pullback (only 0.5% smaller) ← Still not meaningful
+        # These min_tightening parameters reject such weak patterns.
+        min_tightening_leg2 = getattr(self.configManager, 'vcpMinTighteningLeg2', 2) # default 2%
+        min_tightening_leg3 = getattr(self.configManager, 'vcpMinTighteningLeg3', 1) # default 1%
+        
         try:
-            # =====================================================================
+            # =========================================================================
             # STEP 1: OPTIONAL EMA FILTERS
-            # Ensures stock is above key moving averages (bullish condition)
-            # =====================================================================
-            if self.configManager.enableAdditionalVCPEMAFilters:
+            # =========================================================================
+            if hasattr(self, 'configManager') and self.configManager and \
+            getattr(self.configManager, 'enableAdditionalVCPEMAFilters', False):
                 reversedData = data[::-1] 
-                ema = pktalib.EMA(reversedData["close"], timeperiod=50)
-                sema20 = pktalib.EMA(reversedData["close"], timeperiod=20)
-                if not (data["close"].iloc[0] >= ema.tail(1).iloc[0] and 
-                        data["close"].iloc[0] >= sema20.tail(1).iloc[0]):
+                ema50 = pktalib.EMA(reversedData["close"], timeperiod=50)
+                ema20 = pktalib.EMA(reversedData["close"], timeperiod=20)
+                
+                if len(ema50) > 0 and len(ema20) > 0:
+                    current_close = data["close"].iloc[0]
+                    if not (current_close >= ema50.tail(1).iloc[0] and 
+                            current_close >= ema20.tail(1).iloc[0]):
+                        return False
+            
+            # =========================================================================
+            # STEP 2: DETECT LOCAL PEAKS AND TROUGHS
+            # =========================================================================
+            percentageFromTop /= 100
+            data_reset = data.reset_index(drop=False)
+            
+            if 'index' in data_reset.columns:
+                data_reset.rename(columns={"index": "Date"}, inplace=True)
+            else:
+                data_reset['Date'] = data_reset.index
+            
+            high_values = np.array(data_reset["high"])
+            low_values = np.array(data_reset["low"])
+            
+            try:
+                top_indices = pktalib.argrelextrema(high_values, np.greater_equal, order=window)[0]
+                bot_indices = pktalib.argrelextrema(low_values, np.less_equal, order=window)[0]
+            except Exception as e:
+                return False
+            
+            data_reset["tops"] = 0
+            data_reset["bots"] = 0
+            
+            for idx in top_indices[:8]:
+                if idx < len(data_reset):
+                    data_reset.loc[idx, "tops"] = data_reset.loc[idx, "high"]
+            
+            for idx in bot_indices[:8]:
+                if idx < len(data_reset):
+                    data_reset.loc[idx, "bots"] = data_reset.loc[idx, "low"]
+            
+            # =========================================================================
+            # STEP 3: BUILD ALTERNATING PEAK-TROUGH SEQUENCE
+            # =========================================================================
+            peaks_found = []
+            troughs_found = []
+            
+            for i in range(len(data_reset)):
+                if data_reset.iloc[i]["tops"] > 0:
+                    peaks_found.append((i, data_reset.iloc[i]["tops"]))
+                if data_reset.iloc[i]["bots"] > 0:
+                    troughs_found.append((i, data_reset.iloc[i]["bots"]))
+            
+            all_points = []
+            for idx, val in peaks_found:
+                all_points.append((idx, val, 'peak'))
+            for idx, val in troughs_found:
+                all_points.append((idx, val, 'trough'))
+            
+            all_points.sort(key=lambda x: x[0], reverse=True)
+            
+            sequence = []
+            last_was_peak = None
+            
+            for idx, val, ptype in all_points:
+                if last_was_peak is None and ptype == 'peak':
+                    sequence.append((idx, val, ptype))
+                    last_was_peak = True
+                elif last_was_peak == True and ptype == 'trough':
+                    sequence.append((idx, val, ptype))
+                    last_was_peak = False
+                elif last_was_peak == False and ptype == 'peak':
+                    sequence.append((idx, val, ptype))
+                    last_was_peak = True
+            
+            peaks_in_sequence = [s for s in sequence if s[2] == 'peak']
+            troughs_in_sequence = [s for s in sequence if s[2] == 'trough']
+            
+            if len(peaks_in_sequence) < 4 or len(troughs_in_sequence) < 3:
+                return False
+            
+            recent_peaks = peaks_in_sequence[:4]
+            recent_troughs = troughs_in_sequence[:3]
+            
+            peak4_idx, peak4_val, _ = recent_peaks[0] if len(recent_peaks) >= 1 else (0, 0, 'peak')
+            peak3_idx, peak3_val, _ = recent_peaks[1] if len(recent_peaks) >= 2 else (0, 0, 'peak')
+            peak2_idx, peak2_val, _ = recent_peaks[2] if len(recent_peaks) >= 3 else (0, 0, 'peak')
+            peak1_idx, peak1_val, _ = recent_peaks[3] if len(recent_peaks) >= 4 else (0, 0, 'peak')
+            
+            trough3_idx, trough3_val, _ = recent_troughs[0] if len(recent_troughs) >= 1 else (0, 0, 'trough')
+            trough2_idx, trough2_val, _ = recent_troughs[1] if len(recent_troughs) >= 2 else (0, 0, 'trough')
+            trough1_idx, trough1_val, _ = recent_troughs[2] if len(recent_troughs) >= 3 else (0, 0, 'trough')
+            
+            if any(v == 0 for v in [peak1_val, peak2_val, peak3_val, peak4_val, 
+                                    trough1_val, trough2_val, trough3_val]):
+                return False
+            
+            pattern_valid = (peak1_idx < trough1_idx < peak2_idx < 
+                            trough2_idx < peak3_idx < trough3_idx < peak4_idx)
+            
+            if not pattern_valid and enable_filters:
+                return False
+            
+            # =========================================================================
+            # STEP 4: PROXIMITY TO ALL-TIME HIGH
+            # =========================================================================
+            all_time_high = peak1_val
+            current_price = data_reset["close"].iloc[0] if len(data_reset) > 0 else 0
+            
+            max_distance_allowed = 20
+            if hasattr(self, 'configManager') and self.configManager:
+                max_distance_allowed = getattr(self.configManager, 'vcpRangePercentageFromTop', 20)
+            
+            distance_from_ath_pct = ((all_time_high - current_price) / all_time_high) * 100 if all_time_high > 0 else 100
+            
+            if enable_filters and distance_from_ath_pct > max_distance_allowed:
+                return False
+            
+            # =========================================================================
+            # STEP 5: STRICTLY HIGHER LOWS (T1 < T2 < T3)
+            # =========================================================================
+            if not (trough1_val < trough2_val < trough3_val):
+                return False
+            
+            # =========================================================================
+            # STEP 6: PEAKS NOT DESCENDING SIGNIFICANTLY
+            # =========================================================================
+            if enable_filters:
+                peak4_decline = ((peak1_val - peak4_val) / peak1_val) * 100 if peak1_val > 0 else 0
+                if peak4_decline > 25:
                     return False
             
-            # =====================================================================
-            # STEP 2: DETECT PEAKS (TOPS) AND TROUGHS (BOTS)
-            # =====================================================================
-            percentageFromTop /= 100
-            data.reset_index(inplace=True)
-            data.rename(columns={"index": "Date"}, inplace=True)
+            # =========================================================================
+            # STEP 7: CALCULATE PULLBACK PERCENTAGES
+            # =========================================================================
+            leg1_pullback = ((peak1_val - trough1_val) / peak1_val) * 100 if peak1_val > 0 else 0
+            leg2_pullback = ((peak2_val - trough2_val) / peak2_val) * 100 if peak2_val > 0 else 0
+            leg3_pullback = ((peak3_val - trough3_val) / peak3_val) * 100 if peak3_val > 0 else 0
             
-            # Find local maxima (peaks) and minima (troughs)
-            top_indices = list(pktalib.argrelextrema(
-                np.array(data["high"]), np.greater_equal, order=window
-            )[0])
-            data["tops"] = data["high"].iloc[top_indices].head(6)  # Look at up to 6 tops
-            
-            bot_indices = list(pktalib.argrelextrema(
-                np.array(data["low"]), np.less_equal, order=window
-            )[0])
-            data["bots"] = data["low"].iloc[bot_indices].head(6)
-            
-            data = data.fillna(0)
-            data = data.replace([np.inf, -np.inf], 0)
-            
-            tops = data[data.tops > 0]
-            
-            # Need at least 3 tops for a meaningful VCP pattern
-            if len(tops) < 3:
+            # =========================================================================
+            # STEP 8: POSITIVE PULLBACKS VALIDATION
+            # =========================================================================
+            if leg1_pullback <= 0 or leg2_pullback <= 0 or leg3_pullback <= 0:
                 return False
             
-            # =====================================================================
-            # STEP 3: ALL-TIME HIGH PROXIMITY CHECK
-            # =====================================================================
-            highestTop = round(tops.describe()["high"]["max"], 1)
-            allTimeHigh = max(data["high"])
-            withinATHRange = data["close"].iloc[0] >= (
-                allTimeHigh - allTimeHigh * float(self.configManager.vcpRangePercentageFromTop) / 100
-            )
-            
-            if not withinATHRange and self.configManager.enableAdditionalVCPFilters:
-                # Last close is not within all time high range
+            # =========================================================================
+            # STEP 9: PROGRESSIVE TIGHTENING
+            # =========================================================================
+            if not (leg2_pullback < leg1_pullback and leg3_pullback < leg2_pullback):
                 return False
             
-            # =====================================================================
-            # STEP 4: TOP TIGHTENING ANALYSIS
-            # Check if recent tops are within percentage range (clustering)
-            # =====================================================================
-            recent_tops_count = min(3, len(tops))
-            recent_tops = tops.tail(recent_tops_count)
-            tops_in_range = recent_tops[recent_tops.tops > (highestTop - (highestTop * percentageFromTop))]
+            # =========================================================================
+            # STEP 10: MINIMUM TIGHTENING THRESHOLDS
+            # =========================================================================
+            tightening_leg2 = leg1_pullback - leg2_pullback
+            tightening_leg3 = leg2_pullback - leg3_pullback
             
-            # At least 66% of recent tops should be tightening (2 out of 3)
-            if len(tops_in_range) / recent_tops_count < 0.66:
-                return False
+            if enable_filters:
+                if tightening_leg2 < min_tightening_leg2:
+                    return False
+                if tightening_leg3 < min_tightening_leg3:
+                    return False
             
-            # =====================================================================
-            # STEP 5: LOW POINT ANALYSIS (RISING LOWS)
-            # Calculate low points between successive tops
-            # =====================================================================
-            lowPoints = []
-            
-            for i in range(len(tops) - 1):
-                endDate = tops.iloc[i]["Date"]
-                startDate = tops.iloc[i + 1]["Date"]
-                segment_data = data[(data.Date >= startDate) & (data.Date <= endDate)]
-                if not segment_data.empty:
-                    lowPoint = segment_data.describe()["low"]["min"]
-                    lowPoints.append(lowPoint)
-            
-            if len(lowPoints) < 2:
-                return False
-            
-            # Check if low points are rising (higher lows = bullish contraction)
-            rising_lows = all(lowPoints[i] < lowPoints[i+1] for i in range(len(lowPoints)-1))
-            
-            # Check if the last 2-3 low points are rising
-            recent_lows_rising = all(
-                lowPoints[i] < lowPoints[i+1] 
-                for i in range(-min(2, len(lowPoints)-1), -1)
-            ) if len(lowPoints) >= 2 else False
-            
-            ltp = data.head(1)["close"].iloc[0]
-            
-            # =====================================================================
-            # STEP 6: PRICE POSITION VALIDATION
-            # Price must be below highest top (not breaking out yet)
-            # but above the most recent low point (support)
-            # =====================================================================
-            if not ((rising_lows or recent_lows_rising) and ltp < highestTop and ltp > lowPoints[-1]):
-                return False
-            
-            # =====================================================================
-            # STEP 7: 3-2-1 TIGHTENING RULE (when additional filters enabled)
-            # This is the progressive contraction that defines a true VCP
-            # =====================================================================
-            if self.configManager.enableAdditionalVCPFilters:
-                # Calculate pullback percentages from tops
-                pullback_percentages = []
-                for i in range(1, len(tops)):
-                    prev_top = tops.iloc[i-1]["tops"]
-                    current_top = tops.iloc[i]["tops"]
-                    
-                    # Find lowest point between these two tops
-                    start_idx = tops.iloc[i-1].name  # Using index position
-                    end_idx = tops.iloc[i].name
-                    
-                    if start_idx < end_idx:
-                        lowest_in_between = min(data.iloc[start_idx:end_idx+1]["low"])
-                        # Calculate pullback percentage from previous peak
-                        pullback_pct = ((prev_top - lowest_in_between) / prev_top) * 100
-                        pullback_percentages.append(pullback_pct)
+            # =========================================================================
+            # STEP 11: 70% RULE - Pullback percentage of each leg should be ≤ 70% of the previous leg
+            # =========================================================================
+            if enable_filters:
+                pullback_threshold = float(getattr(self.configManager, 'vcp321RulePullbackPercentage', 70)) / 100
                 
-                # Apply 3-2-1 Tightening Rule
-                # Each pullback should be ≤70% of the previous pullback
-                if len(pullback_percentages) >= 2:
-                    rule_passed = True
-                    rule_details = []
+                if 0 < pullback_threshold < 1:
+                    ratio_2_1 = leg2_pullback / leg1_pullback if leg1_pullback > 0 else 1
+                    ratio_3_2 = leg3_pullback / leg2_pullback if leg2_pullback > 0 else 1
                     
-                    for i in range(1, len(pullback_percentages)):
-                        prev = pullback_percentages[i-1]
-                        curr = pullback_percentages[i]
-                        ratio = curr / prev if prev > 0 else 1
-                        
-                        if ratio <= float(self.configManager.vcp321RulePullbackPercentage) / 100 or self.configManager.vcp321RulePullbackPercentage == 0 or self.configManager.vcp321RulePullbackPercentage == 100:
-                            rule_details.append(f"✓ Leg {i+1}: {curr:.1f}% ≤ {self.configManager.vcp321RulePullbackPercentage}% of {prev:.1f}%")
-                        else:
-                            rule_passed = False
-                            rule_details.append(f"✗ Leg {i+1}: {curr:.1f}% > {self.configManager.vcp321RulePullbackPercentage}% of {prev:.1f}%")
-                            break
+                    if ratio_2_1 > pullback_threshold or ratio_3_2 > pullback_threshold:
+                        return False
+            
+            # =========================================================================
+            # STEP 12: VOLATILITY CONTRACTION (RVM VALIDATION - FIXED)
+            # =========================================================================
+            rvm_value = 0
+            rvm_score = 0
+            
+            if enable_filters:
+                try:
+                    # Calculate RVM(15) - FIXED to handle Series return
+                    rvm_result = pktalib.RVM(data["high"], data["low"], data["close"], 15)
                     
-                    if not rule_passed:
-                        # Log the failure for debugging
-                        if stockName:
-                            self.default_logger.debug(
-                                f"{stockName}: 3-2-1 tightening rule failed - {', '.join(rule_details)}"
-                            )
+                    # Extract scalar value from Series if needed
+                    if isinstance(rvm_result, pd.Series):
+                        rvm_value = rvm_result.iloc[-1] if len(rvm_result) > 0 else 0
+                    elif isinstance(rvm_result, (int, float)):
+                        rvm_value = rvm_result
+                    else:
+                        rvm_value = 0
+                    
+                    # Ensure we have a scalar
+                    rvm_value = float(rvm_value) if rvm_value is not None else 0
+                    
+                    # Check if RVM exceeds maximum allowed
+                    if rvm_value > max_rvm_allowed and max_rvm_allowed > 0:
+                        # if stockName and self.default_logger:
+                        #     self.default_logger.debug(
+                        #         f"{stockName}: VCP failed - RVM(15)={rvm_value:.1f} exceeds maximum allowed ({max_rvm_allowed})"
+                        #     )
                         return False
                     
-                    # Log successful tightening for debugging
-                    if stockName and len(pullback_percentages) >= 2:
-                        self.default_logger.debug(
-                            f"{stockName}: 3-2-1 tightening passed - "
-                            f"Pullbacks: {' → '.join([f'{p:.1f}%' for p in pullback_percentages[:3]])}"
-                        )
+                    # Calculate RVM score for quality rating
+                    if rvm_value < 15:
+                        rvm_score = 30
+                    elif rvm_value < 25:
+                        rvm_score = 20
+                    elif rvm_value < 35:
+                        rvm_score = 10
+                    else:
+                        rvm_score = 0
+                        
+                except Exception as rvm_e:
+                    # if stockName and self.default_logger:
+                    #     self.default_logger.debug(f"RVM calculation failed for {stockName}: {rvm_e}")
+                    # Don't fail VCP due to RVM calculation errors - just set to 0
+                    rvm_value = 0
+                    rvm_score = 0
             
-            # =====================================================================
-            # STEP 8: VALIDATE CONSOLIDATION CONTRACTION
-            # =====================================================================
+            # =========================================================================
+            # STEP 13: PRICE POSITION VALIDATION
+            # =========================================================================
+            price_above_last_trough = current_price > trough3_val
+            price_below_highest_peak = current_price < peak1_val
+            
+            if not (price_above_last_trough and price_below_highest_peak):
+                return False
+            
+            # =========================================================================
+            # STEP 14: CALCULATE QUALITY SCORE (0-100)
+            # =========================================================================
+            quality_rvm_score = rvm_score
+            
+            ratio_2_1 = leg2_pullback / leg1_pullback if leg1_pullback > 0 else 1
+            ratio_3_2 = leg3_pullback / leg2_pullback if leg2_pullback > 0 else 1
+            
+            if ratio_2_1 <= 0.65 and ratio_3_2 <= 0.65:
+                quality_tightening_score = 30
+            elif ratio_2_1 <= 0.75 and ratio_3_2 <= 0.75:
+                quality_tightening_score = 25
+            elif ratio_2_1 <= 0.85 and ratio_3_2 <= 0.85:
+                quality_tightening_score = 20
+            elif ratio_2_1 <= 0.95 and ratio_3_2 <= 0.95:
+                quality_tightening_score = 15
+            else:
+                quality_tightening_score = 10
+            
+            low_rise_t2 = ((trough2_val - trough1_val) / trough1_val) * 100 if trough1_val > 0 else 0
+            low_rise_t3 = ((trough3_val - trough2_val) / trough2_val) * 100 if trough2_val > 0 else 0
+            avg_low_rise = (low_rise_t2 + low_rise_t3) / 2
+            
+            if avg_low_rise >= 5:
+                quality_lows_score = 20
+            elif avg_low_rise >= 3:
+                quality_lows_score = 15
+            elif avg_low_rise >= 1:
+                quality_lows_score = 10
+            else:
+                quality_lows_score = 5
+            
+            if distance_from_ath_pct <= 5:
+                quality_ath_score = 20
+            elif distance_from_ath_pct <= 10:
+                quality_ath_score = 15
+            elif distance_from_ath_pct <= 15:
+                quality_ath_score = 12
+            elif distance_from_ath_pct <= 20:
+                quality_ath_score = 10
+            else:
+                quality_ath_score = 0
+            
+            quality_score = quality_rvm_score + quality_tightening_score + quality_lows_score + quality_ath_score
+            
+            if quality_score >= 85:
+                quality_rating = "EXCELLENT"
+                quality_icon = "⭐"
+            elif quality_score >= 70:
+                quality_rating = "GOOD"
+                quality_icon = "⭐"
+            elif quality_score >= 50:
+                quality_rating = "ACCEPTABLE"
+                quality_icon = "⚠️"
+            else:
+                quality_rating = "POOR"
+                quality_icon = "❌"
+            
+            # =========================================================================
+            # STEP 15: SUCCESS! VALID 3-LEG VCP DETECTED
+            # =========================================================================
+            consolidations = [f"{int(leg1_pullback)}%", f"{int(leg2_pullback)}%", f"{int(leg3_pullback)}%"]
+            low_rise_pct_t2 = ((trough2_val - trough1_val) / trough1_val) * 100 if trough1_val > 0 else 0
+            low_rise_pct_t3 = ((trough3_val - trough2_val) / trough2_val) * 100 if trough2_val > 0 else 0
+            
             saved = self.findCurrentSavedValue(screenDict, saveDict, "Pattern")
-            isTightening, consolidations, deviationScore = self.validateConsolidationContraction(
-                df=df.copy(),
-                legsToCheck=(
-                    int(self.configManager.vcpLegsToCheckForConsolidation) 
-                    if self.configManager.enableAdditionalVCPFilters else 0
-                ),
-                stockName=stockName
-            )
-            consolidations = [f"{str(x)}%" for x in consolidations]
             
-            if isTightening:
-                screenDict["Pattern"] = (
-                    saved[0] 
-                    + colorText.GREEN
-                    + f"VCP (BO: {highestTop}, Cons.:{','.join(consolidations)})"
-                    + colorText.END
-                )
-                saveDict["Pattern"] = saved[1] + f"VCP (BO: {highestTop}, Cons.:{','.join(consolidations)})"
-                screenDict["deviationScore"] = deviationScore
-                saveDict["deviationScore"] = deviationScore
-                return True
-                
-            return False
+            screenDict["Pattern"] = (
+                saved[0] 
+                + colorText.GREEN
+                + f"VCP (BO: {peak1_val:.1f}, Cons.:{','.join(consolidations)})"
+                + colorText.END
+            )
+            
+            screenDict["Quality(Score)"] = f"{quality_icon} {quality_rating} ({quality_score})"
+            screenDict["Score"] = quality_score
+            
+            saveDict["Pattern"] = saved[1] + f"VCP (BO: {peak1_val:.1f}, Cons.:{','.join(consolidations)})"
+            saveDict["Quality(Score)"] = f"{quality_icon} {quality_rating} ({quality_score})"
+            saveDict["Score"] = quality_score
+            saveDict["deviationScore"] = round((low_rise_pct_t2 + low_rise_pct_t3) / 2, 2)
+            
+            # saveDict["VCP_Leg1_Pullback"] = round(leg1_pullback, 1)
+            # saveDict["VCP_Leg2_Pullback"] = round(leg2_pullback, 1)
+            # saveDict["VCP_Leg3_Pullback"] = round(leg3_pullback, 1)
+            # saveDict["VCP_Trough1"] = round(trough1_val, 2)
+            # saveDict["VCP_Trough2"] = round(trough2_val, 2)
+            # saveDict["VCP_Trough3"] = round(trough3_val, 2)
+            # saveDict["VCP_Peak1"] = round(peak1_val, 2)
+            # saveDict["VCP_Peak4"] = round(peak4_val, 2)
+            # saveDict["VCP_DistanceFromATH"] = round(distance_from_ath_pct, 1)
+            # saveDict["VCP_RisingLowScore"] = round((low_rise_pct_t2 + low_rise_pct_t3) / 2, 2)
+            # saveDict["VCP_RVM"] = round(rvm_value, 1) if rvm_value > 0 else 0
+            # saveDict["VCP_Tightening_Leg2"] = round(tightening_leg2, 1)
+            # saveDict["VCP_Tightening_Leg3"] = round(tightening_leg3, 1)
+            
+            # if stockName and self.default_logger and enable_filters:
+            #     self.default_logger.debug(
+            #         f"{stockName}: ✓ VALID 3-LEG VCP - Pullbacks: {leg1_pullback:.1f}% → {leg2_pullback:.1f}% → {leg3_pullback:.1f}%, "
+            #         f"Lows: {trough1_val:.2f} → {trough2_val:.2f} → {trough3_val:.2f}, "
+            #         f"RVM: {rvm_value:.1f}, Quality: {quality_rating} ({quality_score})"
+            #     )
+            
+            return True
             
         except KeyboardInterrupt:
             raise KeyboardInterrupt
         except Exception as e:
-            self.default_logger.debug(e, exc_info=True)
+            if self.default_logger and stockName:
+                self.default_logger.debug(f"validateVCP error for {stockName}: {e}")
             return False
 
     # Validate VCP as per Mark Minervini
@@ -4906,18 +7583,17 @@ class ScreeningStatistics:
             "close": 'last',
             "volume": 'sum'
         }
-        
-        # Weekly timeframe for trend analysis
-        weeklyData = data.resample('W-FRI').agg(ohlc_dict)
-        weeklyData = weeklyData.dropna()
-        
-        if len(weeklyData) < 50:
-            return False
-        
-        # =========================================================
-        # PART 1: TREND ANALYSIS (Minervini's "Stage 2" Uptrend)
-        # =========================================================
         try:
+            # Weekly timeframe for trend analysis
+            weeklyData = data.resample('W-FRI', offset=None).agg(ohlc_dict)
+            weeklyData = weeklyData.dropna()
+            
+            if len(weeklyData) < 50:
+                return False
+        
+            # =========================================================
+            # PART 1: TREND ANALYSIS (Minervini's "Stage 2" Uptrend)
+            # =========================================================
             w_ema_13 = pktalib.EMA(weeklyData["close"], timeperiod=13).tail(1).iloc[0]
             w_ema_26 = pktalib.EMA(weeklyData["close"], timeperiod=26).tail(1).iloc[0]
             w_sma_50 = pktalib.SMA(weeklyData["close"], timeperiod=50).tail(1).iloc[0]

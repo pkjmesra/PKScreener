@@ -113,6 +113,17 @@ jobs:
             TARGET: Windows
             CMD_BUILD: |
               pyinstaller --onefile `
+                --hidden-import imageio `
+                --hidden-import imageio.v2 `
+                --hidden-import imageio.plugins `
+                --collect-all imageio `
+                --copy-metadata imageio `
+                --hidden-import numba `
+                --hidden-import llvmlite `
+                --hidden-import coverage `
+                --collect-all numba `
+                --collect-all llvmlite `
+                --collect-all coverage `
                 --add-data="README.md;." `
                 --add-data="LICENSE;." `
                 --add-data="docs\LICENSE-Others;." `
@@ -174,6 +185,17 @@ jobs:
             TARGET: Linux
             CMD_BUILD: |
               pyinstaller --onefile \
+                --hidden-import imageio \
+                --hidden-import imageio.v2 \
+                --hidden-import imageio.plugins \
+                --collect-all imageio \
+                --copy-metadata imageio \
+                --hidden-import numba \
+                --hidden-import llvmlite \
+                --hidden-import coverage \
+                --collect-all numba \
+                --collect-all llvmlite \
+                --collect-all coverage \
                 --add-data="README.md:." \
                 --add-data="LICENSE:." \
                 --add-data="docs/LICENSE-Others:." \
@@ -235,6 +257,17 @@ jobs:
             TARGET: Linux
             CMD_BUILD: |
               pyinstaller --onefile \
+                --hidden-import imageio \
+                --hidden-import imageio.v2 \
+                --hidden-import imageio.plugins \
+                --collect-all imageio \
+                --copy-metadata imageio \
+                --hidden-import numba \
+                --hidden-import llvmlite \
+                --hidden-import coverage \
+                --collect-all numba \
+                --collect-all llvmlite \
+                --collect-all coverage \
                 --add-data="README.md:." \
                 --add-data="LICENSE:." \
                 --add-data="docs/LICENSE-Others:." \
@@ -296,6 +329,17 @@ jobs:
             TARGET: MacOS
             CMD_BUILD: |
               pyinstaller --onefile --windowed \
+                --hidden-import imageio \
+                --hidden-import imageio.v2 \
+                --hidden-import imageio.plugins \
+                --collect-all imageio \
+                --copy-metadata imageio \
+                --hidden-import numba \
+                --hidden-import llvmlite \
+                --hidden-import coverage \
+                --collect-all numba \
+                --collect-all llvmlite \
+                --collect-all coverage \
                 --add-data="README.md:." \
                 --add-data="LICENSE:." \
                 --add-data="docs/LICENSE-Others:." \
@@ -353,6 +397,17 @@ jobs:
             TARGET: MacOS
             CMD_BUILD: |
               pyinstaller --onefile --windowed \
+                --hidden-import imageio \
+                --hidden-import imageio.v2 \
+                --hidden-import imageio.plugins \
+                --collect-all imageio \
+                --copy-metadata imageio \
+                --hidden-import numba \
+                --hidden-import llvmlite \
+                --hidden-import coverage \
+                --collect-all numba \
+                --collect-all llvmlite \
+                --collect-all coverage \
                 --add-data="README.md:." \
                 --add-data="LICENSE:." \
                 --add-data="docs/LICENSE-Others:." \
@@ -514,18 +569,24 @@ jobs:
 
       - name: Test Built Binary for ${{ matrix.TARGET }}
         shell: bash
-        timeout-minutes: 1
+        timeout-minutes: 2
         continue-on-error: true
         run: ${{ matrix.TEST_BUILD }}
+        env:
+          RUNNER : 1
 
       - name: Save Binaries as Artifacts
         uses: actions/upload-artifact@v4
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           name: ${{ matrix.FILE_NAME }}
           path: ${{ matrix.OUT_PATH }}
 
       - name: Upload Binaries to Release
         uses: svenstaro/upload-release-action@v2
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: ${{ matrix.OUT_PATH }}

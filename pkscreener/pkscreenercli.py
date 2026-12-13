@@ -167,7 +167,7 @@ except ImportError:
     # protobuf not installed, nothing to patch
     pass
 except Exception as e:
-    print(f"⚠️ Protobuf patch warning: {e}", file=sys.stderr)
+    default_logger().warning(f"⚠️ Protobuf patch warning: {e}", file=sys.stderr)
 
 from time import sleep
 
@@ -181,7 +181,7 @@ from PKDevTools.classes.DebugConfig import DebugConfigManager
 
 from pkscreener import Imports
 from pkscreener.classes.MarketMonitor import MarketMonitor
-from pkscreener.classes.PKAnalytics import PKAnalyticsService
+from pkscreener.classes.PKAnalytics import AnalyticsCategory, AnalyticsLabel, PKAnalyticsService
 import pkscreener.classes.ConfigManager as ConfigManager
 from PKDevTools.classes import Archiver
 
@@ -593,7 +593,16 @@ class LoggerSetup:
             trace=trace,
             log_file_path=log_file_path,
             filter=None,
+            selective_debug= False if "PK_DEBUG_ALL" in os.environ.keys() else True
         )
+        debug_config_path = os.path.join(Archiver.get_user_data_dir(), "debug_config.ini")
+        if os.path.exists(debug_config_path) and os.path.isfile(debug_config_path):
+            manager = DebugConfigManager()
+            config = manager.load_from_file(debug_config_path)
+            default_logger().debug(f"Loaded debug config from:{debug_config_path}")
+        else:
+            default_logger().debug(f"No debug config file found. Place one at:{debug_config_path}")
+
 
 
 # =============================================================================
@@ -741,13 +750,27 @@ class ApplicationRunner:
         Returns:
             argparse.Namespace: Refreshed arguments
         """
+        # print("\n[DEBUG] === _refresh_args called ===")
         args = _get_debug_args()
+        # print(f"[DEBUG] Step 1: Raw args from _get_debug_args() = {args!r}")
         if not isinstance(args, argparse.Namespace) and not hasattr(args, "side_effect"):
+            # print("[DEBUG] Step 2: args is NOT a Namespace, parsing with parse_known_args(args=args)")
             argsv = self.arg_parser.parse_known_args(args=args)
             args = argsv[0]
-        if args is not None and not args.exit and not args.monitor:
+            # print(f"[DEBUG] Step 2: Parsed Namespace = {args}")
+            # print(f"[DEBUG] Step 2: Remaining unknown args = {argsv[1]}")
+        # else:
+        #     print("[DEBUG] Step 2: args is already a Namespace or has side_effect, skipping parse")
+        # print(f"[DEBUG] Step 3: Checking conditions: args is {args} (type {type(args)})")
+        if args is not None and not args.exit and not args.monitor and not args.backtestdaysago and not args.fname:
+            # print("[DEBUG] Step 3: Condition met (not exit and not monitor and not backtestdaysago) - re-parsing from sys.argv")
             argsv = self.arg_parser.parse_known_args()
             args = argsv[0]
+        #     print(f"[DEBUG] Step 3: Re-parsed Namespace = {args}")
+        #     print(f"[DEBUG] Step 3: Unknown args = {argsv[1]}")
+        # else:
+        #     print("[DEBUG] Step 3: Condition not met - skipping re-parse")
+        # print(f"[DEBUG] Final returning args = {args}")
         return args
     
     def _setup_user_and_timestamp(self):
@@ -802,7 +825,7 @@ class ApplicationRunner:
                 choices = f"P_1_{str(index_num + 1)}_{str(selected_index_option)}" if ">|" in choices else choices
                 self.args.progressstatus = f"  [+] {choices} => Running {choices}"
                 self.args.usertag = PREDEFINED_SCAN_MENU_TEXTS[index_num]
-                self.args.maxdisplayresults = 2000
+                self.args.maxdisplayresults = 5000
         except:
             choices = ""
         return self.args, choices
@@ -854,8 +877,11 @@ class ApplicationRunner:
         
         # Handle monitor mode
         if self.args.monitor:
+            import PKDevTools.classes.PKHalo as pkHalo
+            pkHalo.ENABLE_SPINNER = False   # Disable spinner globally
             self._setup_monitor_mode(cli_runner, refresh_data)
             monitor_option_org = MarketMonitor().currentMonitorOption()
+            self.args.options = monitor_option_org
         
         # Run the scan
         try:
@@ -918,7 +944,7 @@ class ApplicationRunner:
         self.result_stocks = None
         
         if self.args is not None and ((self.args.options is not None and "|" in self.args.options) or self.args.systemlaunched):
-            self.args.maxdisplayresults = 2000
+            self.args.maxdisplayresults = 5000
         
         cli_runner.update_config_durations()
         cli_runner.update_config()
@@ -950,8 +976,12 @@ class ApplicationRunner:
                     f"{'Reduce number of piped scans if no stocks found.' if '[0]' in self.args.pipedtitle else ''}" +
                     colorText.END
                 )
-                if self.args.answerdefault is None:
-                    OutputControls().takeUserInput("Press <Enter> to continue...")
+                org_args = self._refresh_args()
+                if not org_args.monitor:
+                    if org_args.answerdefault is None:
+                        OutputControls().takeUserInput("Press <Enter> to continue...")
+                    if org_args.exit:
+                        sys.exit(0)
         
         # Process results
         self._process_results(update_menu_hierarchy, monitor_option_org)
@@ -983,6 +1013,8 @@ class ApplicationRunner:
             MarketMonitor().saveMonitorResultStocks(self.plain_results)
             if self.results is not None and len(monitor_option_org) > 0:
                 chosen_menu = self.args.pipedtitle if self.args.pipedtitle is not None else update_menu_hierarchy()
+                if self.db_timestamp is None:
+                    self.db_timestamp = PKDateUtilities.currentDateTime().strftime("%H:%M:%S")
                 MarketMonitor().refresh(
                     screen_df=self.results,
                     screenOptions=monitor_option_org,
@@ -1062,7 +1094,17 @@ def _exit_gracefully(config_manager, arg_parser):
         config_manager: Configuration manager instance
         arg_parser: Argument parser instance for accessing arguments
     """
+    
     try:
+        """Perform graceful exit cleanup with analytics flush."""
+        # Flush any pending analytics events
+        try:
+            from pkscreener.classes.PKAnalytics import PKAnalyticsService
+            from pkscreener.classes.PKScanRunner import PKScanRunner
+            PKAnalyticsService().flush(timeout=2)
+            PKScanRunner.cleanup()
+        except Exception:
+            pass
         from pkscreener.globals import resetConfigToDefault
         
         file_path = None
@@ -1123,16 +1165,16 @@ def _remove_old_instances():
 # =============================================================================
 # MAIN ENTRY POINTS
 # =============================================================================
+if __name__ == "__main__":
+    # Global state
+    args = None
+    argParser = ArgumentParser.create_parser()
+    configManager = ConfigManager.tools()
 
-# Global state
-args = None
-argParser = ArgumentParser.create_parser()
-configManager = ConfigManager.tools()
-
-# Parse initial arguments
-args = _get_debug_args()
-argsv = argParser.parse_known_args(args=args) if args is not None else argParser.parse_known_args()
-args = argsv[0]
+    # Parse initial arguments
+    args = _get_debug_args()
+    argsv = argParser.parse_known_args(args=args) if args is not None else argParser.parse_known_args()
+    args = argsv[0]
 
 
 def runApplication():
@@ -1244,10 +1286,17 @@ def _schedule_next_run():
         sleep(int(args.croninterval) if not args.testbuild else 3)
     
     runApplication()
-    _cron_runs += 1
+    _cron_runs += 1 
 
-
-@ping(interval=60, instance=PKAnalyticsService())
+def ping_analytics():
+    analytics = PKAnalyticsService()
+    analytics.send_event(
+        category=AnalyticsCategory.SYSTEM,
+        action="ping",
+        label=AnalyticsLabel.INFO
+    )
+    
+@ping(interval=60, instance=ping_analytics)
 def pkscreenercli():
     """Main CLI entry point.
     
@@ -1275,17 +1324,14 @@ def pkscreenercli():
         try:
             multiprocessing.set_start_method("fork")
         except RuntimeError as e:
-            if "RUNNER" not in os.environ.keys() and ('PKDevTools_Default_Log_Level' in os.environ.keys() and
-                                                      os.environ["PKDevTools_Default_Log_Level"] != str(log.logging.NOTSET)):
-                OutputControls().printOutput("  [+] RuntimeError with 'multiprocessing'.\n  [+] Please contact the Developer!")
-                OutputControls().printOutput(e)
-                traceback.print_exc()
+            # if "RUNNER" not in os.environ.keys() and ('PKDevTools_Default_Log_Level' in os.environ.keys() and
+            #                                           os.environ["PKDevTools_Default_Log_Level"] != str(log.logging.NOTSET)):
+            #     OutputControls().printOutput("  [+] RuntimeError with 'multiprocessing'.\n  [+] Please contact the Developer!")
+            #     OutputControls().printOutput(e)
+            #     traceback.print_exc()
+            pass
     
     try:
-        debug_config_path = os.path.join(Archiver.get_user_data_dir(), "debug_config.ini")
-        if os.path.exists(debug_config_path) and os.path.isfile(debug_config_path):
-            manager = DebugConfigManager()
-            config = manager.load_from_file(debug_config_path)
         _remove_old_instances()
         OutputControls(
             enableMultipleLineOutput=(args is None or args.monitor is None or args.runintradayanalysis),
@@ -1491,6 +1537,11 @@ logFilePath = LoggerSetup.get_log_file_path
 warnAboutDependencies = DependencyChecker.warn_about_dependencies
 exitGracefully = lambda: _exit_gracefully(configManager, argParser)
 
+def signal_handler(signum, frame):
+    from pkscreener.classes.PKScanRunner import PKScanRunner
+    PKScanRunner.cleanup()
+    sys.exit(0)
+
 
 if __name__ == "__main__":
     """Main entry point when script is executed directly.
@@ -1508,6 +1559,9 @@ if __name__ == "__main__":
             pass
     
     try:
+        import signal
+        signal.signal(signal.SIGINT, signal_handler)   # Ctrl+C
+        signal.signal(signal.SIGTERM, signal_handler)  # Termination signal
         pkscreenercli()
     except KeyboardInterrupt:
         from pkscreener.globals import closeWorkersAndExit

@@ -61,7 +61,7 @@ from PKDevTools.classes.Telegram import (
 from PKNSETools.morningstartools.PKMorningstarDataFetcher import morningstarDataFetcher
 from PKNSETools.Nasdaq.PKNasdaqIndex import PKNasdaqIndexFetcher
 from tabulate import tabulate
-from halo import Halo
+from PKDevTools.classes.PKHalo import PKHalo
 
 import pkscreener.classes.ConfigManager as ConfigManager
 import pkscreener.classes.Fetcher as Fetcher
@@ -662,10 +662,11 @@ class MenuManager:
                     slicewindow_param = f" --slicewindow {self.user_passed_args.slicewindow}" if self.user_passed_args.slicewindow else ""
                     fname_param = f" --fname {self.results_contents_encoded}" if self.results_contents_encoded else ""
                     launcher = f"python3.12 {launcher}" if (launcher.endswith(".py\"") or launcher.endswith(".py")) else launcher
-                    
+                    exit_param = " -e" if self.user_passed_args.exit else ''
+                    ans_param = " -a Y" if self.user_passed_args.answerdefault else ''
                     OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener in quick backtest mode. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} --backtestdaysago {int(backtest_days_ago)}{requesting_user}{enable_log}{enable_telegram_mode}{stock_list_param}{slicewindow_param}{fname_param}{colorText.END}\n{colorText.WARN}Press Ctrl + C to exit quick backtest mode.{colorText.END}")
                     sleep(2)
-                    os.system(f"{launcher} --systemlaunched -a Y -e --backtestdaysago {int(backtest_days_ago)}{requesting_user}{enable_log}{enable_telegram_mode}{stock_list_param}{slicewindow_param}{fname_param}")
+                    os.system(f"{launcher} --systemlaunched{ans_param}{exit_param} --backtestdaysago {int(backtest_days_ago)}{requesting_user}{enable_log}{enable_telegram_mode}{stock_list_param}{slicewindow_param}{fname_param}")
                     ConsoleUtility.PKConsoleTools.clearScreen(clearAlways=True, forceTop=True)
                     return None, None
             elif self.user_passed_args is not None and self.user_passed_args.options is not None:
@@ -1600,7 +1601,7 @@ class TelegramNotifier:
                 )
                 os.remove(png_name + png_extension)
         except Exception as e:
-            default_logger().debug(e, exc_info=True)
+            default_logger().debug(f"MenuManager.TelegramNotifier.send_quick_scan_result: {e}", exc_info=True)
             pass
 
 
@@ -1813,12 +1814,12 @@ class DataManager:
             
         return list_stock_codes
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def get_performance_stats(self):
         """Get performance statistics from Morningstar."""
         return self.mstar_fetcher.fetchMorningstarStocksPerformanceForExchange()
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def get_mfi_stats(self, pop_option):
         """
         Get MFI (Money Flow Index) statistics.
@@ -1973,7 +1974,7 @@ class BacktestManager:
         
         return index_option, execute_option, backtest_period
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def prepare_grouped_x_ray(self, backtest_period, backtest_df):
         """
         Prepare grouped X-ray analysis for backtest results.

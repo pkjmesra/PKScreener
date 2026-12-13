@@ -61,7 +61,7 @@ from PKDevTools.classes.Telegram import (
 from PKNSETools.morningstartools.PKMorningstarDataFetcher import morningstarDataFetcher
 from PKNSETools.Nasdaq.PKNasdaqIndex import PKNasdaqIndexFetcher
 from tabulate import tabulate
-from halo import Halo
+from PKDevTools.classes.PKHalo import PKHalo
 
 import pkscreener.classes.ConfigManager as ConfigManager
 import pkscreener.classes.Fetcher as Fetcher
@@ -445,7 +445,7 @@ class PKScreenerMain:
         maLength = None
         
         if executeOption == 3:
-            self.user_passed_args.maxdisplayresults = max(self.config_manager.maxdisplayresults, 2000)
+            self.user_passed_args.maxdisplayresults = max(self.config_manager.maxdisplayresults, 5000)
         elif executeOption == 4:
             daysForLowestVolume = handleScannerExecuteOption4(executeOption, options)
         elif executeOption == 5:
@@ -557,7 +557,16 @@ class PKScreenerMain:
             PKAnalyticsService().send_event(f"{menu_option}")
             OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener to collect logs. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} -a Y -l{colorText.END}\n{colorText.WARN}Press Ctrl + C to exit at any time.{colorText.END}")
             sleep(2)
-            os.system(f"{launcher} -a Y -l")
+            if sys.platform == "win32":
+                # Windows PowerShell/CMD syntax
+                cmd = f'set PK_DEBUG_ALL=1 && set PK_LOG_LEVEL=10 && {launcher} -l'
+                os.system(cmd)
+                sys.exit(0)
+            else:
+                # Unix-like (Linux/macOS)
+                cmd = f'export PK_DEBUG_ALL=1 && export PK_LOG_LEVEL=10 && {launcher} -l'
+                os.system(cmd)
+                sys.exit(0)
         elif menu_option == "F":
             PKAnalyticsService().send_event(f"{menu_option}")
             indexOption = 0
@@ -595,6 +604,7 @@ class PKScreenerMain:
             PKAnalyticsService().send_event(f"D_{selDownloadOption.upper()}")
             sleep(2)
             os.system(f"{launcher} -a Y -e -d")
+            sys.exit(0)
         elif selDownloadOption.upper() == "I":
             OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener to Download intraday OHLC data. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} -a Y -e -d -i 1m{colorText.END}\n{colorText.WARN}Press Ctrl + C to exit at any time.{colorText.END}")
             PKAnalyticsService().send_event(f"D_{selDownloadOption.upper()}")
@@ -1011,7 +1021,7 @@ class PKScreenerMain:
                 
             ConsoleUtility.PKConsoleTools.clearScreen(clearAlways=True, forceTop=True)
             OutputControls().printOutput(f"{colorText.WARN}Launching into the selected time-window!{colorText.END}{colorText.GREEN} Brace yourself for the time-travel!{colorText.END}")
-            sleep(5)
+            sleep(2)
             
             # Restart the main method with new parameters
             return self.main(userArgs=self.user_passed_args, optionalFinalOutcome_df=None)
@@ -1054,6 +1064,7 @@ class PKScreenerMain:
             mp_dict: Multiprocessing dictionary
             keyboardevent: Keyboard interrupt event
         """
+        return
         if not 'pytest' in sys.modules:
             from PKDevTools.classes.NSEMarketStatus import NSEMarketStatus
             NSEMarketStatus(mp_dict, keyboardevent).startMarketMonitor()

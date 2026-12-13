@@ -55,6 +55,7 @@ from time import sleep, time
 import threading
 import pytz
 import telegram
+import requests
 
 # =============================================================================
 # MOCK PKG_RESOURCES FOR APSCHEDULER COMPATIBILITY
@@ -248,7 +249,7 @@ try:
 except ImportError:
     import _thread as thread
 from telegram import __version__ as TG_VER
-from typing import Optional
+from typing import List, Tuple, Optional
 _trigger_thread: Optional[threading.Thread] = None
 _trigger_stop_event: Optional[threading.Event] = None
 
@@ -269,8 +270,9 @@ from PKDevTools.classes.GmailReader import PKGmailReader
 from pkscreener.classes.MenuOptions import MenuRenderStyle, menu, menus,MAX_MENU_OPTION
 from pkscreener.classes.WorkflowManager import run_workflow
 import pkscreener.classes.ConfigManager as ConfigManager
-from pkscreener.classes.PKAnalytics import PKAnalyticsService
+from pkscreener.classes.PKAnalytics import PKAnalyticsService, AnalyticsCategory, AnalyticsAction, AnalyticsLabel
 from PKDevTools.classes.FunctionTimeouts import ping
+from PKDevTools.classes.log import default_logger
 try:
     from PKDevTools.classes.DBManager import DBManager
     from PKDevTools.classes.UserSubscriptions import PKUserSusbscriptions
@@ -305,6 +307,7 @@ from telegram.ext import (
     CallbackContext
 )
 from PKDevTools.classes.Singleton import SingletonType, SingletonMixin
+from PKDevTools.classes.Utils import random_user_agent
 
 class PKLocalCache(SingletonMixin, metaclass=SingletonType):
     def __init__(self):
@@ -318,7 +321,7 @@ logging.basicConfig(
 # set higher logging level for httpx to avoid all GET and POST requests being logged
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-logger = logging.getLogger(__name__)
+logger = default_logger()
 
 # # State definitions for top level conversation
 # SELECTING_ACTION, ADDING_MEMBER, ADDING_SELF, DESCRIBING_SELF = map(chr, range(4))
@@ -417,7 +420,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
-def registerUser(user, forceFetch=False):
+def registerUser(user, forceFetch=False, query=None):
     """
     Register a user in the system and retrieve their OTP and subscription information.
     
@@ -439,15 +442,67 @@ def registerUser(user, forceFetch=False):
             user.id, user.username, f"{user.first_name} {user.last_name}",
             validityIntervalInSeconds=configManager.otpInterval
         )
+        if query is not None:
+            try:
+                query.answer(text="Working. Please wait...", show_alert=False)
+            except:
+                pass
         if str(otpValue).strip() != '0' and user.id not in PKLocalCache().registeredIDs:
             PKLocalCache().registeredIDs.append(user.id)
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
     if not is_subscription_enabled:
         from PKDevTools.classes.DBManager import LocalOTPCache
         otpValue, _ = LocalOTPCache().generate_emergency_otp_with_pdf(userid=user.id, username=user.username)
+        # Let's try and download the PDF ourselves for upto 30 seconds
+        trial_attempt = 0
+        max_trial = 3
+        while trial_attempt <= max_trial and int(str(otpValue)) > 0:
+            if query is not None:
+                try:
+                    query.answer(text="Still working. Please wait...", show_alert=False)
+                except:
+                    pass
+                resp = tryFetchFromServer(cache_file=f"{user.id}.pdf",directory="results/Data",hideOutput=False, branchName="SubData")
+                if resp is None or resp.status_code != 200:
+                    trial_attempt = trial_attempt + 1
+                    sleep(10)
+                else:
+                    break
+            else:
+                break
     return otpValue, subsModel, subsValidity, alertUser
 
-
+def tryFetchFromServer(cache_file,repoOwner="pkjmesra",repoName="PKScreener",directory="results/Data",hideOutput=False,branchName="refs/heads/actions-data-download"):
+    resp = None
+    try:
+        cache_buster = f"?t={int(time())}"
+        cache_url = f"https://raw.githubusercontent.com/{repoOwner}/{repoName}/{branchName}/{directory}/{cache_file}{cache_buster}"
+        headers = {
+                    'authority': 'raw.githubusercontent.com',
+                    'accept': '*/*',
+                    'accept-language': 'en-US,en;q=0.9',
+                    'dnt': '1',
+                    'sec-ch-ua-mobile': '?0',
+                    # 'sec-ch-ua-platform': '"macOS"',
+                    'sec-fetch-dest': 'empty',
+                    'sec-fetch-mode': 'cors',
+                    'sec-fetch-site': 'cross-site',                  
+                    'origin': 'https://github.com',
+                    'referer': f'https://github.com/{repoOwner}/{repoName}/blob/{branchName}/{directory}/{cache_file}',
+                    'user-agent': f'{random_user_agent()}' 
+                    #'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36
+            }
+        default_logger().debug(f"Fetching cache file: {cache_file}")
+        # Use direct requests without cache for no_cache=True
+        headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+        headers['Pragma']= 'no-cache'
+        resp = requests.get(cache_url, headers=headers, timeout=30)
+        default_logger().debug(f"Fetching cache file: {cache_file} with no_cache=True, status code: {resp.status_code}")
+    except Exception as e:
+        pass
+    return resp
+    
+        
 def loadRegisteredUsers():
     """Load all registered user IDs from the database into the local cache."""
     dbManager = DBManager()
@@ -582,6 +637,7 @@ def matchUTR(update: Update, context: CallbackContext) -> str:
             return
     # Get user that sent /start and log his name
     user = updateCarrier.from_user
+    sendAnalytics("check",user.id)
     logger.info("User %s started the conversation.", user.first_name)
     if not bot_available:
         # Sometimes, either the payment does not go through or 
@@ -602,6 +658,7 @@ def matchUTR(update: Update, context: CallbackContext) -> str:
             pass
             return start(update,context)
         if len(args) > 0: # UTR
+            sendAnalytics(f"check_{args[0]}",user.id)
             matchedTran = PKGmailReader.matchUTR(utr=args[0])
             if matchedTran is not None:
                 updatedResults = f"We have found the following transaction for the provided UTR:\n{matchedTran}\nYour subscription is being enabled soon!\nPlease check with /OTP in the next couple of minutes!\nThank you for trusting PKScreener!"
@@ -648,6 +705,20 @@ def otp(update: Update, context: CallbackContext) -> str:
     Returns:
         str: START_ROUTES conversation state
     """
+    updateCarrier = None
+    if update is None:
+        return
+    else:
+        if update.callback_query is not None:
+            updateCarrier = update.callback_query
+        if update.message is not None:
+            updateCarrier = update.message
+            updateCarrier.reply_chat_action(telegram.ChatAction.TYPING)
+        if updateCarrier is None:
+            return
+    # Get user that sent /start and log his name
+    user = updateCarrier.from_user
+    sendAnalytics("OTP", user.id)
     if update.message is not None:
         update.message.reply_chat_action(telegram.ChatAction.TYPING)
     viewSubscriptionOptions(update, context, sendOTP=True)
@@ -683,6 +754,11 @@ def start(update: Update, context: CallbackContext, updatedResults=None, monitor
     # Get user that sent /start and log his name
     user = updateCarrier.from_user
     logger.info("User %s started the conversation.", user.first_name)
+    try:
+        preSelection = (str(updateCarrier.data).upper())
+        sendAnalytics(preSelection,user.id)
+    except:
+        pass
     if not bot_available:
         # Sometimes, either the payment does not go through or 
         # it takes time to process the last month's payment if
@@ -841,6 +917,19 @@ def XDevModeHandler(update: Update, context: CallbackContext) -> str:
     Returns:
         str: START_ROUTES conversation state
     """
+    updateCarrier = None
+    if update is None:
+        return
+    else:
+        if update.callback_query is not None:
+            updateCarrier = update.callback_query
+        if update.message is not None:
+            updateCarrier = update.message
+            updateCarrier.reply_chat_action(telegram.ChatAction.TYPING)
+        if updateCarrier is None:
+            return
+    # Get user that sent /start and log his name
+    user = updateCarrier.from_user
     query = update.callback_query
     if query is not None:
         try:
@@ -848,6 +937,7 @@ def XDevModeHandler(update: Update, context: CallbackContext) -> str:
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     data = str(query.data).upper().replace("CX", "X").replace("CB", "B").replace("CG", "G").replace("CMI", "MI").replace("CDV","DV")
+    sendAnalytics(str(query.data).upper(), user.id)
     if data[0:2] not in TOP_LEVEL_SCANNER_MENUS:
         return start(update, context)
     if data.startswith("DV"):
@@ -913,6 +1003,7 @@ def PScanners(update: Update, context: CallbackContext) -> str:
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     data = str(query.data).upper().replace("C", "")
+    sendAnalytics(str(query.data).upper(),user.id)
     if data[0:2] not in TOP_LEVEL_SCANNER_MENUS:
         # Someone is trying to send commands we do not support
         return start(update, context)
@@ -1024,6 +1115,8 @@ def cancelAlertSubscription(update: Update, context: CallbackContext):
     user = updateCarrier.from_user
     query = update.callback_query if update.callback_query is not None else None
     if query is not None:
+        preSelection = (str(query.data).upper())
+        sendAnalytics(preSelection,user.id)
         try:
             query.answer(text="Processing your request...", show_alert=False)
         except Exception as e:
@@ -1082,13 +1175,15 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
         if updateCarrier is None:
             return
     query = update.callback_query if update.callback_query is not None else None
+    # Get user that sent /start and log his name
+    user = updateCarrier.from_user
     if query is not None:
+        preSelection = (str(query.data).upper())
+        sendAnalytics(preSelection,user.id)
         try:
             query.answer(text="Processing your request...", show_alert=False)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
-    # Get user that sent /start and log his name
-    user = updateCarrier.from_user
     logger.info("User %s started the conversation.", user.first_name)
     if not bot_available:
         # Sometimes, either the payment does not go through or 
@@ -1111,7 +1206,7 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
             otpValue = 0
             alertUser = None
             dbManager = DBManager()
-            otpValue, subsModel, subsValidity, alertUser = registerUser(user, forceFetch=True)
+            otpValue, subsModel, subsValidity, alertUser = registerUser(user, forceFetch=True, query=query)
             if is_subscription_enabled:
                 if alertUser is not None and len(alertUser.scannerJobs) > 0:
                     scannerJobsSubscribed = ", ".join(alertUser.scannerJobs)
@@ -1202,6 +1297,7 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     scanId = str(query.data).upper().replace("SUB_", "").strip()
+    sendAnalytics(str(query.data).upper(),user.id)
     global bot_available
     if not bot_available:
         # Bot is running but is running in unavailable mode.
@@ -1285,7 +1381,7 @@ def kickOffScannerJobIfNotKickedOff(scanId, user, dbManager, requiredBalance, al
         menuText = "We encountered an error updating your subscription! Please reach out to @ItsOnlyPK on Telegram with your UTR and subscription scanner details."
     return menuText
 
-def trigger_prod_scans_workflow():
+def trigger_prod_scans_workflow(repo="PKScreener", owner="pkjmesra",workflow_name="w7-workflow-prod-scans-trigger.yml", github_token=None):
     """
     Trigger the production scans workflow via GitHub Actions.
     
@@ -1293,147 +1389,156 @@ def trigger_prod_scans_workflow():
         bool: True if workflow was triggered successfully, False otherwise
     """
     try:
+        result = None
         logger.info("Attempting to trigger production scans workflow...")
         
-        # Get GitHub token from environment
-        github_token = os.environ.get('GITHUB_TOKEN') or os.environ.get('CI_PAT') or PKEnvironment().allSecrets.get("PKG")
+        if not github_token:
+            # Get GitHub token from environment
+            github_tokens = [PKEnvironment().allSecrets.get('CI_PAT'), PKEnvironment().allSecrets.get('GITHUB_TOKEN'), PKEnvironment().allSecrets.get("PKG")]
+            github_token = github_tokens[0]
         
         if not github_token:
             logger.error("No GitHub token found, cannot trigger workflow")
-            return False
+            return False, result
         
         # Use run_workflow with correct parameters
         result = run_workflow(
-            repo="PKScreener", 
-            owner="pkjmesra",
-            workflow_name="w7-workflow-prod-scans-trigger.yml",
+            repo=repo, 
+            owner=owner,
+            workflow_name=workflow_name,
             ghp_token=github_token,
             workflowType=""
         )
         
         if result and result.status_code == 204:
-            logger.info("✅ Successfully triggered production scans workflow at 9:30 AM IST")
-            return True
+            logger.info(f"✅ Successfully triggered {workflow_name} workflow in {repo} repository at {PKDateUtilities.currentDateTime()}")
+            return True, result
         else:
-            logger.error(f"Failed to trigger workflow: {result.status_code if result else 'No response'}")
-            return False
+            index = github_tokens.index(github_token)
+            logger.error(f"Failed to trigger workflow {workflow_name} in {repo} repository at {PKDateUtilities.currentDateTime()}: {str(result.status_code)+ ':'+ str(result.content) if result is not None else 'No response'}")
+            if len(github_tokens) > 0 and github_token == github_tokens[len(github_tokens) - 1]:
+                logger.error("All GitHub tokens have been tried and failed.")
+                return False, result
+            elif len(github_tokens) > index + 1:
+                logger.info("Trying next GitHub token...")
+                return trigger_prod_scans_workflow(repo, owner, workflow_name, github_tokens[index + 1])
+            else:
+                return False, result
             
     except Exception as e:
         logger.error(f"Error triggering production scans workflow: {e}")
-        return False
+        return False, result
 
 
-def scheduled_workflow_trigger():
+def scheduled_workflow_trigger(triggers: List[Tuple[int, int, str, str]]):
     """
-    Background thread that triggers the production scans workflow at scheduled times.
+    Background thread that triggers workflows at scheduled IST times.
     
-    Runs with optimized polling intervals:
-    - Every 10 minutes until 9:30 AM IST
-    - Every 1 minute from 9:30 AM to 9:40 AM IST
-    - Stops immediately after triggering the workflow
+    Args:
+        triggers: List of (hour, minute, repo, workflow_name) tuples.
+                  Example: [(9, 43, "PKScreener", "w7-workflow-prod-scans-trigger.yml"),
+                            (15, 33, "PKBrokers", "w1-workflow-history-data-parent.yml")]
     """
     global _trigger_stop_event
     
-    ist_tz = pytz.timezone('Asia/Kolkata')
-    last_trigger_date = None
-    ALERT_HOUR = 9
-    ALERT_PRE_MINUTE = 30
-    ALERT_MINUTE = 33
-    target_time = dt_time(ALERT_HOUR, ALERT_MINUTE, 0)
+    ist = pytz.timezone('Asia/Kolkata')
+    last_date = None
+    triggered_today = set()   # stores (hour, minute) that have been triggered (time-only key)
     
-    logger.info("🕐 Started scheduled workflow trigger thread")
+    logger.info(f"🕐 Scheduled workflow thread started. Triggers: {[(h,m) for h,m,_,_ in triggers]}")
     
     while not _trigger_stop_event.is_set():
-        try:
-            now = datetime.now(ist_tz)
-            current_time = now.time()
-            current_hour = current_time.hour
-            current_minute = current_time.minute
-            
-            # Check if we've already triggered today
-            if last_trigger_date == now.date():
-                # Already triggered today, check if we should stop
-                if _trigger_stop_event.is_set():
-                    break
-                # Sleep for an hour before checking again (no need to check frequently)
-                sleep(3600)
-                continue
-            
-            # Determine sleep interval based on time
-            if current_hour < ALERT_HOUR or (current_hour == ALERT_HOUR and current_minute < ALERT_PRE_MINUTE):
-                # Before 9:30 AM - check every 10 minutes
-                sleep_interval = 600  # 10 minutes
-                logger.debug(f"Before {ALERT_HOUR}:{ALERT_PRE_MINUTE} - checking every 10 minutes. Current time: {current_time}")
-            elif current_hour == ALERT_HOUR and current_minute < ALERT_MINUTE:
-                # Between 9:30 AM and 9:40 AM - check every 1 minute
-                sleep_interval = 60  # 1 minute
-                logger.debug(f"Approaching {ALERT_HOUR}:{ALERT_MINUTE} - checking every minute. Current time: {current_time}")
-            else:
-                # After 9:40 AM - check every hour (already passed for today)
-                sleep_interval = 3600  # 1 hour
-                logger.debug(f"After {ALERT_HOUR}:{ALERT_MINUTE} - checking hourly. Current time: {current_time}")
-            
-            # Check if it's exactly 9:40 AM (within the same minute)
-            if (current_hour == target_time.hour and 
-                current_minute == target_time.minute):
-                
-                logger.info(f"🕐 It's {ALERT_HOUR}:{ALERT_MINUTE} AM IST on {now.date()} - triggering production scans workflow")
-                
-                # Trigger the workflow
-                success = trigger_prod_scans_workflow()
-                
+        now = datetime.now(ist)
+        current_date = now.date()
+        current_hour = now.hour
+        current_minute = now.minute
+        
+        # Reset at midnight
+        if current_date != last_date:
+            triggered_today.clear()
+            last_date = current_date
+            logger.debug(f"New day {current_date} – reset triggered set")
+        github_token = None
+        # Check each trigger
+        for hour, minute, repo, wf_name in triggers:
+            key = (hour, minute)
+            if key not in triggered_today and current_hour == hour and current_minute == minute:
+                logger.info(f"🕐 Trigger time {hour:02d}:{minute:02d} IST reached – firing workflow {wf_name}")
+                success,response = trigger_prod_scans_workflow(repo=repo, workflow_name=wf_name, github_token=github_token)
                 if success:
-                    # Mark as triggered for today
-                    last_trigger_date = now.date()
-                    
-                    # Stop the trigger thread immediately after successful trigger
-                    logger.info("✅ Workflow triggered successfully. Stopping trigger thread.")
-                    _trigger_stop_event.set()
-                    break
+                    triggered_today.add(key)
+                    logger.info(f"✅ Triggered {wf_name} successfully")
                 else:
-                    logger.warning("⚠️ Workflow trigger failed. Will retry next minute.")
-                    # Don't mark as triggered, will retry next minute
-                    sleep_interval = 60  # Keep checking every minute on failure
-            
-            # Sleep for the determined interval, but check stop event periodically
-            for _ in range(sleep_interval // 10):
-                if _trigger_stop_event.is_set():
-                    break
-                sleep(10)
-                
-        except Exception as e:
-            logger.error(f"Error in scheduled workflow trigger: {e}")
-            sleep(60)  # Sleep for a minute on error
+                    logger.warning(f"⚠️ Failed to trigger {repo}/{wf_name}, will retry next minute: {response.status_code}: {response.content}")
+                    github_token = PKEnvironment().allSecrets.get('CI_PAT')
+                    continue   # re-check after retry
+        
+        # Determine sleep interval based on next pending trigger (if any)
+        if len(triggered_today) == len(triggers):
+            # All done today
+            sleep_interval = 3600
+        else:
+            now_minutes = current_hour * 60 + current_minute
+            # Find smallest future minute among non-triggered times
+            next_minutes = [h*60 + m for (h,m,_,_) in triggers if (h,m) not in triggered_today]
+            if next_minutes:
+                next_trigger = min(next_minutes)
+                minutes_until = next_trigger - now_minutes
+                if minutes_until <= 5:
+                    sleep_interval = 30
+                elif minutes_until <= 60:
+                    sleep_interval = 60
+                else:
+                    sleep_interval = 600
+            else:
+                sleep_interval = 3600
+        
+        # Sleep in chunks to allow early stop
+        chunk = min(10, sleep_interval)
+        for _ in range(sleep_interval // chunk):
+            if _trigger_stop_event.is_set():
+                break
+            sleep(chunk)
+        if sleep_interval % chunk and not _trigger_stop_event.is_set():
+            sleep(sleep_interval % chunk)
     
-    logger.info("🛑 Scheduled workflow trigger thread stopped")
+    logger.info("🛑 Scheduled workflow thread stopped")
 
 
-def start_scheduled_workflow():
-    """Start the background thread for daily workflow trigger."""
+def start_scheduled_workflow(triggers=None):
+    """Start background thread for daily workflow triggers."""
     global _trigger_thread, _trigger_stop_event
     
-    # Stop existing thread if running
-    stop_scheduled_workflow()
+    if triggers is None:
+        triggers = [
+            (9, 43, "PKScreener", "w7-workflow-prod-scans-trigger.yml"),
+            (15, 30, "PKBrokers", "w1-workflow-history-data-parent.yml")
+        ]
     
-    # Create new stop event and thread
+    stop_scheduled_workflow()   # ensure clean stop
+    
     _trigger_stop_event = threading.Event()
-    _trigger_thread = threading.Thread(target=scheduled_workflow_trigger, daemon=True)
+    _trigger_thread = threading.Thread(
+        target=scheduled_workflow_trigger,
+        args=(triggers,),
+        daemon=True
+    )
     _trigger_thread.start()
-    logger.info("✅ Started background thread for daily 9:30 AM IST workflow trigger")
+    
+    times_str = ", ".join([f"{h:02d}:{m:02d}" for h,m,_,_ in triggers])
+    logger.info(f"✅ Started background thread for workflow triggers at {times_str} IST")
 
 
 def stop_scheduled_workflow():
-    """Stop the background workflow trigger thread."""
+    """Stop the background thread."""
     global _trigger_thread, _trigger_stop_event
-    
-    if _trigger_stop_event is not None:
+    if _trigger_stop_event:
         _trigger_stop_event.set()
-        _trigger_stop_event = None
-    
-    if _trigger_thread is not None and _trigger_thread.is_alive():
+    if _trigger_thread and _trigger_thread.is_alive():
         _trigger_thread.join(timeout=5)
-        _trigger_thread = None
-        logger.info("🛑 Stopped background workflow trigger thread")
+    _trigger_thread = None
+    _trigger_stop_event = None
+    logger.info("🛑 Stopped scheduled workflow thread")
 
 
 def manual_trigger(update: Update, context: CallbackContext) -> None:
@@ -1464,11 +1569,22 @@ def manual_trigger(update: Update, context: CallbackContext) -> None:
         return
     
     update.message.reply_text("🔄 Manually triggering production scans workflow...")
-    success = trigger_prod_scans_workflow()
-    if success:
-        update.message.reply_text("✅ Workflow triggered successfully!")
-    else:
-        update.message.reply_text("❌ Failed to trigger workflow. Check logs for details.")
+    triggers = [
+            (9, 43, "PKScreener", "w7-workflow-prod-scans-trigger.yml"),
+            (15, 30, "PKBrokers", "w1-workflow-history-data-parent.yml")
+        ]
+    for hour, minute, repo, wf_name in triggers:
+        logger.info(f"🕐 Trigger time {hour:02d}:{minute:02d} IST. Manually triggering – firing workflow {repo}/{wf_name}")
+        success, response = trigger_prod_scans_workflow(repo=repo, workflow_name=wf_name)
+        if success:
+            update.message.reply_text(f"✅ {repo}/{wf_name} Workflow triggered successfully!")
+        else:
+            update.message.reply_text(f"❌ Failed to trigger workflow - {repo}/{wf_name} Check logs for details: {response}")
+            if response.status_code in [401,403]:
+                github_token = PKEnvironment().allSecrets.get('CI_PAT')
+                success, response = trigger_prod_scans_workflow(repo=repo, workflow_name=wf_name, github_token=github_token)
+                if success:
+                    update.message.reply_text(f"✅ {repo}/{wf_name} Workflow triggered successfully in the 2nd attempt!")
 
 
 def stop_trigger(update: Update, context: CallbackContext) -> None:
@@ -1501,6 +1617,15 @@ def stop_trigger(update: Update, context: CallbackContext) -> None:
     stop_scheduled_workflow()
     update.message.reply_text("🛑 Scheduled workflow trigger stopped.")
 
+def sendAnalytics(data, userId=""):
+    try:
+        PKAnalyticsService().send_event(category=AnalyticsCategory.BOT_CMD,
+                                        action=AnalyticsAction.REQUEST,
+                                        label=AnalyticsLabel.INFO,
+                                        custom_dimensions={"menu_path":f"/{data}", 
+                                                           "user_id":userId})
+    except:
+        pass
 
 def XScanners(update: Update, context: CallbackContext) -> str:
     """
@@ -1536,6 +1661,7 @@ def XScanners(update: Update, context: CallbackContext) -> str:
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     data = str(query.data).upper().replace("C", "")
+    sendAnalytics(str(query.data).upper(),user.id)
     if data[0:2] not in TOP_LEVEL_SCANNER_MENUS:
         # Someone is trying to send commands we do not support
         return start(update, context)
@@ -1647,6 +1773,7 @@ def Level2(update: Update, context: CallbackContext) -> str:
     """
     keyboardRows = []
     index = 0
+    menuText = ""
     while index <= 10:
         keyboardRows.append([])
         index += 1
@@ -1676,6 +1803,7 @@ def Level2(update: Update, context: CallbackContext) -> str:
     preSelection = (
         str(query.data).upper().replace("C", "")
     )
+    sendAnalytics(str(query.data).upper(),user.id)
     selection = preSelection.split("_")
     preSelection = f"{selection[0]}_{selection[1]}"
     if (str(selection[0]).upper() not in TOP_LEVEL_SCANNER_MENUS):
@@ -2097,6 +2225,8 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     user = updateCarrier.from_user
     query = update.callback_query
     if query is not None:
+        preSelection = (str(query.data).upper())
+        sendAnalytics(preSelection,user.id)
         try:
             query.answer(text="Processing your request...", show_alert=False)
         except Exception as e:
@@ -2636,7 +2766,7 @@ def command_handler(update: Update, context: CallbackContext) -> None:
                 f"{cmdText}\n\n{cmd_item.commandTextKey()} for {cmd_item.commandTextLabel()}"
             )
         if cmd in ["x"]:
-            cmdText = f"{cmdText}\n\nFor option 0 <Screen stocks by the stock name>, please type in the command in the following format\n/X_0 SBIN\n or \n/X_0_0 SBIN\nand hit send where SBIN is the NSE stock code.For multiple stocks, you can type in \n/X_0 SBIN,ICICIBANK,OtherStocks\nYou can put in any number of stocks separated by space or comma(,)."
+            cmdText = f"{cmdText}\n\nFor option 0 [Screen stocks by the stock name], please type in the command in the following format\n/X_0 SBIN\n or \n/X_0_0 SBIN\nand hit send where SBIN is the NSE stock code.For multiple stocks, you can type in \n/X_0 SBIN,ICICIBANK,OtherStocks\nYou can put in any number of stocks separated by space or comma(,)."
         """Send a message when the command /help is issued."""
         cmdText = f"{cmdText}\nClick /start if you want to restart the session."
         update.message.reply_text(sanitiseTexts(f"Choose an option:\n{cmdText}"), reply_markup=default_markup(user=user), parse_mode="HTML")
@@ -2673,7 +2803,7 @@ def command_handler(update: Update, context: CallbackContext) -> None:
             return START_ROUTES
         else:
             if cmd in ["x"]:
-                cmdText = "For option 0 <Screen stocks by the stock name>, please type in the command in the following format\n/X_0 SBIN or /X_0_0 SBIN and hit send where SBIN is the NSE stock code.For multiple stocks, you can type in /X_0 SBIN,ICICIBANK,OtherStocks . You can put in any number of stocks separated by space or comma(,)."
+                cmdText = "For option 0 [Screen stocks by the stock name], please type in the command in the following format\n/X_0 SBIN or /X_0_0 SBIN and hit send where SBIN is the NSE stock code.For multiple stocks, you can type in /X_0 SBIN,ICICIBANK,OtherStocks . You can put in any number of stocks separated by space or comma(,)."
             """Send a message when the command /help is issued."""
             cmdText = f"{cmdText}\nClick /start if you want to restart the session."
             update.message.reply_text(sanitiseTexts(f"Choose an option:\n{cmdText}"), reply_markup=default_markup(user=user), parse_mode="HTML")
@@ -2779,7 +2909,7 @@ def command_handler(update: Update, context: CallbackContext) -> None:
             elif (
                 "x_" in cmd and selectedMenu.menuKey == "0"
             ):  # a specific stock by name
-                cmdText = "For option 0 <Screen stocks by the stock name>, please type in the command in the following format\n/X_0 SBIN or /X_0_0 SBIN and hit send where SBIN is the NSE stock code.For multiple stocks, you can type in /X_0 SBIN,ICICIBANK,OtherStocks. You can put in any number of stocks separated by space or comma(,)."
+                cmdText = "For option 0 [Screen stocks by the stock name], please type in the command in the following format\n/X_0 SBIN or /X_0_0 SBIN and hit send where SBIN is the NSE stock code.For multiple stocks, you can type in /X_0 SBIN,ICICIBANK,OtherStocks. You can put in any number of stocks separated by space or comma(,)."
                 """Send a message when the command /help is issued."""
                 cmdText = f"{cmdText}\nClick /start if you want to restart the session."
                 update.message.reply_text(sanitiseTexts(f"Choose an option:\n{cmdText}"), reply_markup=default_markup(user=user), parse_mode="HTML")
@@ -2997,7 +3127,7 @@ def help_command(update: Update, context: CallbackContext) -> None:
             return
     # Get user that sent /start and log his name
     user = updateCarrier.from_user
-
+    sendAnalytics("help",user.id)
     if user.id in user_states and user.username.lower() == OWNER_USER.lower():
         if "_awaiting_input_1" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]

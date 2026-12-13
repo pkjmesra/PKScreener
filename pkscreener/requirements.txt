@@ -57,9 +57,9 @@ pefile>=2023.2.7,<2024.8.26
 Pillow>=9.5.0
 
 # PKScreener ecosystem packages
-PKDevTools>=0.13.20260428.334
-PKNSETools>=0.1.20260430.151
-PKBrokers>=0.1.20260313.67
+PKDevTools>=0.13.20260522.361
+PKNSETools>=0.1.20260505.153
+PKBrokers>=0.1.20260505.69
 
 # Browser automation
 pyppeteer>=2.0.0
@@ -78,7 +78,17 @@ pyrate_limiter>=2.10.0
 urllib3>=1.26.20
 
 # Backtesting and trading
-vectorbt>=0.26.2
+vectorbt==0.28.1
+
+# ============================================================================
+# VECTORBT DEPENDENCIES - Pin to compatible versions to avoid coverage/numba issues
+# The coverage 7.x+ removed coverage.types.Tracer which numba needs
+# These versions work together with vectorbt 0.26.2
+# ============================================================================
+numba==0.61.2
+llvmlite==0.44.0
+coverage==7.13.0
+imageio==2.37.2
 
 setuptools>=78.1.1
 # Note: pandas-ta-classic is excluded due to numpy>=2.0.0 requirement

@@ -91,6 +91,8 @@ jobs:
         ref: ${{ inputs.branch-name }}
         # repository: pkjmesra/PKScreener
         # token: ${{secrets.GITHUB_TOKEN}}
+        persist-credentials: false
+        token: ${{ secrets.CI_PAT }}
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -289,6 +291,9 @@ jobs:
         MONITORING_BOT_RUNNER: "MONITORING_BOT_RUNNER"
         CI_PAT: ${{ secrets.CI_PAT }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # PKDevTools_Default_Log_Level: 10
+        # PK_LOG_LEVEL: 10
+        # PK_DEBUG_FILES: 'pkscreenercli.py,pkscreenerbot.py,PKAnalytics.py,subscriber.py'
       run: |
         pip3 install setuptools libsql
         pip3 install libsql-experimental || pip3 install libsql || echo "libsql not available (will use SQLite fallback)"
@@ -313,9 +318,14 @@ jobs:
         echo "BOT_EXIT_CODE=$BOT_EXIT_CODE" >> $GITHUB_ENV
 
     - name: Self-trigger for 24x7 continuity
-      if: always() && !cancelled()
+      # && !cancelled()
+      if: always()
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RUNNER : "GitHub_Actions"
+        MONITORING_BOT_RUNNER: "MONITORING_BOT_RUNNER"
+        CI_PAT: ${{ secrets.CI_PAT }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         echo "🔄 Self-triggering workflow for 24x7 continuity..."
         

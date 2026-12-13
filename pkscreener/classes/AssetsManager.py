@@ -27,16 +27,28 @@ import glob
 import os
 import pickle
 import shutil
+import sys
 import tempfile
 import pandas as pd
+import requests
+import pytz
+import time
 import numpy as np
-from halo import Halo
-from alive_progress import alive_bar
+from PKDevTools.classes.PKHalo import PKHalo
+import alive_progress
+from datetime import datetime, timedelta
+
+
+def alive_bar(*args, **kwargs):
+    return alive_progress.alive_bar(*args, **kwargs)
 # from yfinance import shared
 
-from PKDevTools.classes.log import default_logger
-from PKDevTools.classes import Archiver
+from PKDevTools.classes import Archiver, log
 from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+
+
+def default_logger():
+    return log.default_logger()
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.MarketHours import MarketHours
@@ -44,11 +56,14 @@ from PKDevTools.classes.Committer import Committer
 from PKDevTools.classes.SuppressOutput import SuppressOutput
 from PKDevTools.classes.PKBackupRestore import start_backup
 
+from pkscreener.classes.Fetcher import screenerStockDataFetcher
 import pkscreener.classes.Fetcher as Fetcher
+from pkscreener.classes.PKAnalytics import track_performance
 from pkscreener.classes.PKTask import PKTask
 from pkscreener.classes import Utility, ImageUtility
 import pkscreener.classes.ConfigManager as ConfigManager
 from pkscreener.classes.PKScheduler import PKScheduler
+
 
 
 class PKAssetsManager:
@@ -92,9 +107,34 @@ class PKAssetsManager:
         Singleton configuration manager for application settings
     """
     
+    # Add cache at class level
+    _stock_code_cache = {}
+    _stock_code_cache_time = {}
+    
     fetcher = Fetcher.screenerStockDataFetcher()
     configManager = ConfigManager.tools()
     configManager.getConfig(ConfigManager.parser)
+
+    @staticmethod
+    def get_cached_stock_codes(indexOption, force_refresh=False):
+        """Get cached stock codes for an index option."""
+        cache_key = f"stock_codes_{indexOption}"
+        cache_ttl = 300  # 5 minute cache
+        
+        if (not force_refresh and 
+            cache_key in PKAssetsManager._stock_code_cache and 
+            cache_key in PKAssetsManager._stock_code_cache_time and
+            time.time() - PKAssetsManager._stock_code_cache_time[cache_key] < cache_ttl):
+            return PKAssetsManager._stock_code_cache[cache_key]
+        
+        # Fetch fresh
+        
+        fetcher = screenerStockDataFetcher()
+        stock_codes = fetcher.fetchStockCodes(indexOption, stockCode=None)
+        
+        PKAssetsManager._stock_code_cache[cache_key] = stock_codes
+        PKAssetsManager._stock_code_cache_time[cache_key] = time.time()
+        return stock_codes
 
     @staticmethod
     def is_data_fresh(stock_data, max_stale_trading_days=1):
@@ -125,9 +165,16 @@ class PKAssetsManager:
             ...     print(f"Data is {age} trading days old from {date}")
         """
         try:
-            from datetime import datetime
-            from PKDevTools.classes.PKDateUtilities import PKDateUtilities
-            
+            # Fast path if we know it's from today
+            # Check if data is from today quickly
+            if isinstance(stock_data, dict) and 'index' in stock_data:
+                index = stock_data['index']
+                if index:
+                    last_index = str(index[-1])
+                    if len(last_index) >= 10:
+                        today_str = PKDateUtilities.currentDateTime().strftime('%Y-%m-%d')
+                        if last_index[:10] == today_str:
+                            return True, datetime.strptime(today_str, '%Y-%m-%d').date(), 0
             # Get the last trading date (accounts for weekends and holidays)
             last_trading_date = PKDateUtilities.tradingDate()
             if isinstance(last_trading_date, datetime):
@@ -219,7 +266,6 @@ class PKAssetsManager:
             >>> if stale > 0:
             ...     print(f"Warning: {stale} stocks have stale data as of {oldest}")
         """
-        from datetime import datetime
         
         fresh_count = 0
         stale_count = 0
@@ -251,310 +297,781 @@ class PKAssetsManager:
         return fresh_count, stale_count, oldest_date
 
     @staticmethod
+    def _format_timestamp_to_match_original(dt: datetime, original_format: str, original_sample=None) -> any:
+        """
+        Format a datetime object to match the original timestamp format.
+        
+        This method ensures consistency in timestamp representation when updating
+        stock data. It preserves the original format to maintain compatibility
+        with existing code that expects specific timestamp formats.
+        
+        Args:
+            dt (datetime): The datetime object to format
+            original_format (str): The detected format of original timestamps:
+                - 'iso_with_microseconds': ISO format with microseconds (e.g., "2026-05-03T15:30:00.123456")
+                - 'iso': ISO format without microseconds (e.g., "2026-05-03T15:30:00")
+                - 'datetime_string': Standard datetime string (e.g., "2026-05-03 15:30:00")
+                - 'unix_timestamp': Unix timestamp (seconds since epoch as int/float)
+                - 'datetime_object': Python datetime object
+                - 'string': Generic string format (uses datetime_string as fallback)
+            original_sample: Optional sample timestamp for reference (used for debugging)
+        
+        Returns:
+            any: Formatted timestamp in the original format:
+                - str: For string-based formats
+                - int/float: For Unix timestamp
+                - datetime: For datetime object format
+        
+        Examples:
+            >>> dt = datetime(2026, 5, 3, 15, 30, 0, 123456)
+            >>> PKAssetsManager._format_timestamp_to_match_original(dt, 'iso_with_microseconds')
+            '2026-05-03T15:30:00.123456'
+            
+            >>> PKAssetsManager._format_timestamp_to_match_original(dt, 'iso')
+            '2026-05-03T15:30:00'
+            
+            >>> PKAssetsManager._format_timestamp_to_match_original(dt, 'datetime_string')
+            '2026-05-03 15:30:00'
+            
+            >>> PKAssetsManager._format_timestamp_to_match_original(dt, 'unix_timestamp')
+            1746304200
+        
+        Notes:
+            - Default format is 'datetime_string' if original_format is unknown
+            - Microseconds are preserved in ISO format but may be truncated if original didn't have them
+            - Returns datetime.min as int 0 if dt is invalid
+        """
+        if dt is None:
+            dt = datetime.min
+        
+        if original_format == 'iso_with_microseconds':
+            # ISO format with microseconds (e.g., "2026-05-03T15:30:00.123456")
+            return dt.isoformat()
+        
+        elif original_format == 'iso':
+            # ISO format without microseconds (e.g., "2026-05-03T15:30:00")
+            return dt.isoformat().split('.')[0]
+        
+        elif original_format == 'datetime_string':
+            # Standard datetime string (e.g., "2026-05-03 15:30:00")
+            return dt.strftime('%Y-%m-%d %H:%M:%S')
+        
+        elif original_format == 'unix_timestamp':
+            # Unix timestamp (seconds since epoch)
+            return int(dt.timestamp())
+        
+        elif original_format == 'datetime_object':
+            # Return as datetime object (naive, no timezone)
+            if hasattr(dt, 'tzinfo') and dt.tzinfo is not None:
+                dt = dt.replace(tzinfo=None)
+            return dt
+        
+        else:
+            # Default fallback: use datetime string format
+            return dt.strftime('%Y-%m-%d %H:%M:%S')
+
+
+    @staticmethod
+    def deduplicate_stock_data(stock_data):
+        """
+        Remove duplicate rows from stock data keeping the latest timestamp per date.
+        
+        This method ensures data integrity by eliminating duplicate entries for the same
+        trading day while preserving the most recent (latest timestamp) data point.
+        It can be called independently to clean up existing stock data.
+        
+        Args:
+            stock_data (dict): Stock data dictionary with the following structure:
+                {
+                    'data': list of OHLCV rows (each row is list/tuple of values),
+                    'index': list of timestamps matching each row,
+                    'columns': optional list of column names
+                }
+        
+        Returns:
+            dict: Cleaned stock_data dictionary with duplicates removed and sorted
+                Returns original dict if structure is invalid or no duplicates found
+        
+        Algorithm:
+            1. Groups entries by date (YYYY-MM-DD) regardless of time component
+            2. For each date, keeps only the entry with the latest timestamp
+            3. Sorts remaining entries chronologically (oldest first)
+            4. Performs a final pass to remove exact duplicate timestamps
+        
+        Examples:
+            >>> stock_data = {
+            ...     'data': [[100, 105, 99, 104, 1000], [101, 106, 100, 105, 1100]],
+            ...     'index': ['2026-05-03 09:15:00', '2026-05-03 15:30:00']
+            ... }
+            >>> cleaned = PKAssetsManager.deduplicate_stock_data(stock_data)
+            >>> # Only the 15:30 entry remains for 2026-05-03
+        
+        Notes:
+            - Preserves column structure (if 'columns' exists in input)
+            - Maintains data type consistency
+            - Logs warning if duplicates were found and removed
+            - Safe to call even if no duplicates exist (returns quickly)
+        """
+        
+        # Validate input structure
+        if not isinstance(stock_data, dict) or 'data' not in stock_data or 'index' not in stock_data:
+            default_logger().debug(f"deduplicate_stock_data: Invalid structure, returning original")
+            return stock_data
+        
+        data_rows = stock_data.get('data', [])
+        index_list = stock_data.get('index', [])
+        
+        if len(data_rows) != len(index_list):
+            default_logger().warning(f"deduplicate_stock_data: Length mismatch: data={len(data_rows)}, index={len(index_list)}")
+            return stock_data
+        
+        if len(data_rows) == 0:
+            default_logger().debug(f"deduplicate_stock_data: Empty data, returning")
+            return stock_data
+        
+        # Log before state
+        original_count = len(data_rows)
+        last_date_before = str(index_list[-1])[:10] if index_list else "N/A"
+        default_logger().debug(f"deduplicate_stock_data: BEFORE - rows={original_count}, last_date={last_date_before}")
+        
+        # Group by date (YYYY-MM-DD), keep latest timestamp per date
+        date_to_latest_entry = {}
+        today_str = PKDateUtilities.currentDateTime().strftime('%Y-%m-%d')
+        today_entries = []
+        
+        for idx, row in zip(index_list, data_rows):
+            idx_str = str(idx)
+            idx_date = idx_str[:10] if len(idx_str) >= 10 else idx_str
+            
+            if idx_date == today_str:
+                today_entries.append((idx, row))
+            
+            if idx_date in date_to_latest_entry:
+                existing_idx, existing_row = date_to_latest_entry[idx_date]
+                try:
+                    existing_time = PKAssetsManager._parse_timestamp_to_datetime(existing_idx)
+                    current_time = PKAssetsManager._parse_timestamp_to_datetime(idx)
+                    if current_time > existing_time:
+                        date_to_latest_entry[idx_date] = (idx, row)
+                except Exception:
+                    if len(str(idx)) > len(str(existing_idx)):
+                        date_to_latest_entry[idx_date] = (idx, row)
+            else:
+                date_to_latest_entry[idx_date] = (idx, row)
+        
+        # Log today's entries
+        default_logger().debug(f"deduplicate_stock_data: Found {len(today_entries)} entries for today")
+        for idx, row in today_entries[:3]:  # Log first 3
+            default_logger().debug(f"  Today entry timestamp: {idx}")
+        
+        # Rebuild clean lists
+        clean_rows = []
+        clean_index = []
+        for idx, row in date_to_latest_entry.values():
+            clean_rows.append(row)
+            clean_index.append(idx)
+        
+        # Sort by datetime
+        if clean_index:
+            try:
+                sorted_pairs = sorted(
+                    zip(clean_index, clean_rows),
+                    key=lambda x: PKAssetsManager._parse_timestamp_to_datetime(x[0])
+                )
+                clean_index, clean_rows = zip(*sorted_pairs)
+                clean_index = list(clean_index)
+                clean_rows = list(clean_rows)
+            except Exception as e:
+                default_logger().debug(f"deduplicate_stock_data: Sorting failed: {e}")
+        
+        # Final deduplication
+        seen = set()
+        final_rows = []
+        final_index = []
+        for idx, row in zip(clean_index, clean_rows):
+            idx_str = str(idx)
+            if idx_str not in seen:
+                seen.add(idx_str)
+                final_rows.append(row)
+                final_index.append(idx)
+        
+        # Log after state
+        final_count = len(final_rows)
+        last_date_after = str(final_index[-1])[:10] if final_index else "N/A"
+        has_today_after = last_date_after == today_str
+        
+        default_logger().debug(f"deduplicate_stock_data: AFTER - rows={final_count}, last_date={last_date_after}, has_today={has_today_after}")
+        
+        if final_count < original_count:
+            default_logger().debug(f"deduplicate_stock_data: Removed {original_count - final_count} duplicate entries")
+        
+        # Update the stock data
+        stock_data['data'] = final_rows
+        stock_data['index'] = final_index
+        
+        default_logger().debug(f"deduplicate_stock_data: END")
+        
+        return stock_data
+
+    @staticmethod
+    def _detect_timestamp_format(stock_data):
+        """
+        Detect the timestamp format used in stock data.
+        
+        This method analyzes a sample of timestamps to determine the format
+        used throughout the dataset. This ensures consistency when updating
+        or appending new data.
+        
+        Args:
+            stock_data (dict): Stock data dictionary with 'index' key containing timestamps
+        
+        Returns:
+            tuple: (format_type, sample_timestamp)
+                - format_type (str): One of 'iso_with_microseconds', 'iso', 
+                'datetime_string', 'unix_timestamp', 'datetime_object', 'string'
+                - sample_timestamp: A sample timestamp from the data (for reference)
+        
+        Examples:
+            >>> format_type, sample = PKAssetsManager._detect_timestamp_format(stock_data)
+            >>> if format_type == 'iso_with_microseconds':
+            ...     print("Data uses ISO format with microseconds")
+        
+        Notes:
+            - Returns 'datetime_string' as default if format cannot be determined
+            - Uses the last timestamp in the index for sampling (most recent)
+        """
+        if not isinstance(stock_data, dict) or 'index' not in stock_data:
+            return 'datetime_string', None
+        
+        index_list = stock_data.get('index', [])
+        if not index_list:
+            return 'datetime_string', None
+        
+        # Use the last timestamp as sample (most recent)
+        sample_timestamp = index_list[-1]
+        
+        # Detect format based on type and string patterns
+        if isinstance(sample_timestamp, str):
+            if '.' in sample_timestamp and 'T' in sample_timestamp:
+                return 'iso_with_microseconds', sample_timestamp
+            elif 'T' in sample_timestamp:
+                return 'iso', sample_timestamp
+            elif ' ' in sample_timestamp:
+                return 'datetime_string', sample_timestamp
+            else:
+                return 'string', sample_timestamp
+        elif isinstance(sample_timestamp, (int, float)):
+            return 'unix_timestamp', sample_timestamp
+        elif hasattr(sample_timestamp, 'strftime'):
+            return 'datetime_object', sample_timestamp
+        else:
+            return 'datetime_string', sample_timestamp
+
+
+    @staticmethod
+    def _parse_timestamp_to_datetime(timestamp):
+        """
+        Safely convert any timestamp format to a timezone-naive datetime for comparison.
+        Returns datetime.min if parsing fails.
+        Parse various timestamp formats to datetime for comparison and sorting.
+        
+        This method handles multiple timestamp formats commonly found in financial data:
+        - datetime objects (naive or timezone-aware)
+        - pandas Timestamp objects
+        - ISO format strings (with/without microseconds, with/without timezone)
+        - Standard datetime strings ('YYYY-MM-DD HH:MM:SS')
+        - Date-only strings ('YYYY-MM-DD')
+        - Unix timestamps (seconds since epoch as int/float)
+        
+        Args:
+            timestamp: Can be any of the following types:
+                - datetime.datetime object
+                - pandas.Timestamp object
+                - str: ISO format, datetime string, or date string
+                - int/float: Unix timestamp (seconds since epoch)
+                - None: Returns datetime.min
+        
+        Returns:
+            datetime.datetime: Parsed datetime object for comparison.
+                            Returns datetime.min if parsing fails.
+        
+        Examples:
+            >>> PKAssetsManager._parse_timestamp_to_datetime("2026-05-03T15:30:00.123456")
+            datetime.datetime(2026, 5, 3, 15, 30, 0, 123456)
+            
+            >>> PKAssetsManager._parse_timestamp_to_datetime("2026-05-03 15:30:00")
+            datetime.datetime(2026, 5, 3, 15, 30, 0)
+            
+            >>> PKAssetsManager._parse_timestamp_to_datetime(1746304200)
+            datetime.datetime(2026, 5, 3, 15, 30, 0)
+            
+            >>> PKAssetsManager._parse_timestamp_to_datetime(pd.Timestamp('2026-05-03 15:30:00'))
+            datetime.datetime(2026, 5, 3, 15, 30, 0)
+        
+        Notes:
+            - Timezone-aware datetime objects are converted to naive (timezone removed)
+            - Failed parsing returns datetime.min to avoid breaking comparisons
+            - Microseconds are preserved when present in ISO format
+        """
+
+        if timestamp is None:
+            return datetime.min
+
+        # If it's already a datetime object
+        if hasattr(timestamp, 'strftime'):
+            if hasattr(timestamp, 'tzinfo') and timestamp.tzinfo is not None:
+                timestamp = timestamp.replace(tzinfo=None)
+            return timestamp
+
+        # If it's a pandas Timestamp
+        if hasattr(timestamp, 'to_pydatetime'):
+            py_dt = timestamp.to_pydatetime()
+            if hasattr(py_dt, 'tzinfo') and py_dt.tzinfo is not None:
+                py_dt = py_dt.replace(tzinfo=None)
+            return py_dt
+
+        # If it's a string
+        if isinstance(timestamp, str):
+            # Try ISO format with 'T'
+            if 'T' in timestamp:
+                try:
+                    dt = datetime.fromisoformat(timestamp.split('.')[0]) # Split to remove microseconds if any
+                    return dt
+                except:
+                    pass
+            # Try standard datetime string "YYYY-MM-DD HH:MM:SS"
+            elif ' ' in timestamp:
+                try:
+                    return datetime.strptime(timestamp[:19], '%Y-%m-%d %H:%M:%S')
+                except:
+                    pass
+            # Try date-only "YYYY-MM-DD"
+            try:
+                return datetime.strptime(timestamp[:10], '%Y-%m-%d')
+            except:
+                pass
+
+        # If it's a numeric timestamp (seconds since epoch)
+        if isinstance(timestamp, (int, float)):
+            try:
+                return datetime.fromtimestamp(timestamp)
+            except:
+                pass
+
+        # Last resort
+        try:
+            dt = pd.to_datetime(timestamp)
+            if hasattr(dt, 'to_pydatetime'):
+                dt = dt.to_pydatetime()
+            return dt
+        except:
+            return datetime.min
+
+    @staticmethod
+    def _deduplicate_by_date(index_list, data_rows):
+        """
+        Core deduplication logic: keeps the latest row for each unique date.
+        Returns a tuple of (deduplicated_index_list, deduplicated_data_rows).
+        """
+        
+        default_logger().debug(f"_deduplicate_by_date: START - input rows={len(index_list)}")
+        
+        date_to_latest_entry = {}
+        duplicates_found = 0
+
+        for idx, row in zip(index_list, data_rows):
+            # Extract the date part (YYYY-MM-DD) for grouping
+            idx_str = str(idx)
+            # Handles timestamps with 'T', space, or just the date
+            if 'T' in idx_str:
+                idx_date = idx_str.split('T')[0]
+            elif ' ' in idx_str:
+                idx_date = idx_str.split(' ')[0]
+            else:
+                # Assume it's just the date or a short format
+                idx_date = idx_str[:10] if len(idx_str) >= 10 else idx_str
+
+            # Check if we already have an entry for this date
+            if idx_date in date_to_latest_entry:
+                duplicates_found += 1
+                # Compare and keep the one with the later timestamp
+                existing_idx, existing_row = date_to_latest_entry[idx_date]
+                try:
+                    # Parse both timestamps to naive datetime for comparison
+                    existing_time = PKAssetsManager._parse_timestamp_to_datetime(existing_idx)
+                    current_time = PKAssetsManager._parse_timestamp_to_datetime(idx)
+                    
+                    # CRITICAL FIX: If times are equal, prefer the one with timezone (more complete)
+                    # or the one with longer string (more precise)
+                    if current_time > existing_time:
+                        default_logger().debug(f"_deduplicate_by_date: Replacing {existing_idx} with {idx} for date {idx_date} (current_time > existing_time)")
+                        date_to_latest_entry[idx_date] = (idx, row)
+                    elif current_time == existing_time:
+                        # Times are equal - compare string length to decide
+                        if len(str(idx)) > len(str(existing_idx)):
+                            default_logger().debug(f"_deduplicate_by_date: Replacing {existing_idx} with {idx} for date {idx_date} (equal time, longer string)")
+                            date_to_latest_entry[idx_date] = (idx, row)
+                        else:
+                            default_logger().debug(f"_deduplicate_by_date: Keeping {existing_idx} for date {idx_date} (equal time, existing has longer/equal string)")
+                    else:
+                        default_logger().debug(f"_deduplicate_by_date: Keeping {existing_idx} for date {idx_date} (current_time < existing_time)")
+                except Exception as e:
+                    default_logger().debug(f"_deduplicate_by_date: Comparison failed for {idx_date}: {e}")
+                    # If comparison fails, keep the one with a longer/more detailed string
+                    if len(str(idx)) > len(str(existing_idx)):
+                        default_logger().debug(f"_deduplicate_by_date: Using {idx} due to longer string")
+                        date_to_latest_entry[idx_date] = (idx, row)
+            else:
+                date_to_latest_entry[idx_date] = (idx, row)
+
+        default_logger().debug(f"_deduplicate_by_date: Found {duplicates_found} duplicate dates, unique dates={len(date_to_latest_entry)}")
+
+        # Unpack the unique entries
+        new_index = []
+        new_rows = []
+        for idx, row in date_to_latest_entry.values():
+            new_index.append(idx)
+            new_rows.append(row)
+
+        # Sort chronologically for consistency
+        try:
+            sorted_pairs = sorted(zip(new_index, new_rows), key=lambda x: PKAssetsManager._parse_timestamp_to_datetime(x[0]))
+            if sorted_pairs:
+                new_index, new_rows = zip(*sorted_pairs)
+                new_index = list(new_index)
+                new_rows = list(new_rows)
+                default_logger().debug(f"_deduplicate_by_date: Sorted chronologically")
+        except Exception as e:
+            default_logger().debug(f"_deduplicate_by_date: Sorting failed: {e}")
+            pass
+
+        default_logger().debug(f"_deduplicate_by_date: END - output rows={len(new_index)}")
+        
+        # Log date range of output
+        if new_index:
+            first_date = str(new_index[0])[:10]
+            last_date = str(new_index[-1])[:10]
+            default_logger().debug(f"_deduplicate_by_date: Output date range: {first_date} to {last_date}")
+
+        return new_index, new_rows
+
+    @staticmethod
+    def _ensure_timezone_aware(timestamp, default_timezone=None):
+        """
+        Ensure timestamp is timezone-aware, defaulting to IST if naive.
+        
+        Args:
+            timestamp: Can be string, datetime, or pandas Timestamp
+            default_timezone: pytz timezone object (defaults to Asia/Kolkata)
+        
+        Returns:
+            timezone-aware datetime object
+        """
+        from datetime import datetime
+        import pytz
+        import pandas as pd
+        
+        if default_timezone is None:
+            default_timezone = pytz.timezone("Asia/Kolkata")
+        
+        # If it's a pandas Timestamp
+        if hasattr(timestamp, 'tzinfo'):
+            if timestamp.tzinfo is None:
+                # Naive pandas Timestamp - localize to IST
+                return timestamp.tz_localize(default_timezone)
+            else:
+                # Already timezone-aware - convert to IST if needed
+                return timestamp.tz_convert(default_timezone)
+        
+        # If it's a string
+        if isinstance(timestamp, str):
+            # Remove any existing timezone info
+            if '+' in timestamp:
+                timestamp = timestamp.split('+')[0]
+            elif 'Z' in timestamp:
+                timestamp = timestamp.replace('Z', '')
+            elif ' ' in timestamp and len(timestamp) > 19:
+                timestamp = timestamp[:19]
+            
+            # Parse to datetime
+            try:
+                dt = datetime.fromisoformat(timestamp)
+            except:
+                try:
+                    dt = datetime.strptime(timestamp[:19], '%Y-%m-%d %H:%M:%S')
+                except:
+                    dt = datetime.now()
+            
+            # Localize to IST
+            return default_timezone.localize(dt)
+        
+        # If it's a datetime object
+        if isinstance(timestamp, datetime):
+            if timestamp.tzinfo is None:
+                return default_timezone.localize(timestamp)
+            else:
+                return timestamp.astimezone(default_timezone)
+        
+        # If it's a number (Unix timestamp)
+        if isinstance(timestamp, (int, float)):
+            dt = datetime.fromtimestamp(timestamp)
+            return default_timezone.localize(dt)
+        
+        return default_timezone.localize(datetime.now())
+
+    @staticmethod
     def _apply_fresh_ticks_to_data(stockDict, stockCodes=None):
         """
         Apply fresh tick data from PKBrokers to update stale stock data.
-        
-        This method downloads the latest ticks.json from PKBrokers/PKScreener
-        and merges today's OHLCV data into the existing stockDict while
-        preserving the original timestamp format.
-        
-        IMPORTANT: This method now supports selective filtering based on stockCodes.
-        If stockCodes is provided (non-empty list), only those stocks will be updated.
-        If stockCodes is None or empty, all stocks will be updated.
-        
-        Args:
-            stockDict: Dictionary of stock data (symbol -> dict with 'data', 'columns', 'index')
-                       Dictionary with 'index' in ascending order (oldest first, newest last)
-            stockCodes: Optional list of stock symbols to update.
-                       - If None or empty: Update ALL stocks in stockDict
-                       - If provided: Only update stocks in this list
-        
-        Returns:
-            dict: Updated stockDict with fresh tick data merged
-            
-        Notes:
-            - Preserves original timestamp format (ISO, datetime string, Unix timestamp, etc.)
-            - During market hours: Uses actual tick timestamps from PKBrokers
-            - After market hours: Updates timestamps to market close time (15:30)
-            - Handles missing ticks gracefully (updates timestamps only when needed)
-        
-        Examples:
-            >>> # Update all stocks
-            >>> updated = PKAssetsManager._apply_fresh_ticks_to_data(stockDict)
-            >>> 
-            >>> # Update only specific stocks
-            >>> updated = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=['RELIANCE', 'TCS'])
+        All timestamps are normalized to timezone-aware IST format.
         """
         import requests
+        import pytz
         from datetime import datetime
+        from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+        from PKDevTools.classes.log import default_logger
+        from PKDevTools.classes.OutputControls import OutputControls
+        from PKDevTools.classes.ColorText import colorText
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import threading
         
-        try:
-            # Try to download fresh ticks from multiple sources
-            ticks_sources = [
-                "https://raw.githubusercontent.com/pkjmesra/PKBrokers/main/pkbrokers/kite/examples/results/Data/ticks.json",
-                "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/results/Data/ticks.json",
-            ]
-            
-            ticks_data = None
-            for url in ticks_sources:
-                try:
-                    response = requests.get(url, timeout=30)
-                    if response.status_code == 200:
-                        ticks_data = response.json()
-                        if ticks_data and len(ticks_data) > 0:
-                            default_logger().info(f"Downloaded {len(ticks_data)} ticks from {url}")
-                            break
-                except Exception as e:
-                    default_logger().debug(f"Failed to fetch ticks from {url}: {e}")
-                    continue
-            
-            if not ticks_data:
-                default_logger().debug("No tick data available, updating today's timestamps to market close time")
-                # Even without ticks.json, we should update today's timestamps to market close time (15:30)
-                # if they have early morning timestamps
-                import pytz
-                from PKDevTools.classes.PKDateUtilities import PKDateUtilities
-                timezone = pytz.timezone("Asia/Kolkata")
-                now = datetime.now(timezone)
-                today_str = now.strftime('%Y-%m-%d')
-                is_trading_hours = PKDateUtilities.isTradingTime()
-                market_close_time = f"{today_str} 15:30:00"
-                updated_count = 0
-                
-                # Determine which stocks to update
-                stocks_to_update = stockDict.keys()
-                if stockCodes and len(stockCodes) > 0:
-                    stocks_to_update = [s for s in stockCodes if s in stockDict]
-                
-                for symbol in stocks_to_update:
-                    stock_data = stockDict.get(symbol)
-                    if not isinstance(stock_data, dict) or 'index' not in stock_data:
-                        continue
-                    
-                    index_list = stock_data.get('index', [])
-                    if not index_list:
-                        continue
-                    
-                    # Check if the last index is from today but has early morning time (< 15:00)
-                    last_index = str(index_list[-1])
-                    if len(last_index) >= 10 and last_index[:10] == today_str:
-                        # Parse the time component
-                        try:
-                            if ' ' in last_index:
-                                time_part = last_index.split(' ')[1] if len(last_index.split(' ')) > 1 else ""
-                                if time_part:
-                                    hour = int(time_part.split(':')[0]) if ':' in time_part else 0
-                                    # If time is before 15:00 (3 PM), update to market close
-                                    if hour < 15:
-                                        # Update the last index to market close time
-                                        new_index = list(index_list)
-                                        new_index[-1] = market_close_time
-                                        stock_data['index'] = new_index
-                                        stockDict[symbol] = stock_data
-                                        updated_count += 1
-                        except:
-                            pass
-                
-                if updated_count > 0:
-                    default_logger().info(f"Updated {updated_count} symbols' timestamps to market close time")
-                
+        if not stockDict:
+            return stockDict
+        isTrading = PKDateUtilities.isTradingTime() and (PKDateUtilities.wasTradedOn() or not PKDateUtilities.isTodayHoliday()[0])
+        if not isTrading:
+            return stockDict
+        timezone = pytz.timezone("Asia/Kolkata")
+        
+        # Determine which stocks to update
+        symbols_to_update = list(stockDict.keys())
+        if stockCodes and len(stockCodes) > 0:
+            symbols_to_update = [s for s in stockCodes if s in stockDict]
+            if not symbols_to_update:
                 return stockDict
-            
-            # Get today's date for the merge
-            import pytz
-            from PKDevTools.classes.PKDateUtilities import PKDateUtilities
-            
-            timezone = pytz.timezone("Asia/Kolkata")
-            now = datetime.now(timezone)
-            today_str = now.strftime('%Y-%m-%d')
-            is_trading_hours = PKDateUtilities.isTradingTime()
-            updated_count = 0
-            
-            # Determine which stocks to update
-            stocks_to_update = stockDict.keys()
-            if stockCodes and len(stockCodes) > 0:
-                stocks_to_update = [s for s in stockCodes if s in stockDict]
-                default_logger().debug(f"Applying fresh ticks to {len(stocks_to_update)} selective stocks")
-            
-            # IMPORTANT: First, detect the timestamp format from existing data
-            # Get a sample symbol to detect the format
-            sample_symbol = next(iter(stocks_to_update)) if stocks_to_update else next(iter(stockDict.keys())) if stockDict else None
-            original_timestamp_format = None
-            original_timestamp_sample = None
-            
-            if sample_symbol and sample_symbol in stockDict:
-                sample_data = stockDict[sample_symbol]
-                if isinstance(sample_data, dict) and 'index' in sample_data and sample_data['index']:
-                    original_timestamp_sample = sample_data['index'][-1]
-                    # Detect if it's a string, datetime object, or timestamp
-                    if isinstance(original_timestamp_sample, str):
-                        if '.' in original_timestamp_sample and 'T' in original_timestamp_sample:
-                            original_timestamp_format = 'iso_with_microseconds'
-                        elif 'T' in original_timestamp_sample:
-                            original_timestamp_format = 'iso'
-                        elif ' ' in original_timestamp_sample:
-                            original_timestamp_format = 'datetime_string'
-                        else:
-                            original_timestamp_format = 'string'
-                    elif isinstance(original_timestamp_sample, (int, float)):
-                        original_timestamp_format = 'unix_timestamp'
-                    elif hasattr(original_timestamp_sample, 'strftime'):
-                        original_timestamp_format = 'datetime_object'
-            
-            default_logger().debug(f"Detected original timestamp format: {original_timestamp_format}")
-            
-            # Helper function to format timestamp to match original format
-            def format_timestamp_to_match_original(dt: datetime, original_format: str, original_sample=None) -> str:
-                """Format a datetime to match the original timestamp format."""
-                if original_format == 'iso_with_microseconds':
-                    return dt.isoformat()
-                elif original_format == 'iso':
-                    return dt.isoformat().split('.')[0]
-                elif original_format == 'datetime_string':
-                    return dt.strftime('%Y-%m-%d %H:%M:%S')
-                elif original_format == 'unix_timestamp':
-                    return int(dt.timestamp())
-                elif original_format == 'datetime_object':
-                    return dt
-                else:
-                    # Default to datetime string format
-                    return dt.strftime('%Y-%m-%d %H:%M:%S')
-            
-            # Apply ticks to stockDict - only for selected stocks
-            for instrument_token, tick_info in ticks_data.items():
-                if not isinstance(tick_info, dict):
-                    continue
-                
-                symbol = tick_info.get('trading_symbol', '')
-                ohlcv = tick_info.get('ohlcv', {})
-                
-                if not symbol or not ohlcv or ohlcv.get('close', 0) <= 0:
-                    continue
-                
-                # Skip if we're filtering by stockCodes and this symbol is not in the list
-                if stockCodes and len(stockCodes) > 0 and symbol not in stockCodes:
-                    continue
-                
-                # Find matching symbol in stockDict
-                if symbol not in stockDict:
-                    continue
-                
-                stock_data = stockDict[symbol]
-                if not isinstance(stock_data, dict) or 'data' not in stock_data:
-                    continue
-                
+        
+        # --- Download fresh ticks.json ---
+        ticks_sources = [
+            "https://raw.githubusercontent.com/pkjmesra/PKBrokers/main/pkbrokers/kite/examples/results/Data/ticks.json",
+            "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/results/Data/ticks.json",
+            "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/actions-data-download/ticks.json",
+        ]
+
+        ticks_data = None
+        for url in ticks_sources:
+            try:
+                response = requests.get(url, timeout=30)
+                if response.status_code == 200:
+                    ticks_data = response.json()
+                    if ticks_data and len(ticks_data) > 0:
+                        default_logger().info(f"Downloaded {len(ticks_data)} ticks from {url}")
+                        break
+            except Exception as e:
+                continue
+
+        if not ticks_data:
+            return stockDict
+
+        # FIRST PASS: Normalize ALL existing timestamps to timezone-aware IST
+        default_logger().debug("Normalizing existing timestamps to timezone-aware IST...")
+        for symbol, stock_data in stockDict.items():
+            if isinstance(stock_data, dict) and 'index' in stock_data:
+                normalized_indices = []
+                for idx in stock_data['index']:
+                    try:
+                        aware_dt = PKAssetsManager._ensure_timezone_aware(idx, timezone)
+                        # Store as ISO string with timezone for consistency
+                        normalized_indices.append(aware_dt.isoformat())
+                    except Exception:
+                        normalized_indices.append(idx)
+                if normalized_indices:
+                    stock_data['index'] = normalized_indices
+        
+        # Pre-process ticks into a dictionary for O(1) lookup
+        today_str = datetime.now(timezone).strftime('%Y-%m-%d')
+        
+        # Build lookup dictionary: symbol -> tick_data
+        tick_lookup = {}
+        for instrument_token, tick_info in ticks_data.items():
+            if not isinstance(tick_info, dict):
+                continue
+            symbol = tick_info.get('trading_symbol', '')
+            ohlcv = tick_info.get('ohlcv', {})
+            if symbol and ohlcv and symbol in symbols_to_update:
                 try:
-                    # Create today's candle row
-                    today_row = [
-                        float(ohlcv.get('open', 0)),
-                        float(ohlcv.get('high', 0)),
-                        float(ohlcv.get('low', 0)),
-                        float(ohlcv.get('close', 0)),
-                        int(ohlcv.get('volume', 0))
-                    ]
+                    open_price = float(ohlcv.get('open', 0))
+                    high_price = float(ohlcv.get('high', 0))
+                    low_price = float(ohlcv.get('low', 0))
+                    close_price = float(ohlcv.get('close', 0))
+                    volume = int(ohlcv.get('volume', 0))
+                    tick_timestamp = ohlcv.get('timestamp')
                     
-                    # Check if we have 6 columns (with Adj Close)
-                    columns = stock_data.get('columns', [])
-                    if len(columns) == 6:
-                        today_row.append(float(ohlcv.get('close', 0)))  # Adj Close = Close
-                    
-                    # Determine the timestamp for the index
-                    # During market hours: use last_update from ticks (when data was captured)
-                    # After market hours: always use market close time (15:30)
-                    if is_trading_hours:
-                        # Use timestamp from ticks.json (when the data was actually captured)
-                        # This shows the actual time when the tick data was saved for each stock
-                        last_update = ohlcv.get('timestamp')
-                        if last_update:
-                            try:
-                                # last_update might be a timestamp (float) or ISO string
-                                if isinstance(last_update, (int, float)):
-                                    timestamp_dt = datetime.fromtimestamp(last_update, tz=timezone)
-                                else:
-                                    timestamp_dt = datetime.fromisoformat(str(last_update).replace('Z', '+00:00'))
-                                    if timestamp_dt.tzinfo is None:
-                                        timestamp_dt = timezone.localize(timestamp_dt)
-                                    timestamp_dt = timestamp_dt.astimezone(timezone)
-                            except Exception:
-                                timestamp_dt = now
+                    if close_price > 0:
+                        # If the tick payload doesn't include an explicit timestamp, use current time.
+                        if not tick_timestamp:
+                            timestamp_dt = datetime.now(timezone)
+                        elif isinstance(tick_timestamp, (int, float)):
+                            timestamp_dt = datetime.fromtimestamp(tick_timestamp, tz=timezone)
                         else:
-                            timestamp_dt = now
-                    else:
-                        # After market hours, use market close time
-                        last_update = ohlcv.get('timestamp')
-                        if last_update:
-                            try:
-                                # Parse the timestamp (could be ISO string or float)
-                                if isinstance(last_update, (int, float)):
-                                    timestamp_dt = datetime.fromtimestamp(last_update, tz=timezone)
-                                else:
-                                    # Handle ISO format strings like "2026-01-07T10:29:13.827168" or "2026-01-07T10:29:09"
-                                    timestamp_str_clean = str(last_update).replace('Z', '+00:00')
-                                    if 'T' in timestamp_str_clean:
-                                        # ISO format with T separator
-                                        timestamp_dt = datetime.fromisoformat(timestamp_str_clean)
-                                    else:
-                                        # Try parsing as regular datetime string
-                                        timestamp_dt = datetime.strptime(timestamp_str_clean, '%Y-%m-%d %H:%M:%S')
-                                    if timestamp_dt.tzinfo is None:
-                                        timestamp_dt = timezone.localize(timestamp_dt)
-                                    timestamp_dt = timestamp_dt.astimezone(timezone)
-                            except Exception:
-                                # Use market close time
-                                timestamp_dt = timezone.localize(datetime.strptime(f"{today_str} 15:30:00", '%Y-%m-%d %H:%M:%S'))
-                        else:
-                            timestamp_dt = timezone.localize(datetime.strptime(f"{today_str} 15:30:00", '%Y-%m-%d %H:%M:%S'))
-                    
-                    # CRITICAL FIX: Format timestamp to match original data format
-                    timestamp_str = format_timestamp_to_match_original(
-                        timestamp_dt, 
-                        original_timestamp_format,
-                        original_timestamp_sample
-                    )
-                    
-                    # Check if today's data already exists and update/append
-                    data_rows = stock_data.get('data', [])
-                    index_list = stock_data.get('index', [])
-                    
-                    # Find and remove today's existing data (by date, not full timestamp)
-                    new_rows = []
-                    new_index = []
-                    for idx, row in zip(index_list, data_rows):
+                            timestamp_dt = datetime.fromisoformat(str(tick_timestamp).replace('Z', '+00:00'))
+                            if timestamp_dt.tzinfo is None:
+                                timestamp_dt = timezone.localize(timestamp_dt)
+                            timestamp_dt = timestamp_dt.astimezone(timezone)
+                        
+                        # Store as ISO string with timezone
+                        aware_ts = timestamp_dt.isoformat()
+                        
+                        tick_lookup[symbol] = {
+                            'row': [open_price, high_price, low_price, close_price, volume],
+                            'timestamp': aware_ts,
+                            'date': aware_ts[:10] if len(aware_ts) >= 10 else aware_ts
+                        }
+                except Exception:
+                    continue
+        
+        if not tick_lookup:
+            return stockDict
+        
+        # Process stocks in parallel
+        updated_count = 0
+        failed_count = 0
+        update_lock = threading.Lock()
+        
+        def process_stock(symbol):
+            """Process a single stock - thread-safe"""
+            stock_data = stockDict.get(symbol)
+            if not isinstance(stock_data, dict) or 'data' not in stock_data or 'index' not in stock_data:
+                return False
+            
+            tick_info = tick_lookup.get(symbol)
+            if not tick_info:
+                return False
+            
+            try:
+                existing_index = stock_data.get('index', [])
+                existing_rows = stock_data.get('data', [])
+                columns = stock_data.get('columns', [])
+                
+                # Build today_row with Adj Close if needed
+                today_row = tick_info['row'].copy()
+                if len(columns) == 6:
+                    today_row.append(tick_info['row'][4])
+                
+                # Check if today's date exists (using date string comparison)
+                tick_date = tick_info['date']
+                has_today = False
+                
+                # Quick check last few indices
+                check_limit = min(5, len(existing_index))
+                for i in range(-check_limit, 0):
+                    if i >= len(existing_index):
+                        continue
+                    idx_str = str(existing_index[i])
+                    if len(idx_str) >= 10:
+                        idx_date = idx_str[:10]
+                        if idx_date == tick_date:
+                            has_today = True
+                            break
+                
+                if has_today:
+                    # Filter out today's old entries
+                    new_index_list = []
+                    new_rows_list = []
+                    for idx, row in zip(existing_index, existing_rows):
                         idx_str = str(idx)
                         idx_date = idx_str[:10] if len(idx_str) >= 10 else idx_str
-                        # Remove all entries from today - we'll replace with fresh data
-                        if idx_date != today_str:
-                            new_rows.append(row)
-                            new_index.append(idx)
+                        if idx_date != tick_date:
+                            new_index_list.append(idx)
+                            new_rows_list.append(row)
                     
-                    # Append today's fresh data with properly formatted timestamp
-                    new_rows.append(today_row)
-                    new_index.append(timestamp_str)
+                    new_index_list.append(tick_info['timestamp'])
+                    new_rows_list.append(today_row)
+                else:
+                    # No today data - just append
+                    new_index_list = existing_index + [tick_info['timestamp']]
+                    new_rows_list = existing_rows + [today_row]
+                
+                # Deduplicate to keep latest per date
+                final_index, final_data = PKAssetsManager._deduplicate_by_date_fast_aware(new_index_list, new_rows_list)
+                
+                # Update stock data
+                stock_data['index'] = final_index
+                stock_data['data'] = final_data
+                stockDict[symbol] = stock_data
+                
+                with update_lock:
+                    return True
                     
-                    stock_data['data'] = new_rows
-                    stock_data['index'] = new_index
-                    stockDict[symbol] = stock_data
+            except Exception as e:
+                default_logger().debug(f"Error processing {symbol}: {e}")
+                with update_lock:
+                    return False
+        
+        # Use ThreadPoolExecutor for parallel processing
+        max_workers = max(2,min(32, len(tick_lookup) // 10 + 1))
+        
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {executor.submit(process_stock, symbol): symbol for symbol in tick_lookup.keys()}
+            
+            for future in as_completed(futures):
+                if future.result():
                     updated_count += 1
-                    
-                except Exception as e:
-                    default_logger().debug(f"Error applying tick for {symbol}: {e}", exc_info=True)
-                    continue
-            
-            if updated_count > 0:
-                default_logger().info(f"Applied fresh tick data to {updated_count} symbols")
-                OutputControls().printOutput(
-                    colorText.GREEN
-                    + f"\n  [+] Applied fresh tick data to {updated_count} stocks."
-                    + colorText.END
-                )
-            elif stockCodes and len(stockCodes) > 0:
-                default_logger().debug(f"No fresh ticks available for the requested {len(stockCodes)} stocks")
-            
-        except Exception as e:
-            default_logger().debug(f"Error applying fresh ticks: {e}")
+                else:
+                    failed_count += 1
+        
+        # Final logging
+        if updated_count > 0:
+            default_logger().info(f"Applied fresh tick data to {updated_count} symbols. Failed: {failed_count}")
+            OutputControls().printOutput(
+                colorText.GREEN
+                + f"\n  [+] Applied fresh tick data to {updated_count} stocks."
+                + (f" ({failed_count} failed)" if failed_count > 0 else "")
+                + colorText.END
+            )
         
         return stockDict
+
+
+    @staticmethod
+    def _deduplicate_by_date_fast_aware(index_list, data_rows):
+        """
+        Fast deduplication for timezone-aware timestamps.
+        Keeps the latest entry per date (by comparing timestamps).
+        """
+        if len(index_list) <= 1:
+            return index_list, data_rows
+        
+        from datetime import datetime
+        
+        date_to_latest = {}
+        
+        for idx, row in zip(index_list, data_rows):
+            idx_str = str(idx)
+            # Extract date part (first 10 chars for YYYY-MM-DD)
+            idx_date = idx_str[:10] if len(idx_str) >= 10 else idx_str
+            
+            if idx_date in date_to_latest:
+                existing_idx = date_to_latest[idx_date][0]
+                # Compare timestamps (string comparison works with ISO format)
+                if idx_str > str(existing_idx):
+                    date_to_latest[idx_date] = (idx, row)
+            else:
+                date_to_latest[idx_date] = (idx, row)
+        
+        # Unpack results
+        new_index = []
+        new_rows = []
+        for idx, row in date_to_latest.values():
+            new_index.append(idx)
+            new_rows.append(row)
+        
+        # Sort chronologically (oldest first) for consistent data
+        if len(new_index) > 1:
+            sorted_pairs = sorted(zip(new_index, new_rows), key=lambda x: x[0])
+            new_index, new_rows = zip(*sorted_pairs)
+            new_index = list(new_index)
+            new_rows = list(new_rows)
+        
+        return new_index, new_rows
 
     @staticmethod
     def _download_and_validate_pkl(url: str, output_path: str, min_rows_required: int = 100) -> tuple:
@@ -581,9 +1098,6 @@ class PKAssetsManager:
             - Validates using sample symbols (RELIANCE, TCS, INFY, HDFCBANK, SBIN)
             - Discards file if average rows < min_rows_required
         """
-        import requests
-        import pickle
-        import pandas as pd
         
         try:
             default_logger().debug(f"Attempting to download from: {url}")
@@ -657,7 +1171,6 @@ class PKAssetsManager:
             - Prioritizes files with highest average rows per stock
             - Falls back to generic names (daily_candles.pkl) if dated files unavailable
         """
-        from datetime import datetime, timedelta
         
         try:
             data_dir = Archiver.get_user_data_dir()
@@ -786,8 +1299,6 @@ class PKAssetsManager:
             - Triggers workflow on PKBrokers repository
             - Non-blocking: Workflow runs asynchronously
         """
-        import requests
-        import os
         
         try:
             github_token = os.environ.get('GITHUB_TOKEN') or os.environ.get('CI_PAT')
@@ -849,9 +1360,6 @@ class PKAssetsManager:
                    - missing_trading_days: Number of missing trading days (0 if fresh)
         """
         try:
-            from PKDevTools.classes.PKDateUtilities import PKDateUtilities
-            from datetime import datetime
-            
             if not stockDict:
                 return True, 0
             
@@ -930,12 +1438,20 @@ class PKAssetsManager:
         data = df_save.copy()
         try:
             data = data.fillna(0)
-            data = data.replace([np.inf, -np.inf], 0)
+            
+            # FIX: Handle Series vs DataFrame differently
+            if isinstance(data, pd.Series):
+                # For Series, use numpy where
+                data = pd.Series(np.where(np.isinf(data), 0, data), index=data.index)
+            else:
+                # For DataFrame, handle column by column
+                for col in data.select_dtypes(include=[np.number]).columns:
+                    data[col] = data[col].replace([np.inf, -np.inf], 0)
             data = ImageUtility.PKImageTools.removeAllColorStyles(data)
-        except KeyboardInterrupt: # pragma: no cover
+        except KeyboardInterrupt:
             raise KeyboardInterrupt
-        except Exception as e: # pragma: no cover
-            default_logger().debug(e,exc_info=True)
+        except Exception as e:
+            default_logger().debug(e, exc_info=True)
             pass
         try:
             data.reset_index(inplace=True)
@@ -967,7 +1483,7 @@ class PKAssetsManager:
                     response = "Y"
             else:
                 response = defaultAnswer
-        except ValueError as e:  # pragma: no cover
+        except Exception as e:  # pragma: no cover
             default_logger().debug(e, exc_info=True)
             response = "Y"
         if response is not None and str(response).upper() != "N":
@@ -990,7 +1506,8 @@ class PKAssetsManager:
                 df.to_excel(writer, sheet_name=sheetName[-31:]) # sheetname cannot be beyond 31 character
                 # Close the Pandas Excel writer and output the Excel file.
                 writer.close()
-                df.to_csv(filePath.replace(".xlsx",".csv"))
+                if "RUNNER" not in os.environ.keys():
+                    df.to_csv(filePath.replace(".xlsx",".csv"))
                 isSaved = True
             except KeyboardInterrupt: # pragma: no cover
                 raise KeyboardInterrupt
@@ -1065,7 +1582,7 @@ class PKAssetsManager:
                                                                  date_suffix=True)
         return exists, cache_file
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def saveStockData(stockDict, configManager, loadCount, intraday=False, downloadOnly=False, forceSave=False):
         """
         Save stock data to a pickle cache file.
@@ -1136,8 +1653,14 @@ class PKAssetsManager:
             OutputControls().printOutput(
                 colorText.GREEN + "=> Already Cached." + colorText.END
             )
-            if downloadOnly:
-                OutputControls().printOutput(colorText.GREEN + f"=> {cache_file}" + colorText.END)
+        if downloadOnly:
+            OutputControls().printOutput(colorText.GREEN + f"[+] Download finished! Please check the files listed above and the main pkl file listed below:" + colorText.END)
+            rootDirs = [Archiver.get_user_data_dir(),Archiver.get_user_indices_dir()]
+            results_dir = f"results{os.sep}Data"
+            OutputControls().printOutput(colorText.GREEN + f"=> {cache_file.replace('actions-data-download', results_dir)}" + colorText.END)
+            dirs_str = '\n[+] '.join(rootDirs)
+            OutputControls().printOutput(colorText.GREEN + f"[+] All files saved in directories:\n[+] {dirs_str}" + colorText.END)
+            sys.exit(0) # Exit after download if cache already exists
         return cache_file
 
     @staticmethod
@@ -1163,7 +1686,7 @@ class PKAssetsManager:
             )
         return hitRateLimit
     
-    @Halo(text='  [+] Downloading fresh data from Data Providers...', spinner='dots')
+    @PKHalo(text='  [+] Downloading fresh data from Data Providers...', spinner='dots')
     def downloadLatestData(stockDict,configManager,stockCodes=[],exchangeSuffix=".NS",downloadOnly=False,numStocksPerIteration=0):
         """
         Download latest data directly from data providers (origin source).
@@ -1221,11 +1744,12 @@ class PKAssetsManager:
                             stockDict[stock] = taskResult.to_dict("split")
                             processedStocks.append(stock)
         """
-        leftOutStocks = list(set(stockCodes)-set(processedStocks))
-        default_logger().debug(f"Attempted fresh download of {len(stockCodes)} stocks and downloaded {len(processedStocks)} stocks. {len(leftOutStocks)} stocks remaining/ignored.")
-        return stockDict, 0
+        leftOutStocks = list(set(stockCodes) - set(processedStocks)) if stockCodes else []
+        # default_logger().debug(f"Attempted fresh download of {len(stockCodes)} stocks and downloaded {len(processedStocks)} stocks. {len(leftOutStocks)} stocks remaining/ignored.")
+        return stockDict, leftOutStocks
 
-    @Halo(text='  [+] Downloading fresh instruments and their data from Data Providers...', spinner='dots')
+    @track_performance("PKAssetsManager_loadStockData")
+    @PKHalo(text='  [+] Downloading fresh instruments and their data from Data Providers...', spinner='dots')
     def loadStockData(
         stockDict,
         configManager,
@@ -1291,32 +1815,32 @@ class PKAssetsManager:
             isIntraday, forceLoad=forceLoad
         )
         initialLoadCount = len(stockDict)
-        leftOutStocks = None
-        recentDownloadFromOriginAttempted = False
+        # leftOutStocks = None
+        # recentDownloadFromOriginAttempted = False
         srcFilePath = os.path.join(Archiver.get_user_data_dir(), cache_file)
         isTrading = PKDateUtilities.isTradingTime() and (PKDateUtilities.wasTradedOn() or not PKDateUtilities.isTodayHoliday()[0])
-        if isTrading or not os.path.exists(srcFilePath):
-            try:
-                from pkbrokers.kite.examples.externals import kite_fetch_save_pickle
-                if kite_fetch_save_pickle():
-                    default_logger().info("pkl file update succeeded!")
-            except Exception as e:
-                default_logger().error(f"Error downloading latest file:{e}")
-            isTrading = False
+        # if isTrading or not os.path.exists(srcFilePath):
+        #     try:
+        #         from pkbrokers.kite.examples.externals import kite_fetch_save_pickle
+        #         if kite_fetch_save_pickle():
+        #             default_logger().info("pkl file update succeeded!")
+        #     except Exception as e:
+        #         default_logger().error(f"Error downloading latest file:{e}")
+        #     isTrading = False
         if userDownloadOption is not None and "B" in userDownloadOption: # Backtests
             isTrading = False
         # Check if NSEI data is requested
-        if configManager.baseIndex not in stockCodes:
-            stockCodes.insert(0,configManager.baseIndex)
+        # if configManager.baseIndex not in stockCodes:
+        #     stockCodes.insert(0,configManager.baseIndex)
         # stockCodes is not None mandates that we start our work based on the downloaded data from yesterday
-        if (stockCodes is not None and len(stockCodes) > 0) and (isTrading or downloadOnly):
-            recentDownloadFromOriginAttempted = True
-            stockDict, leftOutStocks = PKAssetsManager.downloadLatestData(stockDict,configManager,stockCodes,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(stockCodes) if stockCodes is not None else 0)
-            if len(leftOutStocks) > int(len(stockCodes)*0.05) and not PKAssetsManager.had_rate_limit_errors():
-                # During live market hours, we may not really get additional data if we didn't
-                # get it the first time
-                # More than 5 % of stocks are still remaining
-                stockDict, _ = PKAssetsManager.downloadLatestData(stockDict,configManager,leftOutStocks,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(leftOutStocks) if leftOutStocks is not None else 0)
+        # if (stockCodes is not None and len(stockCodes) > 0) and (isTrading or downloadOnly):
+        #     recentDownloadFromOriginAttempted = True
+        #     stockDict, leftOutStocks = PKAssetsManager.downloadLatestData(stockDict,configManager,stockCodes,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(stockCodes) if stockCodes is not None else 0)
+        #     if len(leftOutStocks) > int(len(stockCodes)*0.05) and not PKAssetsManager.had_rate_limit_errors():
+        #         # During live market hours, we may not really get additional data if we didn't
+        #         # get it the first time
+        #         # More than 5 % of stocks are still remaining
+        #         stockDict, _ = PKAssetsManager.downloadLatestData(stockDict,configManager,leftOutStocks,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(leftOutStocks) if leftOutStocks is not None else 0)
             # return stockDict
         
         # Filter stockDict to only include requested stocks after download
@@ -1329,10 +1853,12 @@ class PKAssetsManager:
             stockDict = filtered_stockDict
             default_logger().debug(f"Filtered to {len(stockDict)} requested stocks")
         
-        if downloadOnly or isTrading:
-            # We don't want to download from local stale pkl file or stale file at server
-            # start_backup()
-            return stockDict
+        # if downloadOnly or isTrading:
+        #     # We don't want to download from local stale pkl file or stale file at server
+        #     if downloadOnly and stockDict:
+        #         PKAssetsManager.saveStockData(stockDict, configManager, initialLoadCount, isIntraday, downloadOnly, forceSave=True)
+        #     # start_backup()
+        #     return stockDict
         
         default_logger().debug(
             f"Stock data cache file:{cache_file} exists ->{str(exists)}"
@@ -1363,7 +1889,7 @@ class PKAssetsManager:
                             sample_stock = list(sample_data.keys())[0]
                         
                         sample_stock_data = sample_data[sample_stock]
-                        is_fresh, data_date, trading_days_old = PKAssetsManager.is_data_fresh(sample_stock_data, max_stale_trading_days=1)
+                        is_fresh, data_date, trading_days_old = PKAssetsManager.is_data_fresh(sample_stock_data, max_stale_trading_days=0)
                         if not is_fresh:
                             is_local_stale = True
                             default_logger().info(f"Local cache is stale (data_date={data_date}, trading_days_old={trading_days_old}), will download fresh data")
@@ -1396,10 +1922,15 @@ class PKAssetsManager:
             
             # Only load from local cache if it's fresh AND has sufficient data
             if not is_local_stale and not has_insufficient_data:
-                stockDict, stockDataLoaded = PKAssetsManager.loadDataFromLocalPickle(
-                    stockDict, configManager, downloadOnly, defaultAnswer, 
+                result = PKAssetsManager.loadDataFromLocalPickle(
+                    stockDict, configManager, downloadOnly, defaultAnswer,
                     exchangeSuffix, cache_file, isTrading, stockCodes
                 )
+                if isinstance(result, tuple) and len(result) == 2:
+                    stockDict, stockDataLoaded = result
+                else:
+                    stockDict = result
+                    stockDataLoaded = bool(stockDict)
             else:
                 # Try to download fresh data from GitHub first
                 success, github_path, num_instruments = PKAssetsManager.download_fresh_pkl_from_github(intraday=isIntraday)
@@ -1408,7 +1939,8 @@ class PKAssetsManager:
                     try:
                         shutil.copy(github_path, srcFilePath)
                     except Exception as e:
-                        default_logger().error(f"Error copying GitHub data to local cache: {e}")
+                        pass
+                        # default_logger().error(f"Error copying GitHub data to local cache: {e}")
                     default_logger().info(f"Replaced stale/insufficient local cache with fresh data from GitHub ({num_instruments} instruments)")
                     OutputControls().printOutput(
                         colorText.GREEN
@@ -1416,24 +1948,48 @@ class PKAssetsManager:
                         + colorText.END
                     )
                     # Now load from the updated local cache
-                    stockDict, stockDataLoaded = PKAssetsManager.loadDataFromLocalPickle(
-                        stockDict, configManager, downloadOnly, defaultAnswer, 
+                    result = PKAssetsManager.loadDataFromLocalPickle(
+                        stockDict, configManager, downloadOnly, defaultAnswer,
                         exchangeSuffix, cache_file, isTrading, stockCodes
                     )
+                    if isinstance(result, tuple) and len(result) == 2:
+                        stockDict, stockDataLoaded = result
+                    else:
+                        stockDict = result
+                        stockDataLoaded = bool(stockDict)
                 else:
                     # If GitHub download failed, still try to load from local (might be better than nothing)
                     default_logger().warning("Failed to download fresh data from GitHub, using stale/insufficient local cache")
-                    stockDict, stockDataLoaded = PKAssetsManager.loadDataFromLocalPickle(
-                        stockDict, configManager, downloadOnly, defaultAnswer, 
+                    result = PKAssetsManager.loadDataFromLocalPickle(
+                        stockDict, configManager, downloadOnly, defaultAnswer,
                         exchangeSuffix, cache_file, isTrading, stockCodes
                     )
+                    if isinstance(result, tuple) and len(result) == 2:
+                        stockDict, stockDataLoaded = result
+                    else:
+                        stockDict = result
+                        stockDataLoaded = bool(stockDict)
+        from pkscreener.classes.ConfigManager import default_period, default_duration
+        default_non_intraday_period = default_period
+        default_non_intraday_duration = default_duration
+        default_intraday_period = "1d"
+        default_intraday_duration = "1m"
         if (
             not stockDataLoaded
-            and ("1d" if isIntraday else ConfigManager.default_period)
-            == configManager.period
-            and ("1m" if isIntraday else ConfigManager.default_duration)
-            == configManager.duration
-        ) or forceRedownload:
+            and (
+                forceRedownload
+                or (
+                    (not isIntraday
+                     and configManager.period == default_non_intraday_period
+                     and configManager.duration == default_non_intraday_duration)
+                    or (
+                        isIntraday
+                        and configManager.period == default_intraday_period
+                        and configManager.duration == default_intraday_duration
+                    )
+                )
+            )
+        ):
             stockDict, stockDataLoaded = PKAssetsManager.downloadSavedDataFromServer(
                 stockDict, configManager, downloadOnly, defaultAnswer, retrial, 
                 forceLoad, stockCodes, exchangeSuffix, isIntraday, forceRedownload, 
@@ -1445,14 +2001,14 @@ class PKAssetsManager:
                 + "  [+] Cache unavailable on pkscreener server, Continuing.."
                 + colorText.END
             )
-        if not stockDataLoaded and not recentDownloadFromOriginAttempted and not PKAssetsManager.had_rate_limit_errors():
-            stockDict, _ = PKAssetsManager.downloadLatestData(stockDict,configManager,stockCodes,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(stockCodes) if stockCodes is not None else 0)
+        # if not stockDataLoaded and not recentDownloadFromOriginAttempted and not PKAssetsManager.had_rate_limit_errors():
+        #     stockDict, _ = PKAssetsManager.downloadLatestData(stockDict,configManager,stockCodes,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(stockCodes) if stockCodes is not None else 0)
         # See if we need to save stock data
         stockDataLoaded = stockDataLoaded or (len(stockDict) > 0 and (len(stockDict) != initialLoadCount))
         leftOutStocks = list(set(stockCodes)-set(list(stockDict.keys())))
-        if len(leftOutStocks) > int(len(stockCodes)*0.05) and not PKAssetsManager.had_rate_limit_errors():
-            # More than 5 % of stocks are still remaining
-            stockDict, _ = PKAssetsManager.downloadLatestData(stockDict,configManager,leftOutStocks,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(leftOutStocks) if leftOutStocks is not None else 0)
+        # if len(leftOutStocks) > int(len(stockCodes)*0.05) and not PKAssetsManager.had_rate_limit_errors():
+        #     # More than 5 % of stocks are still remaining
+        #     stockDict, _ = PKAssetsManager.downloadLatestData(stockDict,configManager,leftOutStocks,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(leftOutStocks) if leftOutStocks is not None else 0)
         if stockDataLoaded and downloadOnly:
             PKAssetsManager.saveStockData(stockDict,configManager,initialLoadCount,isIntraday,downloadOnly, forceSave=stockDataLoaded)
         
@@ -1468,7 +2024,8 @@ class PKAssetsManager:
         # start_backup()
         return stockDict
 
-    @Halo(text='  [+] Loading data from local cache...', spinner='dots')
+    @track_performance("PKAssetsManager_loadDataFromLocalPickle")
+    @PKHalo(text='  [+] Loading data from local cache...', spinner='dots')
     def loadDataFromLocalPickle(stockDict, configManager, downloadOnly, defaultAnswer, exchangeSuffix, cache_file, isTrading, stockCodes=None):
         """
         Load stock data from local pickle cache file.
@@ -1501,7 +2058,7 @@ class PKAssetsManager:
         try:
             with open(srcFilePath, "rb") as f:
                 stockData = pickle.load(f)
-            if not stockData:
+            if not stockData or len(stockData) == 0:
                 return stockDict, stockDataLoaded
             if not downloadOnly:
                 OutputControls().printOutput(
@@ -1515,16 +2072,18 @@ class PKAssetsManager:
                 listStockCodes = sorted(set(multiIndex.get_level_values(0)))
             else:
                 listStockCodes = list(stockData.keys())
-            if exchangeSuffix and any(exchangeSuffix in code for code in listStockCodes):
-                listStockCodes = [x.replace(exchangeSuffix, "") for x in listStockCodes]
+            # if exchangeSuffix and any(exchangeSuffix in code for code in listStockCodes):
+            #     listStockCodes_v1 = [x.replace(exchangeSuffix, "") for x in listStockCodes]
+            #     listStockCodes = listStockCodes_v1
             # Filter out numeric keys (instrument tokens) - they have stale data
             # and the same stocks exist with proper symbol keys with fresh data
-            listStockCodes = [code for code in listStockCodes if not str(code).isdigit()]
-            
+            listStockCodes_v2 = [code for code in listStockCodes if not str(code).isdigit()]
+            listStockCodes = listStockCodes_v2
             # Apply stockCodes filter if provided
-            if stockCodes and len(stockCodes) > 0:
-                listStockCodes = [code for code in listStockCodes if code in stockCodes]
-                default_logger().debug(f"Filtered local pickle to {len(listStockCodes)} requested stocks")
+            # if stockCodes and len(stockCodes) > 0:
+            #     listStockCodes_v3 = [code for code in listStockCodes if code in stockCodes]
+            #     listStockCodes = listStockCodes_v3
+            #     default_logger().debug(f"Filtered local pickle to {len(listStockCodes)} requested stocks")
             
             for stock in listStockCodes:
                 df_or_dict = stockData.get(stock)
@@ -1560,17 +2119,48 @@ class PKAssetsManager:
                         stockDict[stock] = existingPreLoadedData
                     else:
                         stockDict[stock] = {**existingPreLoadedData, **df_or_dict}
-                elif not isTrading:
+                else: #if not isTrading:
                     stockDict[stock] = df_or_dict
-            stockDataLoaded = True
+            stockDataLoaded = len(stockDict) > 0
             
             # Always try to apply fresh real-time data or update timestamps
             # During trading hours: use current time for latest timestamps
             # After market hours: update today's data to market close time (15:30) if it has early morning timestamps
+            # After loading stockData, before applying fresh ticks
             if stockDict and len(stockDict) > 0:
-                # Pass stockCodes to _apply_fresh_ticks_to_data for selective updates
+                # Log sample of current data dates BEFORE applying ticks
+                default_logger().debug("=" * 60)
+                default_logger().debug("BEFORE applying fresh ticks - Sample stock dates:")
+                sample_count = 0
+                for stock in list(stockDict.keys())[:10]:
+                    stock_data = stockDict.get(stock)
+                    if stock_data is not None and isinstance(stock_data, dict) and 'index' in stock_data.keys() and stock_data['index']:
+                        last_idx = str(stock_data['index'][-1])[:10] if stock_data['index'] else "N/A"
+                        row_count = len(stock_data.get('data', []))
+                        default_logger().debug(f"  {stock}: last_date={last_idx}, rows={row_count}")
+                        sample_count += 1
+                    if sample_count >= 5:
+                        break
+                default_logger().debug("=" * 60)
+                
+                # Apply fresh ticks
                 stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
-            if stockDict and isTrading:                
+                
+                # Log sample of current data dates AFTER applying ticks
+                default_logger().debug("=" * 60)
+                default_logger().debug("AFTER applying fresh ticks - Sample stock dates:")
+                sample_count = 0
+                for stock in list(stockDict.keys())[:10]:
+                    stock_data = stockDict.get(stock)
+                    if stock_data is not None and isinstance(stock_data, dict) and 'index' in stock_data.keys() and stock_data['index']:
+                        last_idx = str(stock_data['index'][-1])[:10] if stock_data['index'] else "N/A"
+                        row_count = len(stock_data.get('data', []))
+                        default_logger().debug(f"  {stock}: last_date={last_idx}, rows={row_count}")
+                        sample_count += 1
+                    if sample_count >= 5:
+                        break
+                default_logger().debug("=" * 60)
+            if stockDict and len(stockDict) > 0:                
                 # Save updated stockDict back to PKL file if we're in downloadOnly mode or GitHub Actions
                 # This ensures PKL files committed to actions-data-download branch contain the latest tick data
                 if downloadOnly or ("RUNNER" in os.environ.keys()):
@@ -1597,7 +2187,7 @@ class PKAssetsManager:
             raise
         return stockDict, stockDataLoaded
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def downloadSavedDefaultsFromServer(cache_file):
         """
         Download default saved data from server (legacy method).
@@ -1634,6 +2224,7 @@ class PKAssetsManager:
         return fileDownloaded
 
     @staticmethod
+    @track_performance("PKAssetsManager_downloadSavedDataFromServer")
     def downloadSavedDataFromServer(stockDict, configManager, downloadOnly, defaultAnswer, retrial, forceLoad, stockCodes, exchangeSuffix, isIntraday, forceRedownload, cache_file, isTrading):
         """
         Download saved data from PK Screener server as fallback.
@@ -1672,7 +2263,10 @@ class PKAssetsManager:
             chunksize = MB if serverBytes >= MB else (KB if serverBytes >= KB else 1)
             filesize = int( serverBytes / chunksize)
             if filesize > 20 and chunksize == MB: # Saved data can't be in KBs. Something definitely went wrong. It should be upward of 40MB
-                bar, spinner = Utility.tools.getProgressbarStyle()
+                try:
+                    bar, spinner = Utility.tools.getProgressbarStyle()
+                except Exception:
+                    bar, spinner = '|', 'dots'
                 try:
                     f = open(
                             os.path.join(Archiver.get_user_data_dir(), cache_file),
@@ -1695,6 +2289,19 @@ class PKAssetsManager:
                         ) as f:
                         stockData = pickle.load(f)
                     if len(stockData) > 0:
+                        if all(isinstance(key, tuple) for key in stockData.keys()):
+                            grouped_stock_data = {}
+                            for key, value in stockData.items():
+                                stock = key[0] if len(key) > 0 else None
+                                if not stock:
+                                    continue
+                                if stock not in grouped_stock_data:
+                                    grouped_stock_data[stock] = {}
+                                if len(key) > 1:
+                                    grouped_stock_data[stock][key[1]] = value
+                                else:
+                                    grouped_stock_data[stock] = value
+                            stockData = grouped_stock_data
                         multiIndex = stockData.keys()
                         if isinstance(multiIndex, pd.MultiIndex):
                                 # If we requested for multiple stocks from yfinance
@@ -1743,22 +2350,9 @@ class PKAssetsManager:
                         if stockDict and len(stockDict) > 0:
                             # Pass stockCodes for selective tick updates
                             stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
-                        # if isTrading:
-                        #     fresh_count, stale_count, oldest_date = PKAssetsManager.validate_data_freshness(
-                        #         stockDict, isTrading=isTrading
-                        #     )
-                        #     if stale_count > 0:
-                        #         default_logger().warning(
-                        #             f"[DATA-FRESHNESS] Server data has {stale_count} stale stocks. "
-                        #             f"Oldest: {oldest_date}. Fresh ticks recommended."
-                        #         )
-                        #         # Trigger history download workflow if data is stale
-                        #         is_fresh, missing_days = PKAssetsManager.ensure_data_freshness(
-                        #             stockDict, trigger_download=True
-                        #         )
-                        #         if not is_fresh and missing_days > 0:
-                        #             # Try to apply fresh tick data while history download is in progress
-                        #             stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
+                            if isTrading:
+                                PKAssetsManager.validate_data_freshness(stockDict, isTrading=isTrading)
+                                PKAssetsManager.ensure_data_freshness(stockDict)
                         # Remove the progress bar now!
                         OutputControls().moveCursorUpLines(1)
                 except KeyboardInterrupt: # pragma: no cover
@@ -1811,7 +2405,7 @@ class PKAssetsManager:
                 ) or "Y").upper()
             else:
                 response = defaultAnswer
-        except ValueError as e:  # pragma: no cover
+        except Exception as e:  # pragma: no cover
             default_logger().debug(e, exc_info=True)
-            pass
+            response = "Y"
         return "Y" if response != "N" else "N"

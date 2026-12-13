@@ -28,9 +28,117 @@ from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.log import default_logger
 from PKDevTools.classes.OutputControls import OutputControls
 import pkscreener.classes.ConfigManager as ConfigManager
-from pkscreener.classes.OtaUpdater import OTAUpdater
 from PKDevTools.classes.Environment import PKEnvironment
 from pkscreener.classes import VERSION
+
+import threading
+import time
+import os
+import json
+from pkscreener.classes.OtaUpdater import OTAUpdater
+from PKDevTools.classes import Archiver
+
+# Global cache for update status (shared across menu instances)
+_update_cache = {
+    "is_available": None,      # True/False/None
+    "latest_version": None,
+    "last_checked": 0,         # Unix timestamp (seconds)
+    "in_progress": False,
+    "status_text": ""
+}
+_update_thread = None
+
+def _get_cache_file_path():
+    """Return path to the persistent cache file."""
+    return os.path.join(Archiver.get_user_data_dir(), "update_check_cache.json")
+
+def _load_cached_update_status():
+    """Load previously stored update status from disk."""
+    global _update_cache
+    cache_file = _get_cache_file_path()
+    if os.path.exists(cache_file):
+        try:
+            with open(cache_file, 'r') as f:
+                data = json.load(f)
+                # Only restore if the cache is from today
+                last_checked_date = time.strftime('%Y-%m-%d', time.localtime(data.get("last_checked", 0)))
+                today = time.strftime('%Y-%m-%d')
+                if last_checked_date == today:
+                    _update_cache["is_available"] = data.get("is_available")
+                    _update_cache["latest_version"] = data.get("latest_version")
+                    _update_cache["last_checked"] = data.get("last_checked", 0)
+                    _update_cache["status_text"] = data.get("status_text", "")
+        except Exception as e:
+            pass
+
+def _save_cached_update_status():
+    """Persist current update status to disk."""
+    cache_file = _get_cache_file_path()
+    try:
+        with open(cache_file, 'w') as f:
+            json.dump({
+                "is_available": _update_cache["is_available"],
+                "latest_version": _update_cache["latest_version"],
+                "last_checked": _update_cache["last_checked"],
+                "status_text": _update_cache["status_text"]
+            }, f)
+    except Exception as e:
+        pass
+
+def _should_check_today():
+    """Return True if no check has been performed today."""
+    last = _update_cache.get("last_checked", 0)
+    if last == 0:
+        return True
+    last_date = time.strftime('%Y-%m-%d', time.localtime(last))
+    today = time.strftime('%Y-%m-%d')
+    return last_date != today
+
+def _background_update_check():
+    """Run silent update check in background thread and store result."""
+    global _update_cache, _update_thread
+    try:
+        _update_cache["in_progress"] = True
+        is_available, latest_version, error = OTAUpdater.checkForUpdateSilent()
+        _update_cache["is_available"] = is_available
+        _update_cache["latest_version"] = latest_version
+        _update_cache["last_checked"] = time.time()
+        if error:
+            _update_cache["status_text"] = "⚠ Update check failed"
+        elif is_available:
+            _update_cache["status_text"] = f"⚠ Update v{latest_version} available"
+        else:
+            _update_cache["status_text"] = "✓ Up to date"
+        # Save to disk for future runs
+        _save_cached_update_status()
+    except Exception as e:
+        _update_cache["is_available"] = False
+        _update_cache["status_text"] = "⚠ Update check error"
+        _update_cache["last_checked"] = time.time()
+    finally:
+        _update_cache["in_progress"] = False
+        _update_thread = None
+
+def _start_background_update_check():
+    """
+    Start a background thread only if:
+      - not already running,
+      - no check has been done today,
+      - and the cache is not already fresh.
+    """
+    global _update_thread
+    # Load persisted cache on first call
+    if _update_cache["last_checked"] == 0:
+        _load_cached_update_status()
+    
+    # Skip if already checked today
+    if not _should_check_today():
+        return
+    
+    # Start only if not already in progress
+    if (_update_thread is None or not _update_thread.is_alive()) and not _update_cache["in_progress"]:
+        _update_thread = threading.Thread(target=_background_update_check, daemon=True)
+        _update_thread.start()
 
 configManager = ConfigManager.tools()
 MENU_SEPARATOR = ""
@@ -57,7 +165,7 @@ userDemoMenuDict = {
 
 level0MenuDict = {
     "F": "Find a stock in scanners",
-    # "M": "Monitor Intraday",
+    "M": "Monitor (Dashboard)",
     # "S": "Strategies",
     # "B": "Backtests",
     # "G": "Growth of 10k",
@@ -65,9 +173,9 @@ level0MenuDict = {
     "P": "Piped Scanners",
     "D": "Data Downloads",
     "X": "Scanners",
-    # "T": "~",
-    # "E": "Edit user configuration",
-    # "Y": "View your user configuration",
+    "T": "~",
+    "E": "Edit user configuration",
+    "Y": "View your user configuration",
     "U": "Check for software update",
     "L": "Collect Logs for Debugging",
     "H": "About PKScreener",
@@ -127,8 +235,36 @@ level1_P_MenuDict = {
     "2": "Define my custom Piped Scanner",
     "3": "Run Piped Scans Saved So Far",
     "4": "Predefined Piped Scanners for My Watchlist",
+    "5": "Profitable & Realistic Scanners",
     "M": "Back to the Top/Main menu",
 }
+# ----------------------------------------------------------------------
+# Sub‑menu for "Profitable & Realistic Scanners"
+# ----------------------------------------------------------------------
+level2_P_Profitable_MenuDict = {
+    "1": "Swing Entry – Volatility Contraction Breakout",
+    "2": "Breakout with Pullback Confirmation",
+    "3": "Oversold Reversal Setup",
+    "4": "Trend Continuation (Long)",
+    "5": "Short Sell (Bearish)",
+    "6": "Intraday Momentum Breakout",
+    "M": "Back to the Top/Main menu",
+}
+
+PROFITABLE_SCAN_VALUES = [
+    # 1: Volume | Momentum | VCP (Minervini) | ATR Trailing Stop (Buy) | Strong Buy
+    "--systemlaunched -a y -e -o 'X:12:9:2.5:>|X:0:31:>|X:0:7:8:>|X:12:30:1:>|X:0:44:'",
+    # 2: 52‑week high approaching | Bullish 10‑day high breakout | Price Action (BullCross 20EMA) | ATR Cross | Volume surge
+    "--systemlaunched -a y -e -o 'X:12:49:>|X:0:48:>|X:0:40:1:2:>|X:0:27:>|X:0:9:2.5:'",
+    # 3: RSI <30 | NR4 | Bullish Candlestick Pattern (Hammer) | Super Gainers | Strong Buy
+    "--systemlaunched -a y -e -o 'X:12:5:0:30:i 1m:>|X:0:6:6:>|X:0:7:7:1:>|X:0:42:15:>|X:0:44:'",
+    # 4: High Momentum | ATR Trailing Stop (Buy) | BullCross 20EMA | Volume gainers | 52‑week high breakout (today)
+    "--systemlaunched -a y -e -o 'X:12:31:>|X:0:30:1:>|X:0:7:9:5:>|X:0:9:2.5:>|X:0:17:'",
+    # 5: 52‑week low breakout | Death Cross (50/200 SMA) | MACD Histogram below 0 | Strong Sell | High volume on down day
+    "--systemlaunched -a y -e -o 'X:12:15:>|X:0:7:3:0.008:2:>|X:0:19:>|X:0:45:>|X:0:9:2.5:'",
+    # 6: Intraday Bid/Ask Build‑up | Bullish 10‑day high breakout (intraday) | High Momentum | ATR Cross (15m) | Volume surge (5x avg)
+    "--systemlaunched -a y -e -o 'X:12:29:>|X:0:48:i 5m:>|X:0:31:i 5m:>|X:0:27:i 15m:>|X:0:9:5:'",
+]
 LEVEL_1_DATA_DOWNLOADS = {
     "D": "Download Daily OHLCV Data for the Past Year",
     "I": "Download Intraday OHLCV Data for the Last Trading Day",
@@ -136,9 +272,74 @@ LEVEL_1_DATA_DOWNLOADS = {
     "S": "NSE Symbols with Sector/Industry Details",
     "M": "Back to the Top/Main menu",
 }
+
+# Better Combinations for Profitable & Realistic Outcomes
+# These new piped scanners follow a logical cascade:
+# Start with broad liquidity/volume – avoid illiquid stocks.
+# Add momentum or trend strength – confirm interest.
+# Apply pattern‑based entry (VCP, breakout, pullback).
+# Confirm with a volatility/trend filter (ATR trailing stop, moving average cross).
+# End with a risk‑aware filter (minimum confidence, volume surge).
+# 1. Swing Entry – Volatility Contraction Breakout
+# Volume gainers → High Momentum → VCP (Minervini) → ATR Trailing Stop (Buy) → Strong Buy Signals
+# Why it works:
+# Volume & momentum → only liquid, moving stocks.
+# VCP → identifies consolidation before a move.
+# ATR trailing stop → confirms price is above the stop (uptrend).
+# Strong Buy Signals → multi‑indicator final check.
+
+# 2. Breakout with Pullback Confirmation
+# 52‑week high approaching → Bullish 10‑day high breakout → Price Action (BullCross 20EMA) → ATR Cross → Volume surge
+# Why it works:
+# Approaching 52‑week high → potential major breakout.
+# 10‑day high breakout → short‑term confirmation.
+# BullCross 20EMA → trend alignment.
+# ATR Cross → volatility‑based entry.
+# Volume surge → institutional participation.
+
+# 3. Oversold Reversal Setup
+# text
+# RSI <30 → NR4 (Narrow Range) → Bullish Candlestick Pattern (e.g., Hammer) → Super Gainers (past 1‑day) → Strong Buy Signals
+# Why it works:
+# Oversold RSI → mean reversion opportunity.
+# NR4 → consolidation after a fall.
+# Bullish candlestick → immediate reversal sign.
+# Super Gainers → stock already showing strength.
+# Strong Buy Signals – confirm with multiple indicators.
+
+# 4. Trend Continuation (Long)
+# text
+# High Momentum → ATR Trailing Stop (Buy) → BullCross 20EMA → Volume gainers → 52‑week high breakout (today)
+# Why it works:
+# Momentum + trailing stop → already in uptrend.
+# BullCross EMA → short‑term trend alignment.
+# Volume gainers → buying pressure.
+# 52‑week high breakout → fresh high, potential runner.
+
+# 5. Short Sell (Bearish)
+# text
+# 52‑week low breakout → Death Cross (50/200 SMA) → MACD Histogram below 0 → Strong Sell Signals → High volume on down day
+# Why it works:
+# New 52‑week low → bearish context.
+# Death cross → long‑term trend down.
+# MACD negative → momentum down.
+# Strong Sell Signals → multi‑indicator sell.
+# High volume → distribution confirmed.
+
+# 6. Intraday Momentum Breakout
+# text
+# Intraday Bid/Ask Build‑up → Bullish 10‑day high breakout (intraday) → High Momentum → ATR Cross (15m) → Volume surge (5x avg)
+# Why it works:
+# Bid build‑up → accumulation.
+# 10‑day high breakout → short‑term resistance cleared.
+# Momentum + ATR cross → entry with volatility.
+# Volume surge → real buying, not a false breakout.
+
 PREDEFINED_SCAN_ALERT_MENU_KEYS = ["2"]
 PREDEFINED_SCAN_MENU_TEXTS = [
+    # good for catching strong trending moves.
     "Volume Scanners | High Momentum | Breaking Out Now | ATR Cross     ",  # 1
+
     "Volume Scanners | High Momentum | ATR Cross",                          # 2
     "Volume Scanners | High Momentum                                    ",  # 3
     "Volume Scanners | ATR Cross",                                          # 4
@@ -148,17 +349,24 @@ PREDEFINED_SCAN_MENU_TEXTS = [
     "High Momentum | ATR Cross",                                            # 8
     "High Momentum | ATR Trailing Stop                                  ",  # 9
     "ATR Cross | ATR Trailing Stop",                                        # 10
+    # excellent for anticipating explosive moves after low volatility.
     "TTM Sqeeze Buy | RSI b/w 0 to 54                                   ",  # 11
+
     "Volume Scanners | High Momentum | Breaking Out Now | ATR Cross | RSI b/w 0 to 54", # 12
     "Volume Scanners | ATR Cross | RSI b/w 0 to 54                      ",  # 13
+
+    # captures well‑known institutional accumulation patterns.
     "VCP (Mark Minervini) | Chart Patterns | MA Support",                   # 14
     "VCP | Chart Patterns | MA Support                                  ",  # 15
+
     "Already Breaking out | VCP (Minervini) | Chart Patterns | MA Support", # 16
     "ATR Trailing Stops | VCP (Minervini)                               ",  # 17
     "VCP | ATR Trailing Stops",                                             # 18
     "Nifty 50,Nifty Bank | VCP | ATR Trailing Stops                     ",  # 19
     "Volume Scanners | High Momentum | Breaking Out Now | ATR Cross | VCP | ATR Trailing Stops", # 20
+    # blends technical and fundamental filters.
     "BullCross-MA | Fair Value Buy Opportunities                        ",  # 21
+
     "VCP | Chart Patterns | MA Support | Bullish AVWAP",                    # 22
     "VCP (Mark Minervini) | Chart Patterns | MA Support | Bullish AVWAP ",  # 23
     "BullCross-VWAP | Volume Scanners",                                     # 24
@@ -174,6 +382,8 @@ PREDEFINED_SCAN_MENU_TEXTS = [
     "Bullish Today x PDO/PDC | High Momentum | ATR Cross                ",  # 34
     "Bullish Today x PDO/PDC | Breaking out now                         ",  # 35
     "High Momentum | ATR Cross | Super Gainers                          ",  # 36
+    "Volume | Momentum | VCP | ATR Trailing Stop | Strong Buy           ",  # 37
+
 ]
 PREDEFINED_SCAN_MENU_KEYS = [str(x) for x in range(1,len(PREDEFINED_SCAN_MENU_TEXTS)+1,1)]
 level2_P_MenuDict = {}
@@ -220,6 +430,8 @@ PREDEFINED_SCAN_MENU_VALUES =[
     "--systemlaunched -a y -e -o 'X:12:33:2:>|X:0:31:>|X:0:27:'",           # 34
     "--systemlaunched -a y -e -o 'X:12:33:2:>|X:0:23:'",                    # 35
     "--systemlaunched -a y -e -o 'X:12:31:>|X:0:27:>|X:0:42:'",             # 36
+    "--systemlaunched -a y -e -o 'X:12:9:2.5:>|X:0:31:>|X:12:7:4:>|X:12:30:1:>|X:0:44:'"
+
 ]
 PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS = []
 PREDEFINED_PIPED_MENU_OPTIONS = {}
@@ -327,8 +539,8 @@ for indexKey in level1_X_MenuDict.keys():
 
 level2_X_MenuDict = {
     "0": "Full Screening (Shows Technical Parameters without any criterion)",
-    "1": "Probable Breakouts/Breakdowns             ",
-    "2": "Today's Breakouts/Breakdowns              ",
+    "1": "Probable Breakouts                        ",
+    "2": "Today's Breakouts                         ",
     "3": "Consolidating stocks                      ",
     "4": "Lowest Volume in last N-days (Early Breakout Detection)",
     "5": "RSI screening                             ",
@@ -395,6 +607,7 @@ level3_X_Reversal_MenuDict = {
     "8": "PSAR and RSI reversal",
     "9": "Rising RSI",
     "10": "RSI MA Reversal",
+    "11": "RSI(14) Divergence (Bullish/Bearish)",
 
     "0": "Cancel",
 }
@@ -483,7 +696,7 @@ Pin_MenuDict = {
     "1": "Pin this scan category or piped scan {0}",
     "2": "Pin these {0} stocks in the scan results (Just keep tracking only these {0} stocks)",
     "3": "Use Sliding-Window-Timeframe to run this scan category or piped scan {0}",
-    "4": "Add {0} to my monitoring options",
+    "4": "Add {0} to my monitoring dashboard",
     "5": "Pipe outputs of {0} into another scanner",
 
     "M": "Back to the Top/Main menu",
@@ -628,7 +841,36 @@ class menu:
 
 # This Class manages application menus
 class menus:
+    # Class-level cache for rendered menus
+    _menu_cache = {}
+    _menu_cache_time = {}
+    CACHE_TTL = 360000  # 100 hours cache TTL
+
+    @classmethod
+    def _is_cache_valid(cls, key):
+        """Check if cached menu is still valid."""
+        if key not in cls._menu_cache_time:
+            return False
+        return (time.time() - cls._menu_cache_time[key]) < cls.CACHE_TTL
     
+    @classmethod
+    def _get_cached_menu(cls, key, loader_func):
+        """Get cached menu or load it."""
+        
+        # if key in cls._menu_cache and cls._is_cache_valid(key):
+        #     return cls._menu_cache[key]
+        
+        result = loader_func()
+        cls._menu_cache[key] = result
+        cls._menu_cache_time[key] = time.time()
+        return result
+    
+    @classmethod
+    def clear_cache(cls):
+        """Clear all cached menus."""
+        cls._menu_cache.clear()
+        cls._menu_cache_time.clear()
+
     @staticmethod
     def allMenus(topLevel="X",index=12):
         if index > MAX_MENU_OPTION:
@@ -742,32 +984,70 @@ class menus:
         lineIndex = 1
         substituteIndex = 0
         rawDictionary = { k:v.strip() for k, v in rawDictionary.items()}
-        dictToRender = dict((key,rawDictionary[key]) for key in rawDictionary.keys() if str(key).isnumeric())
-        dictToRenderOnTheirOwnLine = {key: rawDictionary[key] for key in renderExceptionKeys}
-        keysToRender = set(dictToRender) - set(dictToRenderOnTheirOwnLine)
-        dictToRender = {key: rawDictionary[key] for key in keysToRender}
+        
+        # CRITICAL FIX: Filter out keys that don't exist in rawDictionary
+        # For renderExceptionKeys: only keep keys that actually exist in rawDictionary
+        filtered_renderExceptionKeys = [key for key in renderExceptionKeys if key in rawDictionary]
+        
+        # For skip: only keep keys that actually exist in rawDictionary
+        filtered_skip = [key for key in skip if key in rawDictionary] if skip else []
+        
+        # For subOnly: only keep keys that actually exist in rawDictionary
+        filtered_subOnly = [key for key in subOnly if key in rawDictionary] if subOnly else []
+        
+        # Log warnings for invalid keys (optional - for debugging)
+        if len(filtered_renderExceptionKeys) != len(renderExceptionKeys):
+            invalid_keys = set(renderExceptionKeys) - set(filtered_renderExceptionKeys)
+            default_logger().debug(f"fromDictionary: Ignoring renderExceptionKeys not in dictionary: {invalid_keys}")
+        
+        if filtered_skip and len(filtered_skip) != len(skip):
+            invalid_keys = set(skip) - set(filtered_skip)
+            default_logger().debug(f"fromDictionary: Ignoring skip keys not in dictionary: {invalid_keys}")
+        
+        if filtered_subOnly and len(filtered_subOnly) != len(subOnly):
+            invalid_keys = set(subOnly) - set(filtered_subOnly)
+            default_logger().debug(f"fromDictionary: Ignoring subOnly keys not in dictionary: {invalid_keys}")
+        
+        # Build dictToRenderOnTheirOwnLine only with valid keys
+        dictToRenderOnTheirOwnLine = {key: rawDictionary[key] for key in filtered_renderExceptionKeys}
+        
+        # Filter numeric keys for dictToRender (excluding exception keys)
+        dictToRender = dict((key, rawDictionary[key]) for key in rawDictionary.keys() 
+                           if str(key).isnumeric() and key not in dictToRenderOnTheirOwnLine)
         
         if len(dictToRender.keys()) > 0:
             maxLengthOfItem = len(max(dictToRender.values(), key=len)) + 4
         else:
             maxLengthOfItem = 0
+            
         for key in rawDictionary:
-            if skip is not None and key in skip:
+            # Skip if key is in filtered_skip (already validated to exist in dictionary)
+            if filtered_skip and key in filtered_skip:
                 continue
+            
             m = menu()
             menuText = str(rawDictionary[key])
-            if "{0}" in menuText and len(substitutes) > 0:
-                if isinstance(substitutes[substituteIndex],int) and substitutes[substituteIndex] == 0:
+            
+            # Handle substitutes (only if substitutes list has enough items)
+            if "{0}" in menuText and substitutes and substituteIndex < len(substitutes):
+                if isinstance(substitutes[substituteIndex], int) and substitutes[substituteIndex] == 0:
                     substituteIndex += 1
+                    filtered_skip.append(list(rawDictionary.keys())[-2]) # skip the 2nd last item that showed output
                     continue
                 menuText = menuText.format(f"{colorText.WARN}{substitutes[substituteIndex]}{colorText.END}")
                 substituteIndex += 1
-            menuText = f"{menuText if str(key) not in subOnly else (f'{menuText}(₹/$)' if self.is_subscription_enabled else f'{menuText}')}"
+            
+            # Handle subOnly keys (only if key is in filtered_subOnly, which is already validated)
+            if key in filtered_subOnly:
+                menuText = f'{menuText}(₹/$)' if self.is_subscription_enabled else f'{menuText}'
+            
             menuText = menuText.ljust(maxLengthOfItem+7) if key in dictToRender.keys() else menuText
+            
             m.create(
                 str(key).upper(), menuText, level=self.level, parent=parent
             )
-            if key in renderExceptionKeys:
+            
+            if key in dictToRenderOnTheirOwnLine:
                 m.isException = True
                 line += 2
                 lineIndex = 1
@@ -788,17 +1068,23 @@ class menus:
                 lineIndex = 1
                 m.line = line
                 m.lineIndex = lineIndex
+                
             self.menuDict[str(key).upper()] = m
+            
         return self
 
     def render(self, asList=False, coloredValues=[]):
         menuText = [] if asList else ""
-        for k in self.menuDict.keys():
-            m = self.menuDict[k]
+        
+        # Filter coloredValues to only include keys that exist in menuDict
+        valid_coloredValues = [key for key in coloredValues if key in self.menuDict]
+        
+        for m in self.menuDict.values():
             if asList:
                 menuText.append(m)
             else:
-                menuText = menuText + m.render(coloredValues=([] if asList else coloredValues))
+                menuText = menuText + m.render(coloredValues=valid_coloredValues)
+        
         return menuText
 
     def renderPinnedMenu(self,substitutes=[],skip=[]):
@@ -850,9 +1136,11 @@ class menus:
     
     def renderForMenu(self, selectedMenu:menu=None, skip=[], asList=False, renderStyle=None):
         if selectedMenu is None and self.level == 0:
+            cache_key = f"level0_{hash(str(skip))}_{asList}"
             # Top level Application Main menu
-            return self.renderMenuFromDictionary(dict=level0MenuDict,
-                                                 exceptionKeys=["X", "U", "Z", "L", "D", "P"], # "T", "E"
+            def load_level0():
+                return self.renderMenuFromDictionary(dict=level0MenuDict,
+                                                 exceptionKeys=["X", "U", "Z", "L", "D", "P", "T", "E"],
                                                  coloredValues=(["P","X"] if not asList else []),
                                                  defaultMenu="P",
                                                  skip=skip, 
@@ -860,7 +1148,9 @@ class menus:
                                                  renderStyle=renderStyle, 
                                                  parent=selectedMenu,
                                                  checkUpdate=True,
-                                                 subOnly=["S", "B", "G", "P", "D", "F"]) # "M", "C"
+                                                 subOnly=["S", "B", "G", "P", "D", "F", "M", "C"]) 
+            return self._get_cached_menu(cache_key, load_level0)
+        
         elif selectedMenu is not None:
             if selectedMenu.menuKey == "S" and selectedMenu.level == 0:
                 strategies = self.strategyNames
@@ -916,10 +1206,12 @@ class menus:
                                                          checkUpdate=False,
                                                          subOnly=["D","I"])
                 else:
+                    cache_key = f"level1_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}"
                     # sub-menu of the top level main selected menu
-                    return self.renderMenuFromDictionary(dict=level1_X_MenuDict,
-                                                         exceptionKeys= ["N"], #["E", "M", "S", "15"],
-                                                         coloredValues= [], #(["15",str(configManager.defaultIndex)] if not asList else []),
+                    def load_level1():
+                        return self.renderMenuFromDictionary(dict=level1_X_MenuDict,
+                                                         exceptionKeys= ["N", "E", "M", "S"], # "15"
+                                                         coloredValues= ([str(configManager.defaultIndex)] if not asList else []), #(["15",str(configManager.defaultIndex)] if not asList else []),
                                                          defaultMenu=str(configManager.defaultIndex),
                                                          skip=skip, 
                                                          asList=asList, 
@@ -929,6 +1221,8 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False,
                                                          subOnly=["W","E","S","2","3","4","5","6","7","8","9","10","11","12","13","14","15"])
+                    return self._get_cached_menu(cache_key, load_level1)
+                
             elif selectedMenu.level == 1:
                 self.level = 2
                 if selectedMenu.parent.menuKey in ["D"]:
@@ -965,7 +1259,22 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False)
                 elif selectedMenu.parent.menuKey in ["P"]:
-                    return self.renderMenuFromDictionary(dict=level2_P_MenuDict,
+                    if selectedMenu.menuKey == "5":
+                        return self.renderMenuFromDictionary(
+                            dict=level2_P_Profitable_MenuDict,
+                            exceptionKeys=["M"],
+                            coloredValues=["1"],
+                            defaultMenu="1",
+                            skip=skip,
+                            asList=asList,
+                            optionText=f"  [+]{self.addl_option_text} Select a profitable scanner:",
+                            renderStyle=renderStyle or MenuRenderStyle.TWO_PER_ROW,
+                            parent=selectedMenu,
+                            checkUpdate=False,
+                            subOnly=PREDEFINED_SCAN_MENU_KEYS   # or use the keys of level2_P_Profitable_MenuDict (excluding "M")
+                        )
+                    else:
+                        return self.renderMenuFromDictionary(dict=level2_P_MenuDict,
                                                          exceptionKeys=["M"],
                                                          coloredValues=(["1"] if not asList else []),
                                                          defaultMenu="1",
@@ -993,8 +1302,10 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False)
                 else:
+                    cache_key = f"level2_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}"
                     # next levelsub-menu of the selected sub-menu
-                    return self.renderMenuFromDictionary(dict=level2_X_MenuDict,
+                    def load_level2():
+                        return self.renderMenuFromDictionary(dict=level2_X_MenuDict,
                                                          exceptionKeys=["0", str(MAX_MENU_OPTION), "M"],
                                                          coloredValues=(["9"] if not asList else []),
                                                          defaultMenu="9",
@@ -1007,6 +1318,8 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False,
                                                          subOnly=[] if selectedMenu.menuKey in ["1"] else [x for x in level2_X_MenuDict.keys() if x not in ["M", "Z",str(MAX_MENU_OPTION)]])
+                    return self._get_cached_menu(cache_key, load_level2)
+                
             elif selectedMenu.level == 2:
                 self.level = 3
                 # next levelsub-menu of the selected sub-menu
@@ -1184,10 +1497,19 @@ class menus:
                     + ") "
                     "" + colorText.END
                 )
-                if checkUpdate:
-                    try:
-                        OTAUpdater.checkForUpdate(VERSION, skipDownload=True)
-                    except: # pragma: no cover
+                if checkUpdate and "RUNNER" not in os.environ.keys():
+                    # Start background check only if not yet checked today
+                    _start_background_update_check()
+                    
+                    # Display cached status (non-blocking)
+                    if _update_cache["is_available"] is True:
+                        optionText = f"{optionText}\n{colorText.WARN}  [+] ✅ Update v{_update_cache['latest_version']} available!{colorText.END}"
+                        OutputControls().printOutput(optionText)
+                    elif _update_cache["in_progress"]:
+                        optionText = f"{optionText}\n{colorText.WARN}  [+] ⚠️ Checking for updates...{colorText.END}"
+                        OutputControls().printOutput(optionText)
+                    elif _update_cache["is_available"] is False and _update_cache["status_text"]:
+                        # Optionally show "Up to date" – but may be noisy; skip or show as debug
                         pass
             return menuText
         
