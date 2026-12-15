@@ -52,7 +52,7 @@
 ### 🏆 Why Choose PKScreener?
 
 - **🆓 100% Free & Open Source** - No subscription fees for free tier, no hidden costs. High value in subscription tiers and real-time alerts for strong buy-sell signals.
-- **🇮🇳 Made in India** - Specifically designed for NSE/BSE markets
+- **🇮🇳 Made in India** - Focused on NSE/BSE workflows, with selected NASDAQ index support
 - **⚡ Real-time Analysis** - Get live market data and instant alerts
 - **📱 Multi-platform** - Works on Windows, macOS, Linux, and Docker
 - **🤖 Telegram Bot** - Get alerts on your phone anytime, anywhere
@@ -63,6 +63,30 @@
 
 **pkscreener** is an advanced stock screener to find potential breakout stocks from NSE and tell it's possible breakout values. It also helps to find the stocks which are consolidating and may breakout, or the particular chart patterns that you're looking specifically to make your decisions.
 pkscreener is totally customizable and it can screen stocks with the settings that you have provided.
+
+### How the projects fit together
+
+PKScreener is the user-facing application in a set of separately published Python projects:
+
+```text
+Trader / Telegram command
+          |
+          v
+PKScreener: CLI menus, scanners, results, backtests and bot handlers
+   |                  |                       |
+   v                  v                       v
+PKDevTools        PKNSETools               PKBrokers
+shared runtime    NSE/NASDAQ data tools    Kite Connect, ticks and candles
+and data provider                         (also integrated by PKDevTools)
+```
+
+| Project | Role in the application |
+|---|---|
+| [PKDevTools](https://github.com/pkjmesra/pkdevtools) | Shared logging, configuration/environment access, date and market-hours utilities, HTTP/cache helpers, Telegram/GitHub integration, and the `PKDataProvider` used by the screener. Its provider can read broker real-time candles when PKBrokers is available, then use local or remote cached data. |
+| [PKNSETools](https://github.com/pkjmesra/pknsetools) | NSE index constituents and market/data helpers, the direct NSE API wrapper, company and intraday data modules, Morningstar-derived data, and selected NASDAQ index support. PKScreener calls these modules for data and market features. |
+| [PKBrokers](https://github.com/pkjmesra/PKBrokers) | Zerodha Kite authentication, instruments, WebSocket ticks, candle aggregation/storage, and historical data. It also provides the standalone `pkkite` command and optional real-time data used through PKDevTools. |
+
+These are separate repositories and PyPI packages, not Git submodules. A normal PKScreener install gets the published dependencies from `requirements.txt`; developers can check out the sibling repositories to work on their integration.
 
 You can get daily scan results/alerts at scheduled times by subscribing to the following Telegram channel:
 |    Purpose     |                                                                                                                   Description/link                                                                                                                    | QR Code                                                                                                                                          |
@@ -81,7 +105,9 @@ You may receive the following scan results:
    * Certain selected but configurable alerts for specific scan types
 
 ## Receiving On-Demand Scan results
-You can now run the `pkscreenerbot` on your local machine or if it's running on the GitHub server under a GitHub Actions workflow, you can use the `pkscreener Bot`(@nse_pkscreener_bot on Telegram) to get on-demand scan results.
+Open [@nse_pkscreener_bot](https://t.me/nse_pkscreener_bot) in Telegram and send `/start` to open the interactive menu. Choose a scan category, index/universe, and scan option; send `/help` to see the commands currently available to the bot. Hosted bot availability and scan access can depend on the service and its configured subscriptions.
+
+You can also run `pkscreenerbot` locally or use the `pkbot` console entry point after installing the package. A self-hosted bot needs your own Telegram bot token and chat configuration; see [Creating your own Telegram channel](#creating-your-own-telegram-channel-to-receive-your-own-alerts) for the local environment-file setup.
 
 ![bot](https://raw.githubusercontent.com/pkjmesra/PKScreener/main/screenshots/bot.gif)
 
@@ -223,13 +249,27 @@ For `Ubuntu/Linux`: See https://github.com/pkjmesra/PKScreener/blob/main/.github
 * Now launch your favorite command line CLI and issue `pkscreener`. This will launch the pkscreener executable.
 
 # Building from source repo
-* Install python 3.12 for your OS/CPU. Download the installer from https://www.python.org/downloads/release/python-3913/#Files
-* Just clone the repo with `git clone https://github.com/pkjmesra/PKScreener.git`
-* `cd PKScreener`
-* `pip install -r requirements.txt` .
-* (Optional) If you would like to have technical indicators evaluated using TA-Lib, go ahead and install TA-Lib as well. `pip3 install ta-lib`. Please review additional steps to buil TA-Lib in the workflow files meant for your OS under .github > workflows and follow the line numbers from the previous section.
-* `cd pkscreener`
-* Finally, from within the `pkscreener` directory, run `python pkscreenercli.py`. Or just type/run `pkscreener`. You are all set.
+Use Python 3.12, which is the version targeted by the current dependency set and release workflows.
+
+```bash
+git clone https://github.com/pkjmesra/PKScreener.git
+cd PKScreener
+python3.12 -m venv .venv
+source .venv/bin/activate              # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements-dev.txt
+python pkscreener/pkscreenercli.py
+```
+
+To develop against local checkouts of all four projects, install the main requirements first, then link the sibling repositories without resolving their published dependency versions over the checked-out code:
+
+```bash
+python -m pip install --no-deps -e ../pkdevtools
+python -m pip install --no-deps -e ../pknsetools/pknsetools
+python -m pip install --no-deps -e ../PKBrokers
+```
+
+The paths above assume the repositories are siblings under the same `codes` directory. The regular CLI runs without Kite or Telegram credentials. Broker features and a personal Telegram bot need their respective credentials; keep credentials in a local environment file and never commit them. TA-Lib is optional for some indicators; consult the OS-specific build workflow before installing it. For the installed console command use `pkscreener`; `python pkscreener/pkscreenercli.py -h` lists CLI options.
 
 # Running the executables
 * Download the suitable file according to your OS.
@@ -344,8 +384,20 @@ If you are having issues running the program, you can just launch a command line
 After you have finished the run, go to that copied path, zip the contents of the file `pkscreener-logs.txt` and create an issue at https://github.com/pkjmesra/PKScreener/issues. Please do not forget to attach the log files in the issue.
 
 ## Contributing:
-* Please feel free to Suggest improvements bugs by creating an issue.
-* Please follow the [Guidelines for Contributing](https://github.com/pkjmesra/PKScreener/blob/main/CONTRIBUTING.md) while making a Pull Request.
+Please open an issue for bugs or proposed changes and follow the [contribution guidelines](https://github.com/pkjmesra/PKScreener/blob/main/CONTRIBUTING.md) before opening a pull request.
+
+For a focused local test run:
+
+```bash
+pytest test/
+ruff check pkscreener test
+```
+
+The main code is under `pkscreener/`, automated tests under `test/`, and user/developer documentation is in [`docs/`](docs/). Useful starting points are the [developer guide](docs/DEVELOPER_GUIDE.md), [architecture](docs/ARCHITECTURE.md), [scan workflows](docs/SCAN_WORKFLOWS.md), and [testing guide](docs/docs/book/src/TESTING.md).
+
+### GitHub Actions
+
+The workflows in [`.github/workflows/`](.github/workflows/) cover distinct hosted tasks: CI/lint and menu validation; cross-platform executable and PyPI builds; Docker and documentation deployment; scheduled or manually triggered scan/Telegram jobs; and market-data download, warm-up, publishing, and worker-pool jobs. The hosted data, alert, and bot workflows rely on repository secrets and are not required to run an ordinary local scan. Check the workflow's inputs and secrets before dispatching one.
 
 ## Disclaimer:
 * DO NOT use the results provided by the software 'solely' to make your trading decisions.
