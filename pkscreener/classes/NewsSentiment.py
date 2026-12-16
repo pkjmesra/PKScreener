@@ -46,10 +46,10 @@ _news_cache_lock = Lock()
 
 def _classify_score(score: float) -> str:
     if score >= 0.05:
-        return "positive"
+        return "positive ✅"
     if score <= -0.05:
-        return "negative"
-    return "neutral"
+        return "negative 🔴"
+    return "neutral 🟠"
 
 
 def _fetch_symbol_news(symbol: str) -> StockNewsOutlook:
@@ -182,7 +182,7 @@ def format_news_outlooks(outlooks: Iterable[StockNewsOutlook]) -> str:
         return ""
 
     lines = [
-        "Recent news headline outlook (Google News, past 7 days; not a price forecast):"
+        "News outlook (Past 7 days. Not a price forecast):"
     ]
     for outlook in outlooks:
         candidate_lines = [f"{outlook.symbol}: {outlook.tone}"]
@@ -203,10 +203,11 @@ def format_news_outlooks_html(outlooks: Iterable[StockNewsOutlook]) -> str:
         return ""
 
     lines = [
-        "Recent news headline outlook (Google News, past 7 days; not a price forecast):"
+        "News outlook (Past 7 days. Not a price forecast):"
     ]
+    newsCounter = 0
     for outlook in outlooks:
-        candidate_lines = [f"{escape(outlook.symbol)}: {escape(outlook.tone)}"]
+        candidate_lines = [f"🚥🚥🚥🚥🚥🚥🚥🚥🚥<br />📍<b>{escape(outlook.symbol)}</b>: <i><u>{escape(outlook.tone)}</u></i>"]
         if not outlook.error:
             for headline in outlook.headlines:
                 safe_title = escape(headline.title)
@@ -215,10 +216,11 @@ def format_news_outlooks_html(outlooks: Iterable[StockNewsOutlook]) -> str:
                 if parsed_url.scheme in {"http", "https"} and parsed_url.netloc:
                     safe_url = escape(headline.url, quote=True)
                     candidate_lines.append(
-                        f'  - <a href="{safe_url}">{safe_title}</a> ({safe_source})'
+                        f'<b>{newsCounter+1}.</b>👉<a href="{safe_url}"><i>{safe_title}</i></a>'
                     )
                 else:
-                    candidate_lines.append(f"  - {safe_title} ({safe_source})")
+                    candidate_lines.append(f"<b>{newsCounter+1}.</b>👉<i>{safe_title}</i> (<b>{safe_source}</b>)")
+                newsCounter += 1
         if not _append_bounded_lines(lines, candidate_lines):
             break
     return "\n".join(lines)
