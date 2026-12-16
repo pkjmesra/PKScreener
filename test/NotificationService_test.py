@@ -199,10 +199,14 @@ class TestNotificationServiceSendMediaGroup:
 
     @patch('pkscreener.classes.NotificationService.send_media_group')
     @patch('pkscreener.classes.NotificationService.default_logger')
-    def test_sends_media_group(self, mock_logger, mock_send):
+    def test_sends_media_group(self, mock_logger, mock_send, tmp_path):
         """Should send media group"""
         from pkscreener.classes.NotificationService import NotificationService
         
+        first_file = tmp_path / "file1.txt"
+        second_file = tmp_path / "file2.txt"
+        first_file.write_text("first")
+        second_file.write_text("second")
         user_args = Mock()
         user_args.user = "12345"
         user_args.monitor = False
@@ -210,18 +214,90 @@ class TestNotificationServiceSendMediaGroup:
         service = NotificationService(user_args)
         service.media_group_dict = {
             "ATTACHMENTS": [
-                {"FILEPATH": "/path/to/file1.txt", "CAPTION": "File 1"},
-                {"FILEPATH": "/path/to/file2.txt", "CAPTION": "File 2"}
+                {"FILEPATH": str(first_file), "CAPTION": "File 1"},
+                {"FILEPATH": str(second_file), "CAPTION": "File 2"}
             ],
             "CAPTION": "Group caption"
         }
         
-        mock_send.return_value = Mock(text="response")
+        mock_send.return_value = Mock(text="response", status_code=200)
         
         with patch('pkscreener.classes.NotificationService.os.remove'):
             service._send_media_group("message", "caption", "12345")
         
         mock_send.assert_called_once()
+        assert mock_send.call_args.kwargs["file_paths"] == [
+            str(first_file),
+            str(second_file),
+        ]
+
+    @patch('pkscreener.classes.NotificationService.send_media_group')
+    @patch('pkscreener.classes.NotificationService.default_logger')
+    def test_skips_missing_media_and_logs_telegram_upload_failure(
+        self, mock_logger, mock_send, tmp_path
+    ):
+        from pkscreener.classes.NotificationService import NotificationService
+
+        valid_file = tmp_path / "valid.txt"
+        second_valid_file = tmp_path / "second-valid.txt"
+        valid_file.write_text("valid")
+        second_valid_file.write_text("valid")
+        args = Mock(user="12345", monitor=False)
+        service = NotificationService(args)
+        service.media_group_dict = {
+            "ATTACHMENTS": [
+                {"FILEPATH": str(tmp_path / "missing.txt"), "CAPTION": "Missing"},
+                {"FILEPATH": str(valid_file), "CAPTION": "<b>Valid"},
+                {"FILEPATH": str(second_valid_file), "CAPTION": "Also valid"},
+            ],
+        }
+        mock_send.return_value = Mock(
+            text="Telegram rejected the request", status_code=400, ok=False
+        )
+
+        with patch("pkscreener.classes.NotificationService.os.remove"):
+            service._send_media_group("message", "caption", "12345")
+
+        mock_send.assert_called_once()
+        assert mock_send.call_args.kwargs["file_paths"] == [
+            str(valid_file),
+            str(second_valid_file),
+        ]
+        assert mock_send.call_args.kwargs["file_captions"] == [
+            "Valid",
+            "Also valid",
+        ]
+        mock_logger.return_value.warning.assert_any_call(
+            f"Skipping missing Telegram attachment: {tmp_path / 'missing.txt'}"
+        )
+        mock_logger.return_value.warning.assert_any_call(
+            "Telegram scan attachment upload failed or returned no confirmation. "
+            "HTTP status: 400; response: Telegram rejected the request"
+        )
+
+    def test_caption_sanitizer_removes_unbalanced_tags_and_limits_length(self):
+        from pkscreener.classes.NotificationService import _safe_telegram_caption
+
+        assert _safe_telegram_caption("<b>Unclosed bold") == "Unclosed bold"
+        safe_caption = _safe_telegram_caption(
+            "<b>" + ("<market> & " * 200) + "</b>"
+        )
+
+        assert len(safe_caption) <= 1024
+        assert "<b>" not in safe_caption
+        assert "<market>" not in safe_caption
+
+    def test_caption_sanitizer_preserves_preformatted_scan_sample(self):
+        from pkscreener.classes.NotificationService import _safe_telegram_caption
+
+        caption = (
+            "<b>Scan results</b> Samples<pre>|TCS| 2.5%|\n|INFY| 1.2%|"
+            "</pre><b>discarded trailing markup"
+        )
+
+        assert _safe_telegram_caption(caption) == (
+            "Scan results Samples<pre>|TCS| 2.5%|\n|INFY| 1.2%|</pre>"
+        )
 
     @patch('pkscreener.classes.NotificationService.default_logger')
     def test_handles_no_attachments(self, mock_logger):

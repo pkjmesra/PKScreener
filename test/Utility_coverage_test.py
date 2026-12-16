@@ -177,18 +177,29 @@ class TestUtilityCoverage:
     def test_get_max_column_widths(self):
         """Test getMaxColumnWidths."""
         from pkscreener.classes.Utility import tools
+        from PKDevTools.classes.ColorText import colorText
         
         df = pd.DataFrame({
-            "Stock": ["SBIN"],
-            "Trend(22Prds)": ["Up"],
-            "Pattern": ["Triangle"],
-            "MA-Signal": ["Buy"],
-            "ScanOption": ["X"]
+            "Stock": ["WAKEFIT"],
+            "LTP": [152.67],
+            "%Chng": ["17.4%"],
+            "volume": ["199.69x"],
+            "Breakout(22Prds)": ["BO: 155.34 R: 159.95"],
+            "MA-Signal": ["Bearish, 50MA-Support, " * 6],
+            "Trend(22Prds)": ["Weak Up, " + "(B)(395K)Ⓑ " * 20],
+            "Time": ["16/12/26 15:30"],
         })
         
         result = tools.getMaxColumnWidths(df)
         
         assert isinstance(result, list)
+        table = colorText.miniTabulator().tabulate(
+            df,
+            headers="keys",
+            tablefmt=colorText.No_Pad_GridFormat,
+            maxcolwidths=result,
+        )
+        assert max(len(line) for line in table.splitlines()) <= 180
     
     def test_market_status(self):
         """Test marketStatus function."""

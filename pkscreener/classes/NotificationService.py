@@ -9,6 +9,8 @@ This module handles:
 """
 
 import os
+from html import escape
+from html.parser import HTMLParser
 from time import sleep
 from typing import Any, Dict, List, Optional
 
@@ -26,6 +28,117 @@ from PKDevTools.classes.Telegram import (
 
 
 DEV_CHANNEL_ID = "-1001785195297"
+
+
+class _CaptionTextParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"br", "pre", "p"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in {"pre", "p"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _safe_telegram_caption(caption, max_length=1024):
+    caption = str(caption)
+    pre_start = caption.find("<pre>")
+    pre_end = caption.find("</pre>", pre_start + len("<pre>"))
+    if pre_start >= 0 and pre_end >= 0:
+        prefix = _caption_plain_text(caption[:pre_start])
+        prefix = _escape_caption_text(prefix, max_length)
+        remaining = max_length - len(prefix) - len("<pre></pre>")
+        pre_text = caption[pre_start + len("<pre>"):pre_end]
+        escaped_pre_text = _escape_caption_text(pre_text, max(remaining, 0))
+        return f"{prefix}<pre>{escaped_pre_text}</pre>"
+    return _escape_caption_text(_caption_plain_text(caption), max_length)
+
+
+def _caption_plain_text(value):
+    parser = _CaptionTextParser()
+    parser.feed(value)
+    parser.close()
+    return "".join(parser.parts)
+
+
+def _escape_caption_text(value, max_length):
+    escaped_parts = []
+    length = 0
+    for character in value:
+        escaped_character = escape(character, quote=False)
+        if length + len(escaped_character) > max_length:
+            break
+        escaped_parts.append(escaped_character)
+        length += len(escaped_character)
+    return "".join(escaped_parts)
+
+
+def _existing_telegram_attachments(attachments):
+    file_paths = []
+    file_captions = []
+    for attachment in attachments:
+        file_path = os.fspath(attachment["FILEPATH"])
+        if not os.path.isfile(file_path):
+            default_logger().warning(
+                f"Skipping missing Telegram attachment: {file_path}"
+            )
+            continue
+        clean_caption = _safe_telegram_caption(attachment["CAPTION"])
+        file_paths.append(file_path)
+        file_captions.append(clean_caption)
+    return file_paths, file_captions
+
+
+def _send_telegram_attachments(file_paths, file_captions, user_passed_args):
+    if (
+        not file_paths
+        or user_passed_args is None
+        or getattr(user_passed_args, "monitor", False)
+    ):
+        return False
+
+    user_id = getattr(user_passed_args, "user", None)
+    if len(file_paths) > 1:
+        response = send_media_group(
+            user=user_id,
+            png_paths=[],
+            png_album_caption=None,
+            file_paths=file_paths,
+            file_captions=file_captions,
+        )
+    elif os.path.splitext(file_paths[0])[1].lower() in {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+    }:
+        response = send_photo(file_paths[0], file_captions[0], userID=user_id)
+    else:
+        response = send_document(file_paths[0], file_captions[0], userID=user_id)
+
+    response_status = getattr(response, "status_code", None)
+    failed = (
+        response is None
+        or getattr(response, "ok", None) is False
+        or (isinstance(response_status, int) and response_status >= 400)
+    )
+    if failed:
+        default_logger().warning(
+            "Telegram scan attachment upload failed or returned no "
+            f"confirmation. HTTP status: {response_status}; response: "
+            f"{getattr(response, 'text', None)}"
+        )
+        return False
+
+    default_logger().debug(f"Telegram scan attachments accepted: {len(file_paths)}")
+    return True
 
 
 class NotificationService:
@@ -171,12 +284,7 @@ class NotificationService:
             if num_files >= 4:
                 self.media_group_dict["ATTACHMENTS"] = []
             
-            for attachment in attachments:
-                file_paths.append(attachment["FILEPATH"])
-                clean_caption = attachment["CAPTION"].replace('&', 'n')[:1024]
-                if "<pre>" in clean_caption and "</pre>" not in clean_caption:
-                    clean_caption = f"{clean_caption[:1018]}</pre>"
-                file_captions.append(clean_caption)
+            file_paths, file_captions = _existing_telegram_attachments(attachments)
             
             # Track in test queue
             if file_paths:
@@ -187,19 +295,14 @@ class NotificationService:
                 if len(self.test_messages_queue) > 10:
                     self.test_messages_queue.pop(0)
             
-            # Send media group
-            if file_paths and self.user_passed_args and not self.user_passed_args.monitor:
-                resp = send_media_group(
-                    user=self.user_passed_args.user,
-                    png_paths=[],
-                    png_album_caption=None,
-                    file_paths=file_paths,
-                    file_captions=file_captions
-                )
-                if resp is not None:
-                    default_logger().debug(resp.text, exc_info=True)
-            
-            caption = f"{len(file_captions)} files sent!"
+            sent = _send_telegram_attachments(
+                file_paths, file_captions, self.user_passed_args
+            )
+            caption = (
+                f"{len(file_paths)} files sent!"
+                if sent
+                else "Telegram attachment delivery failed"
+            )
             message = self.media_group_dict.get("CAPTION", "-").replace('&', 'n').replace("<", "*")[:1024]
             
             default_logger().debug(
@@ -471,12 +574,7 @@ def send_message_to_telegram_channel_impl(
             if num_files >= 4:
                 media_group_dict["ATTACHMENTS"] = []
             
-            for attachment in attachments:
-                file_paths.append(attachment["FILEPATH"])
-                clean_caption = attachment["CAPTION"].replace('&', 'n')[:1024]
-                if "<pre>" in clean_caption and "</pre>" not in clean_caption:
-                    clean_caption = f"{clean_caption[:1018]}</pre>"
-                file_captions.append(clean_caption)
+            file_paths, file_captions = _existing_telegram_attachments(attachments)
             
             # Track in test queue
             if test_messages_queue is not None and len(file_paths) > 0:
@@ -487,19 +585,14 @@ def send_message_to_telegram_channel_impl(
                 if len(test_messages_queue) > 10:
                     test_messages_queue.pop(0)
             
-            # Send media group
-            if len(file_paths) > 0 and user_passed_args is not None and not user_passed_args.monitor:
-                resp = send_media_group(
-                    user=user_passed_args.user,
-                    png_paths=[],
-                    png_album_caption=None,
-                    file_paths=file_paths,
-                    file_captions=file_captions
-                )
-                # if resp is not None:
-                #     default_logger().debug(resp.text, exc_info=True)
-            
-            caption = f"{len(file_captions)} files sent!"
+            sent = _send_telegram_attachments(
+                file_paths, file_captions, user_passed_args
+            )
+            caption = (
+                f"{len(file_paths)} files sent!"
+                if sent
+                else "Telegram attachment delivery failed"
+            )
             message = media_group_dict.get("CAPTION", "-").replace('&', 'n').replace("<", "*")[:1024]
             
             default_logger().debug(

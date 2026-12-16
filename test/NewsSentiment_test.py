@@ -192,6 +192,30 @@ def test_full_scan_news_summary_covers_every_result_symbol(monkeypatch):
     assert [outlook.symbol for outlook in outlooks] == fetched
 
 
+def test_console_news_outlook_summary_is_narrow_and_limited_to_five():
+    outlooks = [
+        NewsSentiment.StockNewsOutlook(
+            symbol=f"STOCK{index}",
+            tone="positive",
+            headlines=(
+                NewsSentiment.NewsHeadline(
+                    title="Long headline",
+                    source="Source",
+                    url=f"https://news.test/{index}/" + "x" * 300,
+                    compound_score=0.5,
+                ),
+            ),
+        )
+        for index in range(7)
+    ]
+
+    summary = report_globals._formatNewsOutlookConsoleSummary(outlooks)
+
+    assert all(f"STOCK{index}" in summary for index in range(5))
+    assert "STOCK5" not in summary
+    assert "https://news.test" not in summary
+
+
 def test_telegram_caption_formatter_preserves_regular_and_intraday_context():
     regular_results = pd.DataFrame(
         {

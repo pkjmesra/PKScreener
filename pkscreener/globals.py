@@ -3187,6 +3187,24 @@ def _addNewsOutlookHtmlAttachment(outlooks, scanTitle, pngName):
     return reportPath
 
 
+def _formatNewsOutlookConsoleSummary(outlooks):
+    if not outlooks:
+        return ""
+    summary = pd.DataFrame(
+        [
+            {"Symbol": outlook.symbol, "Outlook": outlook.tone}
+            for outlook in outlooks[:5]
+        ]
+    )
+    return colorText.miniTabulator().tabulate(
+        summary,
+        headers="keys",
+        tablefmt=colorText.No_Pad_GridFormat,
+        showindex=False,
+        maxcolwidths=[16, 20],
+    ).encode("utf-8").decode(STD_ENCODING)
+
+
 def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, menuChoiceHierarchy, testing, user=None, executeOption=None, menuOption=None):
     """
     Print, notify, and save screened results.
@@ -3382,7 +3400,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         and not screenResults.empty
     ):
         try:
-            news_summary, _, news_outlooks = (
+            _, _, news_outlooks = (
                 _buildNewsOutlookSummaries(
                     saveResults,
                     is_news_scan=True,
@@ -3398,9 +3416,11 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                 f"Unable to build recent-news outlook for this scan: {exc}",
                 exc_info=True,
             )
+        news_summary = _formatNewsOutlookConsoleSummary(news_outlooks)
         if news_summary:
             OutputControls().printOutput(
-                f"\n{news_summary}\n", enableMultipleLineOutput=True
+                f"\nRecent news outlook (first five results):\n{news_summary}\n",
+                enableMultipleLineOutput=True,
             )
 
     if resultsContentsEncoded is not None:
@@ -3509,8 +3529,20 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                     )
                     png_filepath = pngName + pngExtension
                     if not userPassedArgs.runintradayanalysis or (userPassedArgs.runintradayanalysis and "Intraday Analysis" in finalCaption):
-                        media_group_dict["ATTACHMENTS"] = [{"FILEPATH": kite_file_path, "CAPTION": kite_caption.replace('&', 'n')},
-                                                        {"FILEPATH": png_filepath, "CAPTION": finalCaption.replace('&', 'n')}]
+                        media_group_dict["ATTACHMENTS"] = []
+                        if os.path.isfile(kite_file_path):
+                            media_group_dict["ATTACHMENTS"].append(
+                                {
+                                    "FILEPATH": kite_file_path,
+                                    "CAPTION": kite_caption.replace('&', 'n'),
+                                }
+                            )
+                        media_group_dict["ATTACHMENTS"].append(
+                            {
+                                "FILEPATH": png_filepath,
+                                "CAPTION": finalCaption.replace('&', 'n'),
+                            }
+                        )
                         media_group_dict["CAPTION"] = caption
                         _addNewsOutlookHtmlAttachment(
                             news_outlooks, menuChoiceHierarchy.strip(), pngName
