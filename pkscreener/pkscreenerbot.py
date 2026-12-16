@@ -436,11 +436,20 @@ def registerUser(user, forceFetch=False, query=None):
             - alertUser: User's alert subscription information
     """
     otpValue, subsModel, subsValidity, alertUser = 0, 0, None, None
+    try:
+        otpInterval = int(configManager.otpInterval)
+    except (TypeError, ValueError):
+        otpInterval = 120
+        logger.warning("Invalid OTP interval; using the 120-second default.")
+    if otpInterval <= 0:
+        otpInterval = 120
+        logger.warning("Non-positive OTP interval; using the 120-second default.")
+
     if user is not None and (user.id not in PKLocalCache().registeredIDs or forceFetch):
         dbManager = DBManager()
         otpValue, subsModel, subsValidity, alertUser = dbManager.getOTP(
             user.id, user.username, f"{user.first_name} {user.last_name}",
-            validityIntervalInSeconds=configManager.otpInterval
+            validityIntervalInSeconds=otpInterval
         )
         if query is not None:
             try:
@@ -452,7 +461,11 @@ def registerUser(user, forceFetch=False, query=None):
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
     if not is_subscription_enabled:
         from PKDevTools.classes.DBManager import LocalOTPCache
-        otpValue, _ = LocalOTPCache().generate_emergency_otp_with_pdf(userid=user.id, username=user.username)
+        otpValue, _ = LocalOTPCache().generate_emergency_otp_with_pdf(
+            userid=user.id,
+            username=user.username,
+            validityIntervalInSeconds=otpInterval,
+        )
         # Let's try and download the PDF ourselves for upto 30 seconds
         trial_attempt = 0
         max_trial = 3

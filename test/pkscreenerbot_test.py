@@ -339,6 +339,26 @@ class TestHelperFunctions(unittest.TestCase):
         otp, subs, validity, alert = bot.registerUser(self.mock_user, forceFetch=True)
         
         mock_db.getOTP.assert_called_once()
+
+    @patch('pkscreener.pkscreenerbot.DBManager')
+    def test_register_user_uses_valid_interval_when_config_is_non_positive(self, mock_db_manager):
+        import pkscreener.pkscreenerbot as bot
+
+        mock_db = Mock()
+        mock_db.getOTP.return_value = (123456, 1, None, Mock())
+        mock_db_manager.return_value = mock_db
+        bot.PKLocalCache().registeredIDs = []
+        original_interval = bot.configManager.otpInterval
+        bot.configManager.otpInterval = 0
+
+        try:
+            bot.registerUser(self.mock_user, forceFetch=True)
+        finally:
+            bot.configManager.otpInterval = original_interval
+
+        self.assertEqual(
+            mock_db.getOTP.call_args.kwargs["validityIntervalInSeconds"], 120
+        )
     
     def test_sanitise_texts(self):
         """Test text sanitization for Telegram message length limit"""
