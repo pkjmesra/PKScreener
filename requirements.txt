@@ -59,7 +59,7 @@ Pillow>=9.5.0
 # PKScreener ecosystem packages
 PKDevTools>=0.13.20260522.361
 PKNSETools>=0.1.20260505.153
-PKBrokers>=0.1.20260505.69
+PKBrokers>=0.1.20261216.70
 
 # Browser automation
 pyppeteer>=2.0.0
