@@ -13,6 +13,7 @@ from html import escape
 from html.parser import HTMLParser
 from time import sleep
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.OutputControls import OutputControls
@@ -30,42 +31,101 @@ from PKDevTools.classes.Telegram import (
 DEV_CHANNEL_ID = "-1001785195297"
 
 
-class _CaptionTextParser(HTMLParser):
+class _TelegramCaptionParser(HTMLParser):
+    allowed_tags = {
+        "a", "b", "code", "del", "em", "i", "ins", "pre", "s", "strong",
+        "strike", "u",
+    }
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts = []
+        self.tag_stack = []
+        self.pre_depth = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag in {"br", "pre", "p"}:
-            self.parts.append("\n")
+        if tag not in self.allowed_tags:
+            return
+        if tag == "a":
+            href = dict(attrs).get("href", "")
+            if urlsplit(href).scheme not in {"http", "https", "tg"}:
+                return
+            start_tag = f'<a href="{escape(href, quote=True)}">'
+        else:
+            start_tag = f"<{tag}>"
+        self.parts.append(("tag", start_tag, False))
+        self.tag_stack.append(tag)
+        if tag == "pre":
+            self.pre_depth += 1
 
     def handle_endtag(self, tag):
-        if tag in {"pre", "p"}:
-            self.parts.append("\n")
+        if tag not in self.tag_stack:
+            return
+        while self.tag_stack:
+            open_tag = self.tag_stack.pop()
+            if open_tag == "pre":
+                self.pre_depth -= 1
+            self.parts.append(("tag", f"</{open_tag}>", False))
+            if open_tag == tag:
+                break
 
     def handle_data(self, data):
-        self.parts.append(data)
+        self.parts.append(("text", data, self.pre_depth > 0))
+
+    def close(self):
+        super().close()
+        while self.tag_stack:
+            tag = self.tag_stack.pop()
+            if tag == "pre":
+                self.pre_depth -= 1
+            self.parts.append(("tag", f"</{tag}>", False))
 
 
 def _safe_telegram_caption(caption, max_length=1024):
-    caption = str(caption)
-    pre_start = caption.find("<pre>")
-    pre_end = caption.find("</pre>", pre_start + len("<pre>"))
-    if pre_start >= 0 and pre_end >= 0:
-        prefix = _caption_plain_text(caption[:pre_start])
-        prefix = _escape_caption_text(prefix, max_length)
-        remaining = max_length - len(prefix) - len("<pre></pre>")
-        pre_text = caption[pre_start + len("<pre>"):pre_end]
-        escaped_pre_text = _escape_caption_text(pre_text, max(remaining, 0))
-        return f"{prefix}<pre>{escaped_pre_text}</pre>"
-    return _escape_caption_text(_caption_plain_text(caption), max_length)
-
-
-def _caption_plain_text(value):
-    parser = _CaptionTextParser()
-    parser.feed(value)
+    parser = _TelegramCaptionParser()
+    parser.feed(str(caption))
     parser.close()
-    return "".join(parser.parts)
+    parts = parser.parts
+    tag_length = sum(len(value) for kind, value, _ in parts if kind == "tag")
+    text_parts = [
+        (value, in_pre)
+        for kind, value, in_pre in parts
+        if kind == "text"
+    ]
+    text_length = sum(len(escape(value, quote=False)) for value, _ in text_parts)
+    has_pre = any(in_pre for _, in_pre in text_parts)
+    if tag_length + text_length <= max_length:
+        return "".join(value for _, value, _ in parts)
+
+    outside_pre_length = sum(
+        len(escape(value, quote=False))
+        for value, in_pre in text_parts
+        if not in_pre
+    )
+    if has_pre and tag_length + outside_pre_length <= max_length:
+        pre_budget = max_length - tag_length - outside_pre_length
+        escaped_parts = []
+        for kind, value, in_pre in parts:
+            if kind == "tag":
+                escaped_parts.append(value)
+            elif in_pre:
+                escaped_text = _escape_caption_text(value, pre_budget)
+                escaped_parts.append(escaped_text)
+                pre_budget -= len(escaped_text)
+            else:
+                escaped_parts.append(escape(value, quote=False))
+        return "".join(escaped_parts)
+
+    remaining = max_length - tag_length
+    escaped_parts = []
+    for kind, value, _ in parts:
+        if kind == "tag":
+            escaped_parts.append(value)
+        else:
+            escaped_text = _escape_caption_text(value, remaining)
+            escaped_parts.append(escaped_text)
+            remaining -= len(escaped_text)
+    return "".join(escaped_parts)
 
 
 def _escape_caption_text(value, max_length):

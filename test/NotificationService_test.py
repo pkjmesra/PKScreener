@@ -264,7 +264,7 @@ class TestNotificationServiceSendMediaGroup:
             str(second_valid_file),
         ]
         assert mock_send.call_args.kwargs["file_captions"] == [
-            "Valid",
+            "<b>Valid</b>",
             "Also valid",
         ]
         mock_logger.return_value.warning.assert_any_call(
@@ -275,29 +275,60 @@ class TestNotificationServiceSendMediaGroup:
             "HTTP status: 400; response: Telegram rejected the request"
         )
 
-    def test_caption_sanitizer_removes_unbalanced_tags_and_limits_length(self):
+    def test_caption_sanitizer_repairs_unbalanced_tags_and_limits_length(self):
         from pkscreener.classes.NotificationService import _safe_telegram_caption
 
-        assert _safe_telegram_caption("<b>Unclosed bold") == "Unclosed bold"
+        assert _safe_telegram_caption("<b>Unclosed bold") == (
+            "<b>Unclosed bold</b>"
+        )
         safe_caption = _safe_telegram_caption(
-            "<b>" + ("<market> & " * 200) + "</b>"
+            "<b>" + ("<market> & " * 400) + "</b>"
         )
 
         assert len(safe_caption) <= 1024
-        assert "<b>" not in safe_caption
+        assert safe_caption.startswith("<b>") and safe_caption.endswith("</b>")
         assert "<market>" not in safe_caption
 
-    def test_caption_sanitizer_preserves_preformatted_scan_sample(self):
+    def test_caption_sanitizer_preserves_scan_format_and_footer(self):
         from pkscreener.classes.NotificationService import _safe_telegram_caption
 
         caption = (
             "<b>Scan results</b> Samples<pre>|TCS| 2.5%|\n|INFY| 1.2%|"
-            "</pre><b>discarded trailing markup"
+            "</pre><i>(5 stocks found in 18s. Queue Wait Time:17s)</i> "
+            "Try @nse_pkscreener_bot for more scans! "
+            "<i><b><u>You agree that you have read</u></b>:"
+            "<a href='https://example.com/disclaimer'>Disclaimer</a></i> "
+            "<b>and accept</b>:"
+            "<a href='https://example.com/tos'>TOS</a>."
+            "<b>Kindly STOP and EXIT from channel/group otherwise.</b>"
         )
 
-        assert _safe_telegram_caption(caption) == (
-            "Scan results Samples<pre>|TCS| 2.5%|\n|INFY| 1.2%|</pre>"
+        safe_caption = _safe_telegram_caption(caption)
+        assert safe_caption == (
+            '<b>Scan results</b> Samples<pre>|TCS| 2.5%|\n|INFY| 1.2%|</pre>'
+            '<i>(5 stocks found in 18s. Queue Wait Time:17s)</i> '
+            'Try @nse_pkscreener_bot for more scans! '
+            '<i><b><u>You agree that you have read</u></b>:'
+            '<a href="https://example.com/disclaimer">Disclaimer</a></i> '
+            '<b>and accept</b>:'
+            '<a href="https://example.com/tos">TOS</a>.'
+            '<b>Kindly STOP and EXIT from channel/group otherwise.</b>'
         )
+
+    def test_caption_truncation_keeps_scan_metrics_and_links(self):
+        from pkscreener.classes.NotificationService import _safe_telegram_caption
+
+        caption = (
+            "<b>Scan</b><pre>" + ("table row\n" * 30) + "</pre>"
+            "<i>(5 stocks found in 18s)</i> "
+            "<a href='https://example.com/tos'>TOS</a>"
+        )
+
+        safe_caption = _safe_telegram_caption(caption, max_length=150)
+        assert len(safe_caption) <= 150
+        assert "<pre>" in safe_caption and "</pre><i>" in safe_caption
+        assert "(5 stocks found in 18s)" in safe_caption
+        assert '<a href="https://example.com/tos">TOS</a>' in safe_caption
 
     @patch('pkscreener.classes.NotificationService.default_logger')
     def test_handles_no_attachments(self, mock_logger):
