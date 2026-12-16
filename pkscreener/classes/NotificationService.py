@@ -375,7 +375,8 @@ def send_message_to_telegram_channel_impl(
     user_passed_args=None,
     test_messages_queue=None,
     media_group_dict=None,
-    menu_choice_hierarchy=""
+    menu_choice_hierarchy="",
+    message_is_html=False,
 ):
     """
     Implementation of sendMessageToTelegramChannel for delegation from globals.py.
@@ -422,7 +423,11 @@ def send_message_to_telegram_channel_impl(
         # Send message
         if message is not None:
             try:
-                cleaned_message = message.replace("&", "n").replace("<", "*")
+                cleaned_message = (
+                    message
+                    if message_is_html
+                    else message.replace("&", "n").replace("<", "*")
+                )
                 send_message(cleaned_message, userID=user)
             except Exception as e:
                 default_logger().debug(e, exc_info=True)

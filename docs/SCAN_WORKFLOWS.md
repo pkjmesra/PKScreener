@@ -10,7 +10,8 @@ This document provides detailed documentation for each scan category and their e
 3. [Index Selection (Level 1)](#index-selection-level-1)
 4. [Scanner Options (Level 2)](#scanner-options-level-2)
 5. [Piped Scanners](#piped-scanners)
-6. [Adding New Scanners](#adding-new-scanners)
+6. [Scan Reports and News Outlook](#scan-reports-and-news-outlook)
+7. [Adding New Scanners](#adding-new-scanners)
 
 ---
 
@@ -478,6 +479,19 @@ Users can define custom pipes using the format:
 ```
 X:12:criteria1:>|X:0:criteria2:>|X:0:criteria3:
 ```
+
+## Scan Reports and News Outlook
+
+Scan reports show the screened technical results in the console and, for
+Telegram-delivered scans, as an image/media group. For non-empty reports, the
+console and Telegram response also include recent Google News headlines for the
+symbols in the report sample (up to five symbols and two headlines per symbol).
+Headline tone is classified as positive, neutral, or negative; it describes
+headline wording and is not a price forecast or investment advice.
+
+News lookups run concurrently with short request timeouts and use a 15-minute
+in-memory cache. If a lookup fails, scan results remain available and the
+outlook marks the affected symbol as unavailable.
 
 ---
 

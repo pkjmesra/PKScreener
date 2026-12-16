@@ -59,7 +59,7 @@ Pillow>=9.5.0
 # PKScreener ecosystem packages
 PKDevTools>=0.13.20260522.361
 PKNSETools>=0.1.20260505.153
-PKBrokers>=0.1.20261216.70
+PKBrokers>=0.1.20260505.69
 
 # Browser automation
 pyppeteer>=2.0.0
@@ -69,6 +69,7 @@ pytz>=2024.2
 
 # Telegram bot
 python-telegram-bot>=13.4,<20.0
+vaderSentiment>=3.3.2
 
 # HTTP requests and caching
 requests>=2.32.4
@@ -100,4 +101,5 @@ filelock>=3.20.3
 protobuf>=5.29.6
 pyasn1>=0.6.2
 tornado>=6.5.3
+vaderSentiment>=3.3.2
 zipp>=3.19.1
