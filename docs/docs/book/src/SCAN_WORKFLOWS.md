@@ -272,11 +272,9 @@ Workflow:
 ### Volume Gainers (9)
 **Method**: `ScreeningStatistics.validateVolumeSpread()`
 **Parameter**: volumeRatio (default 2.5)
-**Logic**:
-```python
-# Current volume > volumeRatio * average volume
-# Indicates unusual trading activity
-```
+**Logic**: The latest session's volume is compared with the average volume of the
+previous seven trading sessions. A ratio at or above `volumeRatio` indicates
+unusual trading activity.
 
 ---
 

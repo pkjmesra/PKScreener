@@ -841,13 +841,36 @@ class PKAssetsManager:
         if not isTrading:
             return stockDict
         timezone = pytz.timezone("Asia/Kolkata")
+        today_str = PKDateUtilities.currentDateTime().astimezone(timezone).strftime("%Y-%m-%d")
         
         # Determine which stocks to update
-        symbols_to_update = list(stockDict.keys())
+        symbols_to_check = list(stockDict.keys())
         if stockCodes and len(stockCodes) > 0:
-            symbols_to_update = [s for s in stockCodes if s in stockDict]
-            if not symbols_to_update:
+            symbols_to_check = [s for s in stockCodes if s in stockDict]
+            if not symbols_to_check:
                 return stockDict
+
+        symbols_to_update = []
+        for symbol in symbols_to_check:
+            stock_data = stockDict.get(symbol)
+            if not isinstance(stock_data, dict) or not stock_data.get("index"):
+                continue
+            indices = list(stock_data["index"])
+            recent_indices = indices[-5:] + indices[:5]
+            has_today = False
+            for index in recent_indices:
+                try:
+                    index_date = PKAssetsManager._ensure_timezone_aware(index, timezone).strftime("%Y-%m-%d")
+                except Exception:
+                    index_date = str(index)[:10]
+                if index_date == today_str:
+                    has_today = True
+                    break
+            if not has_today:
+                symbols_to_update.append(symbol)
+
+        if not symbols_to_update:
+            return stockDict
         
         # --- Download fresh ticks.json ---
         ticks_sources = [
@@ -859,7 +882,7 @@ class PKAssetsManager:
         ticks_data = None
         for url in ticks_sources:
             try:
-                response = requests.get(url, timeout=30)
+                response = requests.get(url, timeout=5)
                 if response.status_code == 200:
                     ticks_data = response.json()
                     if ticks_data and len(ticks_data) > 0:
@@ -887,8 +910,6 @@ class PKAssetsManager:
                     stock_data['index'] = normalized_indices
         
         # Pre-process ticks into a dictionary for O(1) lookup
-        today_str = datetime.now(timezone).strftime('%Y-%m-%d')
-        
         # Build lookup dictionary: symbol -> tick_data
         tick_lookup = {}
         for instrument_token, tick_info in ticks_data.items():
@@ -916,6 +937,9 @@ class PKAssetsManager:
                             if timestamp_dt.tzinfo is None:
                                 timestamp_dt = timezone.localize(timestamp_dt)
                             timestamp_dt = timestamp_dt.astimezone(timezone)
+
+                        if timestamp_dt.strftime("%Y-%m-%d") != today_str:
+                            continue
                         
                         # Store as ISO string with timezone
                         aware_ts = timestamp_dt.isoformat()
@@ -954,7 +978,7 @@ class PKAssetsManager:
                 # Build today_row with Adj Close if needed
                 today_row = tick_info['row'].copy()
                 if len(columns) == 6:
-                    today_row.append(tick_info['row'][4])
+                    today_row.append(tick_info['row'][3])
                 
                 # Check if today's date exists (using date string comparison)
                 tick_date = tick_info['date']
@@ -1895,7 +1919,13 @@ class PKAssetsManager:
                             sample_stock = list(sample_data.keys())[0]
                         
                         sample_stock_data = sample_data[sample_stock]
-                        is_fresh, data_date, trading_days_old = PKAssetsManager.is_data_fresh(sample_stock_data, max_stale_trading_days=0)
+                        # During market hours, the previous market session is a valid
+                        # historical base; today's ticks are merged after loading it.
+                        max_stale_days = 1 if isTrading else 0
+                        is_fresh, data_date, trading_days_old = PKAssetsManager.is_data_fresh(
+                            sample_stock_data,
+                            max_stale_trading_days=max_stale_days
+                        )
                         if not is_fresh:
                             is_local_stale = True
                             default_logger().info(f"Local cache is stale (data_date={data_date}, trading_days_old={trading_days_old}), will download fresh data")

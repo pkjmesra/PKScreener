@@ -223,8 +223,13 @@ class TestValidateDataFreshness:
 class TestApplyFreshTicksToData:
     """Comprehensive tests for _apply_fresh_ticks_to_data method."""
     
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.isTradingTime', return_value=True)
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.wasTradedOn', return_value=True)
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.isTodayHoliday', return_value=(False, None))
     @patch('requests.get')
-    def test_apply_fresh_ticks_success(self, mock_get):
+    def test_apply_fresh_ticks_success(
+        self, mock_get, mock_is_holiday, mock_was_traded, mock_is_trading
+    ):
         """Test _apply_fresh_ticks_to_data successfully applies ticks."""
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -255,8 +260,13 @@ class TestApplyFreshTicksToData:
         assert 'RELIANCE' in result
         assert len(result['RELIANCE']['data']) == 2  # Old + new
     
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.isTradingTime', return_value=True)
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.wasTradedOn', return_value=True)
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.isTodayHoliday', return_value=(False, None))
     @patch('requests.get')
-    def test_apply_fresh_ticks_with_adj_close(self, mock_get):
+    def test_apply_fresh_ticks_with_adj_close(
+        self, mock_get, mock_is_holiday, mock_was_traded, mock_is_trading
+    ):
         """Test _apply_fresh_ticks_to_data with 6 columns (includes Adj Close)."""
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -287,6 +297,7 @@ class TestApplyFreshTicksToData:
         # Should have 6 columns in new row
         new_row = result['RELIANCE']['data'][-1]
         assert len(new_row) == 6
+        assert new_row[-1] == 2510.0
     
     @patch('requests.get')
     def test_apply_fresh_ticks_no_data_available(self, mock_get):
@@ -759,10 +770,12 @@ class TestSaveStockData:
         config_manager.deleteFileWithPattern = MagicMock()
         
         with patch.dict('os.environ', {'RUNNER': 'true'}):
-            result = PKAssetsManager.saveStockData(stock_dict, config_manager, 0,
-                                                  downloadOnly=True)
-            
-            assert result is not None
+            with pytest.raises(SystemExit) as exit_info:
+                PKAssetsManager.saveStockData(stock_dict, config_manager, 0,
+                                              downloadOnly=True)
+
+            assert exit_info.value.code == 0
+            mock_dump.assert_called_once()
 
 
 class TestHadRateLimitErrors:
@@ -1527,16 +1540,19 @@ class TestLoadStockDataAdditional:
         stock_dict = {'RELIANCE': {'data': [[100]], 'index': ['2025-01-01'], 'columns': ['close']}}
         config_manager = MagicMock()
         config_manager.isIntradayConfig.return_value = False
-        config_manager.period = "1d"
-        config_manager.duration = "6mo"
+        config_manager.period = "1y"
+        config_manager.duration = "1d"
         config_manager.baseIndex = 'NIFTY'
         
-        with patch('pkscreener.classes.AssetsManager.PKAssetsManager.downloadLatestData',
-                  return_value=(stock_dict, [])):
+        with patch(
+            'pkscreener.classes.AssetsManager.PKAssetsManager.downloadSavedDataFromServer',
+            return_value=(stock_dict, True),
+        ) as mock_download:
             with patch('os.path.exists', return_value=False):
                 result = PKAssetsManager.loadStockData(stock_dict, config_manager,
                                                       stockCodes=['RELIANCE'], downloadOnly=True)
                 
+                mock_download.assert_called_once()
                 mock_save.assert_called()
 
 

@@ -7752,17 +7752,33 @@ class ScreeningStatistics:
         data = df.copy()
         data = data.fillna(0)
         data = data.replace([np.inf, -np.inf], 0)
-        recent = data.head(1)
-        # Either the rolling volume of past 20 sessions or today's volume should be > min volume
-        hasMinimumVolume = (
-            recent["VolMA"].iloc[0] >= minVolume
-            or recent["volume"].iloc[0] >= minVolume
-        )
-        if recent["VolMA"].iloc[0] == 0:  # Handles Divide by 0 warning
+        volumes = pd.to_numeric(data["volume"], errors="coerce").fillna(0)
+        current_volume = float(volumes.iloc[0])
+
+        session_volumes = None
+        if isinstance(data.index, pd.DatetimeIndex) or (
+            not pd.api.types.is_numeric_dtype(data.index.dtype)
+            and pd.to_datetime(data.index, errors="coerce").notna().all()
+        ):
+            session_dates = pd.to_datetime(data.index, errors="coerce")
+            session_volumes = pd.Series(
+                volumes.to_numpy(),
+                index=session_dates.date
+            ).groupby(level=0, sort=False).sum()
+            current_volume = float(session_volumes.iloc[0])
+            previous_volumes = session_volumes.iloc[1:8]
+        else:
+            previous_volumes = volumes.iloc[1:8]
+
+        average_volume = float(previous_volumes.mean()) if not previous_volumes.empty else 0
+        hasMinimumVolume = current_volume >= minVolume or average_volume >= minVolume
+
+        if average_volume <= 0:
             saveDict["volume"] = 0  # "Unknown"
             screenDict["volume"] = 0
             return False, hasMinimumVolume
-        ratio = round(recent["volume"].iloc[0] / recent["VolMA"].iloc[0], 2)
+
+        ratio = round(current_volume / average_volume, 2)
         saveDict["volume"] = ratio
         if ratio >= volumeRatio and ratio != np.nan and (not math.isinf(ratio)):
             screenDict["volume"] = ratio

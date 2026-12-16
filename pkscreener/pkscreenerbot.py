@@ -1824,7 +1824,7 @@ def Level2(update: Update, context: CallbackContext) -> str:
         start(update, context)
         return START_ROUTES
     
-    reply_markup = default_markup(user=user)
+    reply_markup = None
     if (len(selection) == 2 and selection[0] in ["X","B"] and selection[1] in ["P1","P2","P3"]) or \
         (len(selection) == 4 and selection[0] in ["P"] and selection[3] in ["P1","P2","P3"]): # Piped scan index options
         nextOption = ""
@@ -2186,6 +2186,8 @@ def Level2(update: Update, context: CallbackContext) -> str:
             start(update, context)
     menuText = menuText.replace("\n     ", "\n").replace("\n    ", "\n").replace(colorText.FAIL, "").replace(colorText.END, "").replace(colorText.WHITE, "")
     if not str(optionChoices.upper()).startswith("B"):
+        if reply_markup is None:
+            reply_markup = default_markup(user=user)
         sendUpdatedMenu(
             menuText=menuText, update=update, context=context, reply_markup=reply_markup
         )

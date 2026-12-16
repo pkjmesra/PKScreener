@@ -3000,9 +3000,9 @@ def test_validateVCP_negative(
 
 def test_validateVolume_positive(mock_data, mock_screen_dict, mock_save_dict, tools_instance):
     assert tools_instance.validateVolume(mock_data, mock_screen_dict, mock_save_dict, 2.5) == (False,True)
-    assert mock_screen_dict["volume"] == 0.67
-    assert mock_save_dict["volume"] == 0.67
-    mock_data.loc[0, "VolMA"] = 1000
+    assert mock_screen_dict["volume"] == 0.33
+    assert mock_save_dict["volume"] == 0.33
+    mock_data.loc[1:3, "volume"] = 1000
     mock_data.loc[0, "volume"] = 2500
     assert tools_instance.validateVolume(mock_data, mock_screen_dict, mock_save_dict, 2.5,1000) == (True, True)
     assert mock_screen_dict["volume"] == 2.5
@@ -3011,8 +3011,8 @@ def test_validateVolume_positive(mock_data, mock_screen_dict, mock_save_dict, to
 def test_validateVolume_negative(mock_data, mock_screen_dict, mock_save_dict, tools_instance):
     mock_data["volume"] = [1000, 2000, 3000, 3500]
     assert tools_instance.validateVolume(mock_data, mock_screen_dict, mock_save_dict, 2.5) == (False, True)
-    assert mock_screen_dict["volume"] == 0.67
-    assert mock_save_dict["volume"] == 0.67
+    assert mock_screen_dict["volume"] == 0.35
+    assert mock_save_dict["volume"] == 0.35
     mock_data.loc[0, "VolMA"] = 0
     assert tools_instance.validateVolume(mock_data, mock_screen_dict, mock_save_dict, 2.5,10000) == (False, False)
 

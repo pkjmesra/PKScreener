@@ -22,6 +22,7 @@
     SOFTWARE.
 
 """
+import copy
 from enum import Enum
 
 from PKDevTools.classes.ColorText import colorText
@@ -853,15 +854,16 @@ class menus:
             return False
         return (time.time() - cls._menu_cache_time[key]) < cls.CACHE_TTL
     
-    @classmethod
-    def _get_cached_menu(cls, key, loader_func):
+    def _get_cached_menu(self, key, loader_func):
         """Get cached menu or load it."""
-        
-        # if key in cls._menu_cache and cls._is_cache_valid(key):
-        #     return cls._menu_cache[key]
+        cls = type(self)
+        if key in cls._menu_cache and cls._is_cache_valid(key):
+            result, menu_dict = copy.deepcopy(cls._menu_cache[key])
+            self.menuDict = menu_dict
+            return result
         
         result = loader_func()
-        cls._menu_cache[key] = result
+        cls._menu_cache[key] = copy.deepcopy((result, self.menuDict))
         cls._menu_cache_time[key] = time.time()
         return result
     
@@ -1136,7 +1138,11 @@ class menus:
     
     def renderForMenu(self, selectedMenu:menu=None, skip=[], asList=False, renderStyle=None):
         if selectedMenu is None and self.level == 0:
-            cache_key = f"level0_{hash(str(skip))}_{asList}"
+            cache_key = (
+                f"level0_{hash(str(skip))}_{asList}_{renderStyle}_"
+                f"{self.is_subscription_enabled}_{configManager.period}_"
+                f"{configManager.duration}"
+            )
             # Top level Application Main menu
             def load_level0():
                 return self.renderMenuFromDictionary(dict=level0MenuDict,
@@ -1149,7 +1155,9 @@ class menus:
                                                  parent=selectedMenu,
                                                  checkUpdate=True,
                                                  subOnly=["S", "B", "G", "P", "D", "F", "M", "C"]) 
-            return self._get_cached_menu(cache_key, load_level0)
+            if asList:
+                return self._get_cached_menu(cache_key, load_level0)
+            return load_level0()
         
         elif selectedMenu is not None:
             if selectedMenu.menuKey == "S" and selectedMenu.level == 0:
@@ -1206,7 +1214,11 @@ class menus:
                                                          checkUpdate=False,
                                                          subOnly=["D","I"])
                 else:
-                    cache_key = f"level1_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}"
+                    cache_key = (
+                        f"level1_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}_"
+                        f"{renderStyle}_{configManager.defaultIndex}_"
+                        f"{self.is_subscription_enabled}"
+                    )
                     # sub-menu of the top level main selected menu
                     def load_level1():
                         return self.renderMenuFromDictionary(dict=level1_X_MenuDict,
@@ -1221,7 +1233,9 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False,
                                                          subOnly=["W","E","S","2","3","4","5","6","7","8","9","10","11","12","13","14","15"])
-                    return self._get_cached_menu(cache_key, load_level1)
+                    if asList:
+                        return self._get_cached_menu(cache_key, load_level1)
+                    return load_level1()
                 
             elif selectedMenu.level == 1:
                 self.level = 2
@@ -1302,7 +1316,11 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False)
                 else:
-                    cache_key = f"level2_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}"
+                    cache_key = (
+                        f"level2_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}_"
+                        f"{renderStyle}_{self.is_subscription_enabled}_"
+                        f"{getattr(selectedMenu.parent, 'menuKey', '')}"
+                    )
                     # next levelsub-menu of the selected sub-menu
                     def load_level2():
                         return self.renderMenuFromDictionary(dict=level2_X_MenuDict,
@@ -1318,7 +1336,9 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False,
                                                          subOnly=[] if selectedMenu.menuKey in ["1"] else [x for x in level2_X_MenuDict.keys() if x not in ["M", "Z",str(MAX_MENU_OPTION)]])
-                    return self._get_cached_menu(cache_key, load_level2)
+                    if asList:
+                        return self._get_cached_menu(cache_key, load_level2)
+                    return load_level2()
                 
             elif selectedMenu.level == 2:
                 self.level = 3

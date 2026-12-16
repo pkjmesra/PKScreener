@@ -51,7 +51,7 @@ from pkscreener.classes import VERSION
 from pkscreener.classes.MenuOptions import MenuRenderStyle, menus, MAX_SUPPORTED_MENU_OPTION
 from pkscreener.classes.OtaUpdater import OTAUpdater
 from pkscreener.globals import main
-from pkscreener.pkscreenercli import argParser, disableSysOut
+from pkscreener.pkscreenercli import ArgumentParser, OutputController
 from RequestsMocker import RequestsMocker as PRM
 from sharedmock import SharedMock
 from PKDevTools.classes import Telegram
@@ -65,7 +65,8 @@ last_release = 0
 configManager = ConfigManager.tools()
 fetcher = Fetcher.screenerStockDataFetcher(configManager)
 configManager.default_logger = default_logger()
-disableSysOut(disable_input=False)
+argParser = ArgumentParser.create_parser()
+OutputController.disable_output(disable_input=False)
 
 this_version_components = VERSION.split(".")
 this_major_minor = ".".join([this_version_components[0], this_version_components[1]])
