@@ -1169,7 +1169,7 @@ class PKAssetsManager:
             - Searches for files up to 10 days back
             - Tests multiple date formats (DDMMYYYY and DMMYY)
             - Prioritizes files with highest average rows per stock
-            - Falls back to generic names (daily_candles.pkl) if dated files unavailable
+            - Falls back to interval-matched generic pickle names if dated files are unavailable
         """
         
         try:
@@ -1217,12 +1217,12 @@ class PKAssetsManager:
             for days_ago in range(0, 10):
                 check_date = today - timedelta(days=days_ago)
                 date_str_full = check_date.strftime('%d%m%Y')
-                date_str_short = check_date.strftime('%-d%m%y') if hasattr(check_date, 'strftime') else check_date.strftime('%d%m%y').lstrip('0')
+                date_str_short = f"{int(check_date.strftime('%d'))}{check_date.strftime('%m%y')}"
                 
                 for date_str in [date_str_full, date_str_short]:
                     # Ensure we don't try the expected file again, if it was included in the date_str loop
                     current_file_name_full = f"stock_data_{date_str}.pkl"
-                    current_file_name_intraday = f"stock_data_{date_str}_intraday.pkl"
+                    current_file_name_intraday = f"intraday_stock_data_{date_str}.pkl"
                     
                     if intraday:
                         if current_file_name_intraday != expected_cache_file_name:
@@ -1237,11 +1237,17 @@ class PKAssetsManager:
                                 f"https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/results/Data/{current_file_name_full}",
                             ])
             
-            # Also try generic names
-            urls_to_try.extend([
-                "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/actions-data-download/daily_candles.pkl",
-                "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/results/Data/daily_candles.pkl",
-            ])
+            # Keep daily and intraday fallbacks separate.
+            generic_names = (
+                ("daily_candles.pkl", "stock_data.pkl")
+                if not intraday
+                else ("intraday_1m_candles.pkl", "intraday_stock_data.pkl")
+            )
+            for generic_name in generic_names:
+                urls_to_try.extend([
+                    f"https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/actions-data-download/{generic_name}",
+                    f"https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/results/Data/{generic_name}",
+                ])
             
             best_file = None
             best_url = None

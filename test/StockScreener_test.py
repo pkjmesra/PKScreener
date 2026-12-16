@@ -29,6 +29,47 @@ from unittest.mock import MagicMock, patch
 
 from pkscreener.classes.StockScreener import StockScreener
 
+
+def test_five_minute_scan_resamples_cached_one_minute_ohlcv():
+    screener = StockScreener.__new__(StockScreener)
+    config = MagicMock()
+    config.candleDurationInt = 5
+    config.candleDurationFrequency = "m"
+    config.effectiveDaysToLookback = 20
+    screener.configManager = config
+    processor = MagicMock()
+    processor.preprocessData.side_effect = lambda data, **kwargs: (data, data)
+    index = pd.date_range("2026-01-02 09:15", periods=10, freq="min")
+    close = pd.Series(range(100, 110), index=index, dtype=float)
+    one_minute = pd.DataFrame(
+        {
+            "open": close - 0.5,
+            "high": close + 1,
+            "low": close - 1,
+            "close": close,
+            "volume": 1,
+        },
+        index=index,
+    )
+
+    _, _, five_minute = screener.getCleanedDataForDuration(
+        0, False, {}, {}, config, processor, one_minute
+    )
+
+    assert len(five_minute) == 2
+    assert five_minute.index.is_monotonic_decreasing
+    assert five_minute.iloc[0]["open"] == 104.5
+    assert five_minute.iloc[0]["high"] == 110
+    assert five_minute.iloc[0]["low"] == 104
+    assert five_minute.iloc[0]["close"] == 109
+    assert five_minute.iloc[0]["volume"] == 5
+    assert five_minute.iloc[-1]["open"] == 99.5
+    assert five_minute.iloc[-1]["high"] == 105
+    assert five_minute.iloc[-1]["low"] == 99
+    assert five_minute.iloc[-1]["close"] == 104
+    assert five_minute.iloc[-1]["volume"] == 5
+
+
 @pytest.fixture
 def stock_consumer():
     return StockScreener()

@@ -843,6 +843,58 @@ class TestDataFreshness(unittest.TestCase):
         self.assertIsNone(file_path)
         self.assertEqual(num_instruments, 0)
 
+    def test_downloads_latest_dated_pickle_for_daily_and_intraday(self):
+        import pandas as pd
+        import tempfile
+        from unittest.mock import MagicMock
+
+        for intraday, cache_name, rows in (
+            (False, "stock_data_15012026.pkl", 251),
+            (True, "intraday_stock_data_15012026.pkl", 120),
+        ):
+            with self.subTest(intraday=intraday):
+                sample_data = {
+                    symbol: pd.DataFrame(
+                        {
+                            "Open": range(rows),
+                            "High": range(1, rows + 1),
+                            "Low": range(rows),
+                            "Close": range(1, rows + 1),
+                            "Volume": range(100, 100 + rows),
+                        },
+                        index=pd.date_range(
+                            "2026-01-01",
+                            periods=rows,
+                            freq="min" if intraday else "D",
+                        ),
+                    )
+                    for symbol in ("RELIANCE", "TCS", "INFY", "HDFCBANK", "SBIN")
+                }
+                response = MagicMock(status_code=200, content=pickle.dumps(sample_data))
+
+                with tempfile.TemporaryDirectory() as data_dir:
+                    with patch(
+                        "pkscreener.classes.AssetsManager.Archiver.afterMarketStockDataExists",
+                        return_value=(False, cache_name),
+                    ), patch(
+                        "PKDevTools.classes.Archiver.get_user_data_dir",
+                        return_value=data_dir,
+                    ), patch(
+                        "pkscreener.classes.AssetsManager.requests.get",
+                        return_value=response,
+                    ) as mock_get:
+                        success, file_path, instrument_count = (
+                            PKAssetsManager.download_fresh_pkl_from_github(intraday=intraday)
+                        )
+
+                    assert success
+                    assert instrument_count == 5
+                    assert file_path.endswith(cache_name)
+                    assert cache_name in mock_get.call_args.args[0]
+                    with open(file_path, "rb") as file:
+                        downloaded = pickle.load(file)
+                    assert len(downloaded) == 5
+
     @patch('requests.post')
     @patch.dict('os.environ', {'GITHUB_TOKEN': 'test_token'})
     def test_trigger_history_download_workflow_success(self, mock_post):
