@@ -226,6 +226,25 @@ class TestPKCliRunnerRealExecution:
         result = runner.pipe_results(df)
         assert result == True
         assert "SBIN" in mock_args.options
+
+    def test_pipe_results_filters_news_outlook_before_volume_scan(
+        self, real_config, mock_args
+    ):
+        runner = PKCliRunner(real_config, mock_args)
+        mock_args.options = "X:12:51:1:>|X:0:9:2.5:"
+        results = pd.DataFrame(
+            {"Stock": ["SBIN", "ICICI"], "LTP": [100, 200]}
+        )
+
+        with patch(
+            "pkscreener.globals._buildNewsOutlookSummaries",
+            return_value=("", "Positive outlook links", ["SBIN"]),
+        ):
+            assert runner.pipe_results(results)
+
+        assert "SBIN" in mock_args.options
+        assert "ICICI" not in mock_args.options
+        assert mock_args.options.startswith("X:0:9:2.5:")
     
     def test_pipe_results_x_option_to_0(self, real_config, mock_args):
         """Test pipe_results changes X option to 0."""

@@ -479,6 +479,17 @@ Users can define custom pipes using the format:
 X:12:criteria1:>|X:0:criteria2:>|X:0:criteria3:
 ```
 
+For Telegram-delivered scans, the news outlook for every result symbol is
+included in a branded, sortable HTML attachment alongside the scan files.
+Each row shows sentiment markers and up to two recent headlines with links.
+
+The **News Outlook** scan (menu option 51) first runs the selected index's
+volume-gainers scan at a 2.5x volume ratio, then pipes only symbols with the
+chosen positive or negative outlook into `X:0:9:2.5` for the final results.
+Unlike the report addendum, this scan checks every result from the initial
+volume-gainers scan. Telegram includes the outlook links for every symbol in
+the final scan results in the branded, sortable HTML report attachment.
+
 ---
 
 ## Adding New Scanners

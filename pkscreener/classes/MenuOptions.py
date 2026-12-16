@@ -590,12 +590,20 @@ level2_X_MenuDict = {
     "48": "Bullish 10-day high breakout             ",
     "49": "52-week high approaching breakout        ",
     "50": "Show Last Screened Results               ",
+    "51": "News Outlook                             ",
 
     "M": "Back to the Top/Main menu                 ",
     "Z": "Exit (Ctrl + C)                           ",
 }
-MAX_SUPPORTED_MENU_OPTION = 49
+MAX_SUPPORTED_MENU_OPTION = 51
 MAX_MENU_OPTION = 50
+
+level3_X_NewsOutlook_MenuDict = {
+    "1": "Positive",
+    "2": "Negative",
+
+    "0": "Cancel",
+}
 
 level3_X_Reversal_MenuDict = {
     "1": "Buy Signals (Bullish Reversal)",
@@ -1382,6 +1390,15 @@ class menus:
                                                          asList=asList,
                                                          renderStyle=renderStyle,
                                                          skip=skip, 
+                                                         parent=selectedMenu)
+                elif selectedMenu.menuKey == "51":
+                    return self.renderMenuFromDictionary(dict=level3_X_NewsOutlook_MenuDict,
+                                                         exceptionKeys=["0"],
+                                                         coloredValues=["1"],
+                                                         defaultMenu="1",
+                                                         asList=asList,
+                                                         renderStyle=renderStyle,
+                                                         skip=skip,
                                                          parent=selectedMenu)
                 elif selectedMenu.menuKey in ["30","32"]:
                     return self.renderMenuFromDictionary(dict=level4_X_Lorenzian_MenuDict,

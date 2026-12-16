@@ -69,6 +69,7 @@ pytz>=2024.2
 
 # Telegram bot
 python-telegram-bot>=13.4,<20.0
+vaderSentiment>=3.3.2
 
 # HTTP requests and caching
 requests>=2.32.4

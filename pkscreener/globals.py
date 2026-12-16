@@ -89,6 +89,7 @@ from pkscreener.classes.MenuOptions import (
     level2_X_MenuDict,
     level2_P_MenuDict,
     level3_X_ChartPattern_MenuDict,
+    level3_X_NewsOutlook_MenuDict,
     level3_X_PopularStocks_MenuDict,
     level3_X_PotentialProfitable_MenuDict,
     PRICE_CROSS_SMA_EMA_DIRECTION_MENUDICT,
@@ -273,14 +274,8 @@ def finishScreening(downloadOnly, testing, stockDictPrimary, configManager, load
             screenResults, saveResults, defaultAnswer, menuChoiceHierarchy, user=user
         )
     if ("RUNNER" in os.environ.keys() and not downloadOnly) or userPassedArgs.log:
-        news_summary = media_group_dict.pop("NEWS", None)
+        media_group_dict.pop("NEWS", None)
         sendMessageToTelegramChannel(mediagroup=True,user=userPassedArgs.user)
-        if news_summary:
-            sendMessageToTelegramChannel(
-                message=news_summary,
-                user=userPassedArgs.user,
-                message_is_html=True,
-            )
 
 def getDownloadChoices(defaultAnswer=None):
     """
@@ -860,7 +855,13 @@ def initPostLevel1Execution(indexOption, executeOption=None, skip=[], retrial=Fa
                 executeOption = str(executeOption).upper()
             else:
                 executeOption = int(executeOption)
-                if executeOption < 0 or executeOption > MAX_MENU_OPTION: # or (executeOption > MAX_SUPPORTED_MENU_OPTION and executeOption < MAX_MENU_OPTION):
+                if (
+                    executeOption < 0
+                    or (
+                        executeOption > MAX_SUPPORTED_MENU_OPTION
+                        and executeOption != MAX_MENU_OPTION
+                    )
+                ):
                     raise ValueError
         else:
             executeOption = 0
@@ -1157,6 +1158,30 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
             return None, None
 
     handleMenu_XBG(menuOption, indexOption, executeOption)
+    if str(executeOption) == "51":
+        if len(options) >= 4:
+            outlookOption = str(options[3]).split(">|", 1)[0]
+        else:
+            outlookOption = str(
+                ConsoleMenuUtility.PKConsoleMenuTools.promptSubMenuOptions(
+                    m2.find("51")
+                )
+            )
+        if outlookOption == "0":
+            return None, None
+        if outlookOption not in level3_X_NewsOutlook_MenuDict:
+            message = f"Invalid News Outlook option: {outlookOption}"
+            default_logger().warning(message)
+            OutputControls().printOutput(message)
+            return None, None
+        selectedChoice["3"] = outlookOption
+        userPassedArgs.options = (
+            f"{menuOption}:{indexOption}:51:{outlookOption}:>|X:0:9:2.5:"
+        )
+        if isinstance(userPassedArgs.systemlaunched, str):
+            userPassedArgs.systemlaunched = userPassedArgs.options
+        options = [str(menuOption), str(indexOption), "9", "2.5"]
+        executeOption = 9
     if str(indexOption).upper() == "M" or str(executeOption).upper() == "M":
         ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
         # Go back to the caller. It will show the console menu again.
@@ -2648,6 +2673,9 @@ def updateMenuChoiceHierarchy():
                     from pkscreener.classes.MenuOptions import level3_X_PopularStocks_MenuDict
                     if level3_key in level3_X_PopularStocks_MenuDict:
                         level3_text = level3_X_PopularStocks_MenuDict[level3_key]
+            elif level2_key == "51":  # News Outlook
+                if level3_key in level3_X_NewsOutlook_MenuDict:
+                    level3_text = level3_X_NewsOutlook_MenuDict[level3_key]
             elif level2_key == "33":  # Potential Profitable
                 if hasattr(sys.modules[__name__], 'level3_X_PotentialProfitable_MenuDict'):
                     from pkscreener.classes.MenuOptions import level3_X_PotentialProfitable_MenuDict
@@ -3074,16 +3102,30 @@ def _formatTelegramScanCaption(saveResultsTrimmed, caption, elapsed_text):
     return caption, final_caption
 
 
-def _buildNewsOutlookSummaries(saveResults):
+def _buildNewsOutlookSummaries(
+    saveResults,
+    is_news_scan=False,
+    outlook_filter=None,
+    return_symbols=False,
+    return_outlooks=False,
+):
+    if return_symbols and return_outlooks:
+        empty_result = ("", "", [], [])
+    elif return_symbols:
+        empty_result = ("", "", [])
+    elif return_outlooks:
+        empty_result = ("", "", [])
+    else:
+        empty_result = ("", "")
     if saveResults is None or saveResults.empty:
-        return "", ""
+        return empty_result
     sample_count = min(
-        max(int(configManager.telegramSampleNumberRows), 0), 5
-    )
+            max(int(configManager.telegramSampleNumberRows), 0), 5
+        ) if not is_news_scan else len(saveResults)
     if sample_count == 0:
-        return "", ""
+        return empty_result
 
-    report_results = saveResults.head(50)
+    report_results = saveResults.head(50 if not is_news_scan else len(saveResults))
     sample = (
         report_results.tail(sample_count)
         if "EoDDiff" in report_results.columns
@@ -3101,10 +3143,48 @@ def _buildNewsOutlookSummaries(saveResults):
     )
 
     outlooks = fetch_news_outlooks(symbols, max_symbols=sample_count)
-    return (
+    if outlook_filter is not None:
+        outlooks = [
+            outlook
+            for outlook in outlooks
+            if outlook.tone.lower().startswith(outlook_filter.lower())
+        ]
+    summaries = (
         format_news_outlooks(outlooks),
         format_news_outlooks_html(outlooks),
     )
+    if return_symbols and return_outlooks:
+        return (*summaries, [outlook.symbol for outlook in outlooks], outlooks)
+    if return_symbols:
+        return (*summaries, [outlook.symbol for outlook in outlooks])
+    if return_outlooks:
+        return (*summaries, outlooks)
+    return summaries
+
+
+def _addNewsOutlookHtmlAttachment(outlooks, scanTitle, pngName):
+    if not outlooks:
+        return None
+    from pkscreener.classes.NewsSentiment import write_news_outlook_html_report
+
+    reportPath = os.path.join(
+        Archiver.get_user_data_dir(), f"{os.path.basename(pngName)}_News_Outlook.html"
+    )
+    try:
+        write_news_outlook_html_report(outlooks, reportPath, scanTitle)
+    except OSError as exc:
+        default_logger().warning(
+            f"Unable to create the Telegram news outlook attachment: {exc}",
+            exc_info=True,
+        )
+        return None
+    media_group_dict.setdefault("ATTACHMENTS", []).append(
+        {
+            "FILEPATH": reportPath,
+            "CAPTION": f"News outlook for {scanTitle}",
+        }
+    )
+    return reportPath
 
 
 def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, menuChoiceHierarchy, testing, user=None, executeOption=None, menuOption=None):
@@ -3295,10 +3375,20 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         else:
             OutputControls().printOutput(f"\n  [+] {colorText.WARN}No new stock may have been added in the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}", enableMultipleLineOutput=True)
     news_summary = ""
-    telegram_news_summary = ""
-    if not testing and screenResults is not None and not screenResults.empty:
+    news_outlooks = []
+    if (
+        not testing
+        and screenResults is not None
+        and not screenResults.empty
+    ):
         try:
-            news_summary, telegram_news_summary = _buildNewsOutlookSummaries(saveResults)
+            news_summary, _, news_outlooks = (
+                _buildNewsOutlookSummaries(
+                    saveResults,
+                    is_news_scan=True,
+                    return_outlooks=True,
+                )
+            )
         except ImportError as exc:
             default_logger().warning(
                 f"Recent-news outlook is unavailable because its dependency is missing: {exc}"
@@ -3422,8 +3512,9 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                         media_group_dict["ATTACHMENTS"] = [{"FILEPATH": kite_file_path, "CAPTION": kite_caption.replace('&', 'n')},
                                                         {"FILEPATH": png_filepath, "CAPTION": finalCaption.replace('&', 'n')}]
                         media_group_dict["CAPTION"] = caption
-                    if telegram_news_summary:
-                        media_group_dict["NEWS"] = telegram_news_summary
+                        _addNewsOutlookHtmlAttachment(
+                            news_outlooks, menuChoiceHierarchy.strip(), pngName
+                        )
                     # Let's send the backtest results now only if the user requested 1-on-1 for scan.
                     if user is not None:
                         # Now let's try and send backtest results

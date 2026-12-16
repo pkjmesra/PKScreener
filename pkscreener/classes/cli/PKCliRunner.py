@@ -213,6 +213,64 @@ class PKCliRunner:
             monitor_option = next_ones[1]
             if len(monitor_option) == 0:
                 return False
+
+            first_options = next_ones[0].strip().split(":")
+            if (
+                len(first_options) >= 4
+                and first_options[2] == "51"
+            ):
+                from pkscreener.globals import (
+                    _buildNewsOutlookSummaries,
+                    sendMessageToTelegramChannel,
+                )
+
+                outlook_filter = {
+                    "1": "positive",
+                    "2": "negative",
+                }.get(first_options[3])
+                if outlook_filter is None:
+                    message = "Invalid News Outlook sub-option in piped scan."
+                    default_logger().warning(message)
+                    OutputControls().printOutput(message)
+                    return False
+                matching_symbols = []
+                if prev_output is not None and not prev_output.empty:
+                    (
+                        _,
+                        _,
+                        matching_symbols,
+                    ) = _buildNewsOutlookSummaries(
+                        prev_output,
+                        is_news_scan=True,
+                        outlook_filter=outlook_filter,
+                        return_symbols=True,
+                    )
+                matching_symbols = {
+                    str(symbol).strip().upper().split(".", 1)[0]
+                    for symbol in matching_symbols
+                }
+                if prev_output is not None and not prev_output.empty:
+                    stock_values = (
+                        prev_output["Stock"].astype(str)
+                        if "Stock" in prev_output.columns
+                        else prev_output.index.astype(str)
+                    )
+                    normalized_stocks = stock_values.map(
+                        lambda symbol: symbol.strip().upper().split(".", 1)[0]
+                    )
+                    prev_output = prev_output.loc[
+                        normalized_stocks.isin(matching_symbols)
+                    ].copy()
+                if not matching_symbols or prev_output is None or prev_output.empty:
+                    message = (
+                        f"No volume-gainer stocks had a {outlook_filter} news outlook."
+                    )
+                    OutputControls().printOutput(message)
+                    if self.args.user is not None:
+                        sendMessageToTelegramChannel(
+                            message=message, user=self.args.user
+                        )
+                    return False
             
             last_component = ":".join(monitor_option.split(":")[-2:])
             if "i" in last_component and "," not in last_component and " " in last_component:

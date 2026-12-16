@@ -674,6 +674,10 @@ def _add_level3_hierarchy(
     
     elif exec_option == "21":  # Popular Stocks
         hierarchy += f'>{level3_popular_stocks_dict[selected_choice["3"]].strip()}'
+
+    elif exec_option == "51":  # News Outlook
+        from pkscreener.classes.MenuOptions import level3_X_NewsOutlook_MenuDict
+        hierarchy += f'>{level3_X_NewsOutlook_MenuDict[selected_choice["3"]].strip()}'
     
     elif exec_option == "33":  # Potential Profitable
         hierarchy += f'>{level3_potential_profitable_dict[selected_choice["3"]].strip()}'

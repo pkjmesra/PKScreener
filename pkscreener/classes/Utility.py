@@ -100,7 +100,8 @@ def marketStatus(instrument_id=256265, prefix=""):
         instrument_data = all_data.get(str(instrument_id))
         
         if not instrument_data:
-            return f"Error: No data found for instrument ID: {instrument_id}"
+            default_logger().debug(f"Error: No data found for instrument ID: {instrument_id}")
+            raise Exception(f"No data found for instrument ID: {instrument_id}")
         
         # Extract required fields
         trading_symbol = instrument_data.get('trading_symbol', 'N/A')
@@ -132,7 +133,7 @@ def marketStatus(instrument_id=256265, prefix=""):
         result = f"{prefix}{' | ' if len(prefix) > 0 else ''}{trading_symbol} ({close_price} | {percent_formatted} | {date_formatted} | {time_formatted})"
         return result if len(prefix) > 0 else marketStatus(instrument_id=265, prefix=result)
     except Exception as e:
-        return "N/A"
+        return f"{prefix}{' | ' if len(prefix) > 0 else ''}"
 
 art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
 

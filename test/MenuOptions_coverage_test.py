@@ -463,6 +463,27 @@ class TestMenuOptionsCoverage:
             mock_ota.assert_called()
         finally:
             output_ctrl.enableMultipleLineOutput = original_value
+
+    def test_news_outlook_scan_has_positive_and_negative_submenus(self):
+        from pkscreener.classes.MenuOptions import menus
+
+        top_menu = menus()
+        top_menu.renderForMenu(asList=True)
+        index_menu = menus()
+        index_menu.renderForMenu(selectedMenu=top_menu.find("X"), asList=True)
+        scan_menu = menus()
+        scan_menu.renderForMenu(selectedMenu=index_menu.find("12"), asList=True)
+
+        news_menu = scan_menu.find("51")
+        assert news_menu is not None
+        outlook_menu = menus()
+        options = outlook_menu.renderForMenu(
+            selectedMenu=news_menu, asList=True
+        )
+
+        assert {
+            option.menuText.strip() for option in options
+        } >= {"Positive", "Negative"}
     
     def test_from_dictionary_with_skip(self):
         """Test fromDictionary with skip parameter."""

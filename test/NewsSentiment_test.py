@@ -86,6 +86,21 @@ def test_fetch_news_outlooks_zero_limit_does_not_fetch():
     get.assert_not_called()
 
 
+def test_fetch_news_outlooks_honors_explicit_limits_above_default():
+    symbols = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"]
+    with patch.object(
+        NewsSentiment,
+        "_fetch_symbol_news",
+        side_effect=lambda symbol: NewsSentiment.StockNewsOutlook(
+            symbol=symbol, tone="positive"
+        ),
+    ) as fetch:
+        outlooks = NewsSentiment.fetch_news_outlooks(symbols, max_symbols=len(symbols))
+
+    assert len(outlooks) == len(symbols)
+    assert fetch.call_count == len(symbols)
+
+
 def test_news_summary_uses_only_the_report_sample(monkeypatch):
     news_symbols = []
     monkeypatch.setattr(report_globals.configManager, "telegramSampleNumberRows", 2)
@@ -124,6 +139,57 @@ def test_news_summary_uses_only_the_report_sample(monkeypatch):
         "html:E,F",
     )
     assert news_symbols == ["E", "F"]
+
+
+def test_news_summary_returns_only_matching_outlook_symbols(monkeypatch):
+    outlooks = [
+        NewsSentiment.StockNewsOutlook(symbol="AAA", tone="positive ✅"),
+        NewsSentiment.StockNewsOutlook(symbol="BBB", tone="negative 🔴"),
+        NewsSentiment.StockNewsOutlook(symbol="CCC", tone="neutral 🟠"),
+    ]
+    monkeypatch.setattr(
+        NewsSentiment, "fetch_news_outlooks", lambda symbols, max_symbols: outlooks
+    )
+
+    results = pd.DataFrame(
+        {"Stock": ["AAA", "BBB", "CCC"]},
+        index=["AAA", "BBB", "CCC"],
+    )
+    plain, html, symbols = report_globals._buildNewsOutlookSummaries(
+        results,
+        is_news_scan=True,
+        outlook_filter="negative",
+        return_symbols=True,
+    )
+
+    assert "BBB: negative" in plain
+    assert "AAA" not in plain
+    assert "BBB" in html
+    assert symbols == ["BBB"]
+
+
+def test_full_scan_news_summary_covers_every_result_symbol(monkeypatch):
+    results = pd.DataFrame(
+        {"Stock": [f"STOCK{index}" for index in range(8)]},
+        index=[f"STOCK{index}" for index in range(8)],
+    )
+    fetched = []
+
+    def fetch(symbols, max_symbols):
+        fetched.extend(symbols)
+        return [
+            NewsSentiment.StockNewsOutlook(symbol=symbol, tone="neutral 🟠")
+            for symbol in symbols
+        ]
+
+    monkeypatch.setattr(NewsSentiment, "fetch_news_outlooks", fetch)
+
+    _, _, outlooks = report_globals._buildNewsOutlookSummaries(
+        results, is_news_scan=True, return_outlooks=True
+    )
+
+    assert fetched == list(results["Stock"])
+    assert [outlook.symbol for outlook in outlooks] == fetched
 
 
 def test_telegram_caption_formatter_preserves_regular_and_intraday_context():
@@ -204,7 +270,72 @@ def test_telegram_news_headlines_are_escaped_hyperlinks():
     assert "https://news.test/item?a=1&b=2" not in summary
 
 
-def test_finish_screening_sends_news_after_the_scan_media_group(monkeypatch):
+def test_news_outlook_html_report_is_branded_sortable_and_includes_every_symbol(
+    tmp_path,
+):
+    outlooks = [
+        NewsSentiment.StockNewsOutlook(
+            symbol=f"STOCK{index}",
+            tone="negative 🔴" if index == 1 else "positive ✅",
+            headlines=(
+                NewsSentiment.NewsHeadline(
+                    title=f"Headline {index} & <market>",
+                    source="Source",
+                    url=f"https://news.test/{index}",
+                    compound_score=0.5,
+                ),
+            ),
+        )
+        for index in range(40)
+    ]
+    report_path = tmp_path / "news-outlook.html"
+
+    NewsSentiment.write_news_outlook_html_report(
+        outlooks, str(report_path), "Daily scan"
+    )
+    report = report_path.read_text(encoding="utf-8")
+
+    assert 'alt="PKScreener logo"' in report
+    assert "<table id=\"newsTable\">" in report
+    assert 'onclick="sortNews(0)"' in report
+    assert 'onclick="sortNews(1)"' in report
+    assert 'onclick="sortNews(2)"' in report
+    assert 'onclick="sortNews(3)"' in report
+    assert "function sortNews(column)" in report
+    assert "🟢" in report and "🔴" in report
+    assert "Headline 1 &amp; &lt;market&gt;" in report
+    assert all(f"STOCK{index}" in report for index in range(40))
+    assert all(f"https://news.test/{index}" in report for index in range(40))
+
+
+def test_news_report_is_appended_to_scan_media_group(monkeypatch, tmp_path):
+    existing_attachment = {"FILEPATH": "scan.png", "CAPTION": "Scan results"}
+    monkeypatch.setattr(
+        report_globals,
+        "media_group_dict",
+        {"ATTACHMENTS": [existing_attachment]},
+    )
+    monkeypatch.setattr(
+        report_globals.Archiver, "get_user_data_dir", lambda: str(tmp_path)
+    )
+    outlooks = [
+        NewsSentiment.StockNewsOutlook(symbol="TCS", tone="positive ✅")
+    ]
+
+    report_path = report_globals._addNewsOutlookHtmlAttachment(
+        outlooks, "Daily scan", "PKS_X_12"
+    )
+
+    assert report_path.endswith("PKS_X_12_News_Outlook.html")
+    assert report_globals.media_group_dict["ATTACHMENTS"] == [
+        existing_attachment,
+        {"FILEPATH": report_path, "CAPTION": "News outlook for Daily scan"},
+    ]
+    with open(report_path, encoding="utf-8") as report_file:
+        assert "TCS" in report_file.read()
+
+
+def test_finish_screening_does_not_send_news_as_separate_message(monkeypatch):
     sent = []
     monkeypatch.setattr(
         report_globals,
@@ -232,11 +363,6 @@ def test_finish_screening_sends_news_after_the_scan_media_group(monkeypatch):
 
     assert sent == [
         {"mediagroup": True, "user": "12345"},
-        {
-            "message": "recent headlines",
-            "user": "12345",
-            "message_is_html": True,
-        },
     ]
 
 

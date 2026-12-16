@@ -484,14 +484,22 @@ X:12:criteria1:>|X:0:criteria2:>|X:0:criteria3:
 
 Scan reports show the screened technical results in the console and, for
 Telegram-delivered scans, as an image/media group. For non-empty reports, the
-console and Telegram response also include recent Google News headlines for the
-symbols in the report sample (up to five symbols and two headlines per symbol).
-Headline tone is classified as positive, neutral, or negative; it describes
-headline wording and is not a price forecast or investment advice.
+console includes a recent Google News summary, and Telegram attaches a branded,
+sortable HTML news-outlook report covering every symbol in the scan results.
+The report includes up to two headlines per symbol. Headline tone is classified
+as positive, neutral, or negative; it describes headline wording and is not a
+price forecast or investment advice.
 
 News lookups run concurrently with short request timeouts and use a 15-minute
 in-memory cache. If a lookup fails, scan results remain available and the
 outlook marks the affected symbol as unavailable.
+
+The **News Outlook** scan (menu option 51) first runs the selected index's
+volume-gainers scan at a 2.5x volume ratio, then pipes only symbols with the
+chosen positive or negative outlook into `X:0:9:2.5` for the final results.
+Unlike the report addendum, this scan checks every result from the initial
+volume-gainers scan. Telegram receives the outlook links for every matching
+symbol in the final scan results as part of the HTML report attachment.
 
 ---
 
