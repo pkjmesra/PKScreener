@@ -850,25 +850,7 @@ class PKAssetsManager:
             if not symbols_to_check:
                 return stockDict
 
-        symbols_to_update = []
-        for symbol in symbols_to_check:
-            stock_data = stockDict.get(symbol)
-            if not isinstance(stock_data, dict) or not stock_data.get("index"):
-                continue
-            indices = list(stock_data["index"])
-            recent_indices = indices[-5:] + indices[:5]
-            has_today = False
-            for index in recent_indices:
-                try:
-                    index_date = PKAssetsManager._ensure_timezone_aware(index, timezone).strftime("%Y-%m-%d")
-                except Exception:
-                    index_date = str(index)[:10]
-                if index_date == today_str:
-                    has_today = True
-                    break
-            if not has_today:
-                symbols_to_update.append(symbol)
-
+        symbols_to_update = symbols_to_check
         if not symbols_to_update:
             return stockDict
         
@@ -952,9 +934,6 @@ class PKAssetsManager:
                 except Exception:
                     continue
         
-        if not tick_lookup:
-            return stockDict
-        
         # Process stocks in parallel
         updated_count = 0
         failed_count = 0
@@ -1031,16 +1010,17 @@ class PKAssetsManager:
                     return False
         
         # Use ThreadPoolExecutor for parallel processing
-        max_workers = max(2,min(32, len(tick_lookup) // 10 + 1))
-        
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {executor.submit(process_stock, symbol): symbol for symbol in tick_lookup.keys()}
-            
-            for future in as_completed(futures):
-                if future.result():
-                    updated_count += 1
-                else:
-                    failed_count += 1
+        if tick_lookup:
+            max_workers = max(2,min(32, len(tick_lookup) // 10 + 1))
+
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = {executor.submit(process_stock, symbol): symbol for symbol in tick_lookup.keys()}
+
+                for future in as_completed(futures):
+                    if future.result():
+                        updated_count += 1
+                    else:
+                        failed_count += 1
         
         # Final logging
         if updated_count > 0:
@@ -1051,6 +1031,21 @@ class PKAssetsManager:
                 + (f" ({failed_count} failed)" if failed_count > 0 else "")
                 + colorText.END
             )
+
+        # Normalize every loaded symbol, not only symbols changed by ticks.
+        # This guarantees at most one row per date and, when a tick exists,
+        # replaces older today's row(s) with the latest tick aggregate.
+        for symbol, stock_data in stockDict.items():
+            if not isinstance(stock_data, dict):
+                continue
+            indices = stock_data.get("index", [])
+            rows = stock_data.get("data", [])
+            if indices and rows and len(indices) == len(rows):
+                final_index, final_data = (
+                    PKAssetsManager._deduplicate_by_date_fast_aware(indices, rows)
+                )
+                stock_data["index"] = final_index
+                stock_data["data"] = final_data
         
         return stockDict
 
@@ -1308,6 +1303,70 @@ class PKAssetsManager:
             
         except Exception as e:
             default_logger().debug(f"Error downloading pkl from GitHub: {e}")
+            return False, None, 0
+
+    @staticmethod
+    def download_exact_dated_branch_cache(intraday=False) -> tuple:
+        """
+        Download and validate the exact dated cache selected for the last
+        market session. This method never substitutes an older or undated
+        fallback cache.
+        """
+        try:
+            data_dir = Archiver.get_user_data_dir()
+            _, expected_cache_file_name = Archiver.afterMarketStockDataExists(
+                intraday=intraday
+            )
+            local_path = os.path.join(data_dir, expected_cache_file_name)
+            validation_path = local_path + ".branch-validation"
+            urls = [
+                "https://raw.githubusercontent.com/pkjmesra/PKScreener/"
+                f"actions-data-download/actions-data-download/{expected_cache_file_name}",
+                "https://raw.githubusercontent.com/pkjmesra/PKScreener/"
+                f"actions-data-download/results/Data/{expected_cache_file_name}",
+            ]
+
+            for url in urls:
+                success, downloaded_path, num_instruments, avg_rows = (
+                    PKAssetsManager._download_and_validate_pkl(
+                        url, validation_path, 100
+                    )
+                )
+                if not success:
+                    continue
+                try:
+                    local_count = 0
+                    if os.path.exists(local_path):
+                        with open(local_path, "rb") as local_file:
+                            local_count = len(pickle.load(local_file) or {})
+                    with open(downloaded_path, "rb") as branch_file:
+                        branch_count = len(pickle.load(branch_file) or {})
+                    default_logger().info(
+                        "Validated dated branch cache versus local cache: "
+                        f"branch instruments={branch_count}, "
+                        f"local instruments={local_count}"
+                    )
+                except Exception as exc:
+                    default_logger().debug(
+                        f"Unable to compare branch and local cache metadata: {exc}"
+                    )
+                os.replace(downloaded_path, local_path)
+                default_logger().info(
+                    "Downloaded exact dated branch cache "
+                    f"{expected_cache_file_name}: {url} "
+                    f"({num_instruments} instruments, {avg_rows:.1f} rows/stock)"
+                )
+                return True, local_path, num_instruments
+
+            default_logger().warning(
+                "Exact dated branch cache unavailable: "
+                f"{expected_cache_file_name}"
+            )
+            return False, None, 0
+        except Exception as exc:
+            default_logger().warning(
+                f"Failed to download exact dated branch cache: {exc}"
+            )
             return False, None, 0
 
     @staticmethod
@@ -1857,6 +1916,20 @@ class PKAssetsManager:
         #     except Exception as e:
         #         default_logger().error(f"Error downloading latest file:{e}")
         #     isTrading = False
+        if isTrading and not downloadOnly:
+            branch_success, branch_path, _ = (
+                PKAssetsManager.download_exact_dated_branch_cache(
+                    intraday=isIntraday
+                )
+            )
+            if branch_success:
+                srcFilePath = branch_path
+                exists = True
+            else:
+                default_logger().warning(
+                    "Using local/other available cache because the exact "
+                    f"{cache_file} branch cache could not be downloaded"
+                )
         if userDownloadOption is not None and "B" in userDownloadOption: # Backtests
             isTrading = False
         # Check if NSEI data is requested

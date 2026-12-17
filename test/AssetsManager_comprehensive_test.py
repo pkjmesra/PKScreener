@@ -36,6 +36,36 @@ from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes import Archiver
 
 
+class TestExactDatedBranchCache:
+    @patch('pkscreener.classes.AssetsManager.Archiver.get_user_data_dir')
+    @patch('pkscreener.classes.AssetsManager.Archiver.afterMarketStockDataExists')
+    @patch.object(PKAssetsManager, '_download_and_validate_pkl')
+    def test_downloads_exact_dated_cache_without_fallback(
+        self, mock_download, mock_cache_file, mock_data_dir, tmp_path
+    ):
+        mock_data_dir.return_value = str(tmp_path)
+        mock_cache_file.return_value = (True, 'stock_data_16122026.pkl')
+
+        def download(url, output_path, min_rows):
+            with open(output_path, 'wb') as output_file:
+                pickle.dump(
+                    {'RELIANCE': {'data': [[1, 2, 3, 4, 5]] * 100}},
+                    output_file,
+                )
+            return True, output_path, 1, 100
+
+        mock_download.side_effect = download
+
+        success, path, count = PKAssetsManager.download_exact_dated_branch_cache(
+            intraday=False
+        )
+
+        assert success
+        assert path == str(tmp_path / 'stock_data_16122026.pkl')
+        assert count == 1
+        assert 'stock_data_16122026.pkl' in mock_download.call_args_list[0].args[0]
+
+
 class TestIsDataFresh:
     """Comprehensive tests for is_data_fresh method."""
     
@@ -222,6 +252,60 @@ class TestValidateDataFreshness:
 
 class TestApplyFreshTicksToData:
     """Comprehensive tests for _apply_fresh_ticks_to_data method."""
+
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.currentDateTime')
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.isTradingTime', return_value=True)
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.wasTradedOn', return_value=True)
+    @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.isTodayHoliday', return_value=(False, None))
+    @patch('requests.get')
+    def test_existing_today_rows_are_replaced_by_one_tick_row(
+        self, mock_get, mock_is_holiday, mock_was_traded, mock_is_trading,
+        mock_current_time
+    ):
+        import pytz
+
+        timezone = pytz.timezone("Asia/Kolkata")
+        mock_current_time.return_value = timezone.localize(datetime(2026, 12, 17, 12, 0))
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            '12345': {
+                'trading_symbol': 'RELIANCE',
+                'ohlcv': {
+                    'timestamp': '2026-12-17T12:30:00+05:30',
+                    'open': 2500.0,
+                    'high': 2520.0,
+                    'low': 2490.0,
+                    'close': 2510.0,
+                    'volume': 1000000,
+                },
+            }
+        }
+        mock_get.return_value = mock_response
+        stock_dict = {
+            'RELIANCE': {
+                'data': [
+                    [2400, 2450, 2390, 2440, 900000],
+                    [2490, 2500, 2480, 2495, 950000],
+                    [2495, 2510, 2490, 2505, 980000],
+                ],
+                'index': [
+                    '2026-12-16T15:30:00+05:30',
+                    '2026-12-17T09:30:00+05:30',
+                    '2026-12-17T11:30:00+05:30',
+                ],
+                'columns': ['open', 'high', 'low', 'close', 'volume'],
+            }
+        }
+
+        result = PKAssetsManager._apply_fresh_ticks_to_data(stock_dict)
+        today_indices = [
+            index for index in result['RELIANCE']['index']
+            if str(index).startswith('2026-12-17')
+        ]
+
+        assert len(today_indices) == 1
+        assert result['RELIANCE']['data'][-1][3] == 2510.0
     
     @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.isTradingTime', return_value=True)
     @patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.wasTradedOn', return_value=True)
