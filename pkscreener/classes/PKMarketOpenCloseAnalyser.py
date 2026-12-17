@@ -108,8 +108,13 @@ class PKMarketOpenCloseAnalyser:
             shouldSuppress = not OutputControls().enableMultipleLineOutput
             with SuppressOutput(suppress_stderr=shouldSuppress, suppress_stdout=shouldSuppress):
                 save_df, screen_df = PKMarketOpenCloseAnalyser.diffMorningCandleDataWithLatestDailyCandleData(screen_df,save_df, updatedCandleData, allDailyCandles,runOptionName=runOptionName,filteredListOfStocks=filteredListOfStocks)
-        except: # pragma: no cover
-            pass
+        except Exception as exc:
+            default_logger().error(
+                "Morning vs close analysis failed; no partial/zeroed outcome "
+                f"was reported: {exc}",
+                exc_info=True,
+            )
+            raise
         AssetsManager.PKAssetsManager.saveStockData(allDailyCandles,PKMarketOpenCloseAnalyser.configManager,1,False,False, True)
         return save_df, screen_df
 
@@ -261,8 +266,9 @@ class PKMarketOpenCloseAnalyser:
         morningIntradayCandle = {}
         stocks = list(allDailyIntradayCandles.keys())
         numOfCandles = PKMarketOpenCloseAnalyser.configManager.morninganalysiscandlenumber
-        duration = PKMarketOpenCloseAnalyser.configManager.morninganalysiscandleduration
-        numOfCandles = numOfCandles * int(duration.replace("m",""))
+        duration = str(PKMarketOpenCloseAnalyser.configManager.morninganalysiscandleduration)
+        duration_minutes = int(duration.lower().replace("m", "") or "1")
+        numOfCandles = numOfCandles * duration_minutes
         for stock in stocks:
             try:
                 # Let's get the saved data from the DB. Then we need to only
@@ -271,18 +277,39 @@ class PKMarketOpenCloseAnalyser:
                 # We'd then combine the data from 9:15 to 9:57 as a single candle of 
                 # OHLCV and replace the last daily candle with this one candle to
                 # simulate the scan outcome from morning.
-                df = pd.DataFrame(data=allDailyIntradayCandles[stock]["data"],
-                                columns=allDailyIntradayCandles[stock]["columns"],
-                                index=allDailyIntradayCandles[stock]["index"])
+                stock_candles = allDailyIntradayCandles[stock]
+                df = pd.DataFrame(
+                    data=stock_candles["data"],
+                    columns=stock_candles["columns"],
+                    index=stock_candles["index"],
+                )
+                df.index = pd.to_datetime(df.index)
+                if df.index.tz is None:
+                    df.index = df.index.tz_localize("Asia/Kolkata")
+                else:
+                    df.index = df.index.tz_convert("Asia/Kolkata")
+                trading_date = PKDateUtilities.tradingDate()
+                trading_date = trading_date.date() if hasattr(trading_date, "date") else trading_date
+                trading_rows = df[df.index.date == trading_date]
+                if len(trading_rows) == 0:
+                    trading_date = df.index.max().date()
+                    trading_rows = df[df.index.date == trading_date]
+                df = trading_rows
+                market_open = pd.Timestamp(
+                    f"{trading_date} {MarketHours().openHour:02}:{MarketHours().openMinute:02}",
+                    tz="Asia/Kolkata",
+                )
+                if sliceWindowDatetime is not None:
+                    alert_time = pd.Timestamp(sliceWindowDatetime)
+                    if alert_time.tzinfo is None:
+                        alert_time = alert_time.tz_localize("Asia/Kolkata")
+                else:
+                    alert_time = market_open + pd.Timedelta(
+                        minutes=candle1MinuteNumberSinceMarketStarted
+                    )
+                df = df[(df.index >= market_open) & (df.index <= alert_time)]
                 if sliceWindowDatetime is None:
                     df = df.head(numOfCandles)
-                try:
-                    alertCandleTimestamp = sliceWindowDatetime if sliceWindowDatetime is not None else f'{PKDateUtilities.tradingDate().strftime(f"%Y-%m-%d")} {MarketHours().openHour:02}:{MarketHours().openMinute+candle1MinuteNumberSinceMarketStarted}:00+05:30'
-                    df = df[df.index <=  pd.to_datetime(alertCandleTimestamp).to_datetime64()]
-                except: # pragma: no cover
-                    alertCandleTimestamp = sliceWindowDatetime if sliceWindowDatetime is not None else f'{PKDateUtilities.tradingDate().strftime(f"%Y-%m-%d")} {MarketHours().openHour:02}:{MarketHours().openMinute+candle1MinuteNumberSinceMarketStarted}:00+05:30'
-                    df = df[df.index <=  pd.to_datetime(alertCandleTimestamp, utc=True)]
-                    pass
                 with pd.option_context('mode.chained_assignment', None):
                     df.dropna(axis=0, how="all", inplace=True)
                 if df is not None and len(df) > 0:
@@ -291,8 +318,8 @@ class PKMarketOpenCloseAnalyser:
                     combinedCandle = {"open":PKMarketOpenCloseAnalyser.getMorningOpen(df), "high":max(df["high"]), 
                                     "low":min(df["low"]),"close":close,
                                     "Adj Close":adjClose,"volume":sum(df["volume"])}
-                    tradingDate = df.index[-1] #PKDateUtilities.tradingDate()
-                    timestamp = datetime.datetime.strptime(tradingDate.strftime("%Y-%m-%d %H:%M:%S"),"%Y-%m-%d %H:%M:%S")
+                    tradingDate = df.index[-1]
+                    timestamp = tradingDate.to_pydatetime().replace(tzinfo=None)
                     df = pd.DataFrame([combinedCandle], columns=df.columns, index=[timestamp])
                     morningIntradayCandle[stock] = df.to_dict("split")
             except KeyboardInterrupt: # pragma: no cover
@@ -304,7 +331,7 @@ class PKMarketOpenCloseAnalyser:
 
     def getMorningOpen(df):
         try:
-            open = df["open"][0]
+            open = df["open"].iloc[0]
         except KeyError: # pragma: no cover
             open = df["open"][df.index.values[0]]
         index = 0
@@ -318,7 +345,7 @@ class PKMarketOpenCloseAnalyser:
     
     def getMorningClose(df):
         try:
-            close = df["close"][-1]
+            close = df["close"].iloc[-1]
         except KeyError: # pragma: no cover
             close = df["close"][df.index.values[-1]]
         index = len(df)
@@ -341,8 +368,22 @@ class PKMarketOpenCloseAnalyser:
             try:
                 priceDict = {}
                 if stock in intradayStocks:
+                    daily_candle = mutableAllDailyCandles[stock]
+                    if not daily_candle.get("data") or not daily_candle.get("index"):
+                        raise ValueError("daily candle is empty")
                     morningPrice = round(morningIntradayCandle[stock]["data"][0][3],2)
-                    closePrice = round(mutableAllDailyCandles[stock]["data"][-1][3],2)
+                    closePrice = round(daily_candle["data"][-1][3],2)
+                    if not pd.notna(closePrice) or not pd.notna(morningPrice):
+                        raise ValueError("daily or morning close is unavailable")
+                    morning_index = morningIntradayCandle[stock].get("index")
+                    if not morning_index:
+                        raise ValueError("morning candle timestamp is unavailable")
+                    morning_index_value = pd.to_datetime(morning_index[-1])
+                    morning_date = (
+                        morning_index_value.tz_convert("Asia/Kolkata").date()
+                        if morning_index_value.tzinfo is not None
+                        else morning_index_value.date()
+                    )
                     priceDict["Stock"] = stock
                     priceDict["Morning"] = morningPrice
                     priceDict["EoD"] = closePrice
@@ -350,15 +391,24 @@ class PKMarketOpenCloseAnalyser:
                     # We basically need to replace today's candle with a single candle that has data from market open to the time
                     # when we are taking as reference point in the morning. This is how it would have looked when running the scan 
                     # in the morning hours.
-                    mutableAllDailyCandles[stock]["data"] = mutableAllDailyCandles[stock]["data"][:-1] + [morningIntradayCandle[stock]["data"][0]]
-                    mutableAllDailyCandles[stock]["index"] = mutableAllDailyCandles[stock]["index"][:-1] + morningIntradayCandle[stock]["index"]
+                    daily_index = pd.to_datetime(daily_candle["index"], utc=True)
+                    if len(daily_index) == 0 or daily_index[-1].date() != morning_date:
+                        raise ValueError(
+                            f"latest daily candle date {daily_index[-1].date() if len(daily_index) else 'missing'} "
+                            f"does not match morning intraday date {morning_date}"
+                        )
+                    daily_candle["data"] = daily_candle["data"][:-1] + [morningIntradayCandle[stock]["data"][0]]
+                    daily_candle["index"] = daily_candle["index"][:-1] + morningIntradayCandle[stock]["index"]
                 else:
                     # We should ideally have all stocks from intraday and eod matching,
                     # but for whatever reason, if we don't have the stock, we should skip those
                     # stocks from analysis
                     del mutableAllDailyCandles[stock]
-            except: # pragma: no cover
+            except Exception as exc:
                 del mutableAllDailyCandles[stock]
+                default_logger().debug(
+                    f"Excluded {stock} from morning-v-close simulation: {exc}"
+                )
                 if 'PKDevTools_Default_Log_Level' in os.environ.keys():
                     intradayChange = colorText.miniTabulator().tabulate(
                                         pd.DataFrame(listPriceDict),
@@ -375,165 +425,183 @@ class PKMarketOpenCloseAnalyser:
         return latest_daily_df
 
     def diffMorningCandleDataWithLatestDailyCandleData(screen_df,save_df, updatedCandleData, allDailyCandles,runOptionName=None,filteredListOfStocks=[]):
-        save_df.reset_index(inplace=True)
-        screen_df.reset_index(inplace=True)
-        save_df.drop(f"index", axis=1, inplace=True, errors="ignore")
-        screen_df.drop(f"index", axis=1, inplace=True, errors="ignore")
-        stocks = save_df["Stock"]
-        filterStocks = []
-        for stock in stocks:
-            if stock in filteredListOfStocks:
-                filterStocks.append(stock)
-        stocks = filterStocks
-        save_df = save_df[save_df['Stock'].isin(filteredListOfStocks)]
-        df_screenResults = None
-        for stk in filteredListOfStocks:
-            df_screenResults_filter = screen_df[screen_df['Stock'].astype(str).str.contains(f"NSE%3A{stk}") == True]
-            df_screenResults = pd.concat([df_screenResults, df_screenResults_filter], axis=0)
-        screen_df = df_screenResults
-        eodLTPs = []
-        dayHighLTPs = []
-        morningTimestamps = []
-        morningAlertLTPs = []
-        sellTimestamps = []
-        dayHighTimestamps = []
-        sellLTPs = []
-        eodDiffs = []
-        dayHighDiffs = []
-        sqrOffDiffs = []
-        index = 0
-        ts = None
-        row = None
-        scrStats = ScreeningStatistics(PKMarketOpenCloseAnalyser.configManager, default_logger())
-        tradingDate = PKDateUtilities.tradingDate()
-        DEFAULT_ALERT_TIME = PKDateUtilities.currentDateTime().replace(year=tradingDate.year,month=tradingDate.month,day=tradingDate.day,hour=MarketHours().openHour,minute=MarketHours().openMinute+configManager.morninganalysiscandlenumber)
-        morningAlertTime = DEFAULT_ALERT_TIME
-        for stock in stocks:
-            try:
-                # Open, High, Low, Close, Adj Close, Volume. We need the 3rd index item: Close.
-                dayHighLTP = allDailyCandles[stock]["data"][-1][1]
-                endOfDayLTP = allDailyCandles[stock]["data"][-1][3]
-                try:
-                    savedMorningLTP = updatedCandleData[stock]["data"][-1][3]
-                    morningTime = PKDateUtilities.utc_to_ist(updatedCandleData[stock]["index"][-1]).strftime("%H:%M")
-                    morningAlertTime = updatedCandleData[stock]["index"][-1]
-                except: # pragma: no cover
-                    savedMorningLTP = round(save_df["LTP"][index],2)
-                    morningTime = DEFAULT_ALERT_TIME.strftime("%H:%M")
-                    morningAlertTime = DEFAULT_ALERT_TIME
-                morningLTP = savedMorningLTP if pd.notna(savedMorningLTP) else round(save_df["LTP"][index],2)
-                morningTimestamps.append(morningTime)
-                morningCandles = PKMarketOpenCloseAnalyser.allIntradayCandles
-                df = pd.DataFrame(data=morningCandles[stock]["data"],
-                                columns=morningCandles[stock]["columns"],
-                                index=morningCandles[stock]["index"])
-                # try:
-                #     # Let's only consider those candles that are after the alert issue-time in the mornings
-                #     df = df[df.index >=  pd.to_datetime(f'{PKDateUtilities.tradingDate().strftime(f"%Y-%m-%d")} 09:{15+PKMarketOpenCloseAnalyser.configManager.morninganalysiscandlenumber}:00+05:30').to_datetime64()]
-                # except: # pragma: no cover
-                #     df = df[df.index >=  pd.to_datetime(f'{PKDateUtilities.tradingDate().strftime(f"%Y-%m-%d")} 09:{15+PKMarketOpenCloseAnalyser.configManager.morninganalysiscandlenumber}:00+05:30', utc=True)]
-                #     pass
-                ts, row = scrStats.findMACDCrossover(df=df,
-                                           afterTimestamp=morningAlertTime,
-                                           nthCrossover=1,
-                                           upDirection=True)
-                # saveDictionary = {}
-                # screeningDictionary = {}
-                # nextSellMinute = 1
-                # foundNextSellCandle = False
-                # index = None
-                # while not foundNextSellCandle:
-                #     try:
-                #         # Let's only consider those candles that are right after the alert issue-time in the mornings
-                #         index = pd.to_datetime(f'{PKDateUtilities.tradingDate().strftime(f"%Y-%m-%d")} {MarketHours().openHour:02}:{MarketHours().openMinute+PKMarketOpenCloseAnalyser.configManager.morninganalysiscandlenumber+nextSellMinute}:00+05:30').to_datetime64()
-                #         df = df[df.index <=  index]
-                #     except: # pragma: no cover
-                #         index = pd.to_datetime(f'{PKDateUtilities.tradingDate().strftime(f"%Y-%m-%d")} {MarketHours().openHour:02}:{MarketHours().openMinute+PKMarketOpenCloseAnalyser.configManager.morninganalysiscandlenumber+nextSellMinute}:00+05:30', utc=True)
-                #         df = df[df.index <=  index]
-                #         pass
-                #     foundNextSellCandle = scrStats.findATRTrailingStops(df=df,sensitivity=configManager.atrTrailingStopSensitivity, atr_period=configManager.atrTrailingStopPeriod,ema_period=configManager.atrTrailingStopEMAPeriod,buySellAll=2,saveDict=saveDictionary,screenDict=screeningDictionary,use_scoring=True,min_confidence=70)
-                #     nextSellMinute += 1
-                # if foundNextSellCandle:
-                #     ts = df.tail(len(df)-index +1).head(1).index[-1]
-                #     row = df[df.index == ts]
-                highTS, highRow = scrStats.findIntradayHighCrossover(df=df)
-                # buySell_df = scrStats.computeBuySellSignals(updatedCandleData[stock]["data"])
-                # OutputControls().printOutput(buySell_df)
-                dayHighLTP = dayHighLTP if pd.notna(dayHighLTP) else highRow["high"][-1]
-                sellTimestamps.append(PKDateUtilities.utc_to_ist(ts).strftime("%H:%M"))
-                dayHighTimestamps.append(PKDateUtilities.utc_to_ist(highTS).strftime("%H:%M"))
-                sellLTPs.append(row["high"][-1])
-                eodLTPs.append(round(endOfDayLTP,2))
-                dayHighLTPs.append(round(dayHighLTP,2))
-                eodDiffs.append(round(endOfDayLTP - morningLTP,2))
-                dayHighDiffs.append(round(dayHighLTP - morningLTP,2))
-                sqrOffDiffs.append(round(row["high"][-1] - morningLTP,2))
-                morningAlertLTPs.append(str(int(round(morningLTP,0))))
-                index += 1
-            except: # pragma: no cover
-                eodLTPs.append("0")
-                eodDiffs.append("0")
-                dayHighLTPs.append("0")
-                dayHighDiffs.append("0")
-                if len(morningAlertLTPs) < len(eodLTPs):
-                    morningAlertLTPs.append("0")
-                if len(morningTimestamps) < len(eodLTPs):
-                    morningTimestamps.append("09:30")
-                if len(sellTimestamps) < len(eodLTPs):
-                    sellTimestamps.append("09:40")
-                if len(sellLTPs) < len(eodLTPs):
-                    sellLTPs.append("0")
-                if len(sqrOffDiffs) < len(eodLTPs):
-                    sqrOffDiffs.append("0")
-                if len(dayHighTimestamps) < len(eodLTPs):
-                    dayHighTimestamps.append("09:45")
-                continue
-        diffColumns = ["LTP@Alert", "AlertTime", "SqrOff", "SqrOffLTP", "SqrOffDiff","DayHighTime","DayHigh","DayHighDiff", "EoDLTP", "EoDDiff"]
-        diffValues = [morningAlertLTPs, morningTimestamps, sellTimestamps, sellLTPs, sqrOffDiffs,dayHighTimestamps,dayHighLTPs, dayHighDiffs,eodLTPs, eodDiffs]
-        for column in diffColumns:
-            columnName = column
-            save_df[columnName] = diffValues[diffColumns.index(columnName)]
-            screen_df.loc[:, columnName] = save_df.loc[:, columnName].apply(
-                lambda x: x if columnName in ["LTP@Alert","AlertTime", "SqrOff", "SqrOffLTP", "EoDLTP","DayHigh","DayHighTime"] else ((colorText.GREEN if float(x) >= 0 else colorText.FAIL) + str(x) + colorText.END)
-            )
+        save_df = save_df.copy()
+        screen_df = screen_df.copy()
+        save_df.reset_index(drop=True, inplace=True)
+        screen_df.reset_index(drop=True, inplace=True)
+        save_df.drop("index", axis=1, inplace=True, errors="ignore")
+        screen_df.drop("index", axis=1, inplace=True, errors="ignore")
 
-        columns = save_df.columns
-        lastIndex = len(save_df)
-        ltpSum = 0
-        for col in columns:
-            if col in ["Stock", "LTP@Alert", "Pattern", "LTP", "SqrOffLTP","SqrOffDiff","DayHigh","DayHighDiff", "EoDLTP", "EoDDiff", "%Chng"]:
-                if col == "Stock":
-                    save_df.loc[lastIndex,col] = "BASKET"
-                elif col == "Pattern":
-                    save_df.loc[lastIndex,col] = runOptionName if runOptionName is not None else ""
-                elif col in ["LTP", "LTP@Alert", "SqrOffLTP","SqrOffDiff", "EoDLTP", "EoDDiff","DayHigh","DayHighDiff"]:
-                    save_df.loc[lastIndex,col] = round(sum(save_df[col].dropna(inplace=False).astype(float)),2)
-                elif col == "%Chng":
-                    ltpSum = sum(save_df["LTP@Alert"].dropna(inplace=False).astype(float))
-                    change_pct = sum(save_df["EoDDiff"].dropna(inplace=False).astype(float))*100/ltpSum
-                    save_df.loc[lastIndex,col] = f"{round(change_pct,2)}%"
-            else:
-                save_df.loc[lastIndex,col] = ""
-            screen_df.loc[lastIndex,col] = save_df.loc[lastIndex,col]
-        eodDiff = save_df.loc[lastIndex,"EoDDiff"]
-        sqrOffDiff = save_df.loc[lastIndex,"SqrOffDiff"]
-        dayHighDiff = save_df.loc[lastIndex,"DayHighDiff"]
-        save_df.loc[lastIndex,"EoDDiff"] = str(eodDiff) + f'({round(100*eodDiff/ltpSum,2) if ltpSum >0 else 0}%)'
-        save_df.loc[lastIndex,"SqrOffDiff"] = str(sqrOffDiff) + f'({round(100*sqrOffDiff/ltpSum,2) if ltpSum >0 else 0}%)'
-        save_df.loc[lastIndex,"DayHighDiff"] = str(dayHighDiff) + f'({round(100*dayHighDiff/ltpSum,2) if ltpSum >0 else 0}%)'
-        screen_df.loc[lastIndex,"EoDDiff"] = (colorText.GREEN if eodDiff >= 0 else colorText.FAIL) + save_df.loc[lastIndex,"EoDDiff"] + colorText.END
-        screen_df.loc[lastIndex,"SqrOffDiff"] = (colorText.GREEN if sqrOffDiff >= 0 else colorText.FAIL) + save_df.loc[lastIndex,"SqrOffDiff"] + colorText.END
-        screen_df.loc[lastIndex,"DayHighDiff"] = (colorText.GREEN if dayHighDiff >= 0 else colorText.FAIL) + save_df.loc[lastIndex,"DayHighDiff"] + colorText.END
-        save_df.set_index("Stock", inplace=True)
-        screen_df.set_index("Stock", inplace=True)
+        trading_date = PKDateUtilities.tradingDate()
+        trading_date = trading_date.date() if hasattr(trading_date, "date") else trading_date
+        default_alert_time = pd.Timestamp(
+            f"{trading_date} {MarketHours().openHour:02}:"
+            f"{MarketHours().openMinute + PKMarketOpenCloseAnalyser.configManager.morninganalysiscandlenumber:02}",
+            tz="Asia/Kolkata",
+        )
+
+        filtered_stocks = [str(stock) for stock in filteredListOfStocks]
+        save_df = save_df[save_df["Stock"].astype(str).isin(filtered_stocks)].copy()
+        screen_rows = []
+        for stock in filtered_stocks:
+            matches = screen_df[
+                screen_df["Stock"].astype(str).str.contains(
+                    rf"NSE%3A{stock}(?:$|[^A-Za-z0-9])", regex=True
+                )
+            ]
+            screen_rows.append(matches)
+        screen_df = pd.concat(screen_rows, axis=0) if screen_rows else screen_df.iloc[0:0]
+
+        results = []
+        intraday_candles = PKMarketOpenCloseAnalyser.allIntradayCandles or {}
+        for stock in filtered_stocks:
+            save_row = save_df[save_df["Stock"].astype(str) == stock]
+            if save_row.empty or stock not in allDailyCandles:
+                default_logger().warning(f"Excluded {stock}: scan row or daily candles unavailable")
+                continue
+            try:
+                daily = allDailyCandles[stock]
+                eod_ltp = float(daily["data"][-1][3])
+
+                morning_ltp = None
+                alert_time = default_alert_time
+                if updatedCandleData and stock in updatedCandleData:
+                    morning = updatedCandleData[stock]
+                    if morning.get("data") and len(morning["data"][-1]) > 3:
+                        morning_ltp = float(morning["data"][-1][3])
+                    if morning.get("index") and morning["index"][-1] is not None:
+                        alert_time = pd.to_datetime(morning["index"][-1])
+                        if alert_time.tzinfo is None:
+                            alert_time = alert_time.tz_localize("Asia/Kolkata")
+                        else:
+                            alert_time = alert_time.tz_convert("Asia/Kolkata")
+                if morning_ltp is None or not pd.notna(morning_ltp):
+                    morning_ltp = float(save_row["LTP"].iloc[0])
+
+                day_high = None
+                day_high_time = None
+                market_close_time = None
+                if stock in intraday_candles:
+                    intraday = intraday_candles[stock]
+                    df = pd.DataFrame(
+                        data=intraday["data"],
+                        columns=intraday["columns"],
+                        index=intraday["index"],
+                    )
+                    df.index = pd.to_datetime(df.index)
+                    if df.index.tz is None:
+                        df.index = df.index.tz_localize("Asia/Kolkata")
+                    else:
+                        df.index = df.index.tz_convert("Asia/Kolkata")
+                    post_alert = df[df.index >= alert_time]
+                    if not post_alert.empty:
+                        day_high = float(post_alert["high"].max())
+                        day_high_time = post_alert["high"].idxmax()
+                    if not df.empty:
+                        market_close_time = df.index[-1]
+                if day_high is None or not pd.notna(day_high):
+                    day_high = float(daily["data"][-1][1])
+                    day_high_time = None
+
+                if day_high >= eod_ltp:
+                    sqr_off_ltp = day_high
+                    sqr_off_time = day_high_time
+                else:
+                    sqr_off_ltp = eod_ltp
+                    sqr_off_time = market_close_time
+                    if sqr_off_time is None:
+                        daily_index = pd.to_datetime(daily.get("index", []))
+                        sqr_off_time = daily_index[-1] if len(daily_index) else None
+
+                if not pd.notna(morning_ltp) or not pd.notna(day_high) or not pd.notna(eod_ltp):
+                    raise ValueError("required alert/high/EOD prices are unavailable")
+
+                results.append({
+                    "Stock": stock,
+                    "LTP@Alert": round(morning_ltp, 2),
+                    "AlertTime": alert_time.strftime("%H:%M"),
+                    "SqrOff": sqr_off_time.strftime("%H:%M") if sqr_off_time is not None else "N/A",
+                    "SqrOffLTP": round(sqr_off_ltp, 2),
+                    "SqrOffDiff": round(sqr_off_ltp - morning_ltp, 2),
+                    "DayHighTime": day_high_time.strftime("%H:%M") if day_high_time is not None else "N/A",
+                    "DayHigh": round(day_high, 2),
+                    "DayHighDiff": round(day_high - morning_ltp, 2),
+                    "DayHighReturnPct": round(100 * (day_high - morning_ltp) / morning_ltp, 2) if morning_ltp else "",
+                    "EoDLTP": round(eod_ltp, 2),
+                    "EoDDiff": round(eod_ltp - morning_ltp, 2),
+                    "EoDReturnPct": round(100 * (eod_ltp - morning_ltp) / morning_ltp, 2) if morning_ltp else "",
+                })
+            except Exception as exc:
+                default_logger().warning(
+                    f"Excluded {stock}: unable to calculate reliable morning/high/EOD outcome: {exc}"
+                )
+
+        if not results:
+            raise ValueError("No stocks had reliable morning/high/EOD analysis data")
+
+        analysis_df = pd.DataFrame(results).set_index("Stock")
+        alert_total = analysis_df["LTP@Alert"].sum()
+        high_diff_total = analysis_df["DayHighDiff"].sum()
+        eod_diff_total = analysis_df["EoDDiff"].sum()
+        basket = pd.Series("", index=analysis_df.columns)
+        basket["LTP@Alert"] = round(alert_total, 2)
+        basket["DayHigh"] = round(analysis_df["DayHigh"].sum(), 2)
+        basket["DayHighDiff"] = round(high_diff_total, 2)
+        basket["DayHighReturnPct"] = round(100 * high_diff_total / alert_total, 2) if alert_total else ""
+        basket["SqrOffLTP"] = round(analysis_df["SqrOffLTP"].sum(), 2)
+        basket["SqrOffDiff"] = round(analysis_df["SqrOffDiff"].sum(), 2)
+        basket["SqrOff"] = ""
+        basket["EoDLTP"] = round(analysis_df["EoDLTP"].sum(), 2)
+        basket["EoDDiff"] = round(eod_diff_total, 2)
+        basket["EoDReturnPct"] = round(100 * eod_diff_total / alert_total, 2) if alert_total else ""
+        basket["AlertTime"] = f"{len(analysis_df)} stocks"
+        basket["DayHighTime"] = ""
+        basket["Pattern"] = runOptionName if runOptionName is not None else ""
+        analysis_df.loc["BASKET"] = basket
+
+        analysis_columns = [
+            "LTP@Alert", "AlertTime", "SqrOff", "SqrOffLTP", "SqrOffDiff",
+            "DayHighTime", "DayHigh", "DayHighDiff", "DayHighReturnPct", "EoDLTP", "EoDDiff", "EoDReturnPct",
+        ]
+        base_save = save_df.set_index("Stock").copy()
+        base_save.drop(
+            [column for column in analysis_columns if column in base_save.columns],
+            axis=1,
+            inplace=True,
+        )
+        output_save = base_save.join(
+            analysis_df.drop(index="BASKET", errors="ignore"),
+            how="inner",
+        )
+        basket_row = analysis_df.loc["BASKET"].to_dict()
+        output_save.loc["BASKET"] = ""
+        for column, value in basket_row.items():
+            if column in output_save.columns:
+                output_save.loc["BASKET", column] = value
+
+        valid_stocks = [
+            stock for stock in filtered_stocks
+            if stock in analysis_df.index
+        ]
+        output_screen = screen_df[
+            screen_df["Stock"].astype(str).apply(
+                lambda value: any(stock in value for stock in valid_stocks)
+            )
+        ].copy()
+        for column in analysis_columns:
+            output_screen[column] = ""
+        for index, screen_row in output_screen.iterrows():
+            stock_match = next(
+                (stock for stock in valid_stocks if stock in str(screen_row["Stock"])),
+                None,
+            )
+            if stock_match is None or stock_match not in analysis_df.index:
+                continue
+            for column in analysis_columns:
+                output_screen.at[index, column] = analysis_df.at[stock_match, column]
+        output_screen.loc["BASKET"] = ""
+        for column, value in basket_row.items():
+            if column in output_screen.columns:
+                output_screen.loc["BASKET", column] = value
         PKMarketOpenCloseAnalyser.allIntradayCandles = None
-        screen_df.replace(np.nan, "", regex=True)
-        save_df.replace(np.nan, "", regex=True)
-        # Drop the unnecessary columns for this scanner type to make way for other columns to be fitted nicely on screen
-        columnsToBeDropped = ["Breakout(22Prds)","index","EoDLTP","RS_Rating^NSEI","RVM(15)"]
-        for col in columnsToBeDropped:
-            if col in save_df.columns:
-                save_df.drop(col, axis=1, inplace=True, errors="ignore")
-            if col in screen_df.columns:
-                screen_df.drop(col, axis=1, inplace=True, errors="ignore")
-        return save_df, screen_df
+        return output_save, output_screen

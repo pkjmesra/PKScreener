@@ -1,5 +1,6 @@
 import unittest
 import pytest
+from datetime import datetime
 from unittest.mock import patch, MagicMock
 import pandas as pd
 from pkscreener.classes.Utility import tools
@@ -121,12 +122,112 @@ class TestPKMarketOpenCloseAnalyser(unittest.TestCase):
             'AAPL': {'data': [[None, None, None, 152]], 'columns': ["open", "high", "low", "close"], 'index': [None]}
         }
         allDailyCandles = {
-            'AAPL': {'data': [[None, None, None, 155]], 'columns': ["open", "high", "low", "close"], 'index': [None]}
+            'AAPL': {'data': [[None, 160, None, 155]], 'columns': ["open", "high", "low", "close"], 'index': [None]}
         }
 
         save_df, screen_df = PKMarketOpenCloseAnalyser.diffMorningCandleDataWithLatestDailyCandleData(screen_df, save_df, updatedCandleData, allDailyCandles,"RunOptionName",['AAPL'])
         self.assertIn('LTP@Alert', screen_df.columns)
         self.assertIn('EoDDiff', screen_df.columns)
+
+    def test_diff_analysis_excludes_missing_stock_without_fake_values(self):
+        save_df = pd.DataFrame({
+            'Stock': ['AAPL', 'MSFT'],
+            'LTP': [150, 400],
+        })
+        screen_df = pd.DataFrame({
+            'Stock': ['NSE%3AAAPL', 'NSE%3AMSFT'],
+            'LTP': [150, 400],
+        })
+        updated_candle_data = {
+            'AAPL': {
+                'data': [[None, None, None, 152]],
+                'columns': ['open', 'high', 'low', 'close'],
+                'index': [None],
+            },
+        }
+        all_daily_candles = {
+            'AAPL': {
+                'data': [[None, 160, None, 155]],
+                'columns': ['open', 'high', 'low', 'close'],
+                'index': [None],
+            },
+        }
+
+        save_result, screen_result = (
+            PKMarketOpenCloseAnalyser.diffMorningCandleDataWithLatestDailyCandleData(
+                screen_df,
+                save_df,
+                updated_candle_data,
+                all_daily_candles,
+                'RunOptionName',
+                ['AAPL', 'MSFT'],
+            )
+        )
+
+        self.assertIn('AAPL', save_result.index)
+        self.assertNotIn('MSFT', save_result.index)
+        self.assertFalse(
+            screen_result["Stock"].astype(str).str.contains("MSFT").any()
+        )
+
+    def test_diff_analysis_sqr_off_uses_better_of_high_and_eod(self):
+        import pytz
+
+        timezone = pytz.timezone("Asia/Kolkata")
+        alert_time = timezone.localize(datetime(2026, 12, 17, 9, 30))
+        save_df = pd.DataFrame({
+            'Stock': ['AAPL'],
+            'LTP': [150],
+        })
+        screen_df = pd.DataFrame({
+            'Stock': ['NSE%3AAAPL'],
+            'LTP': [150],
+        })
+        updated_candle_data = {
+            'AAPL': {
+                'data': [[150, 160, 149, 152]],
+                'columns': ['open', 'high', 'low', 'close'],
+                'index': [alert_time],
+            },
+        }
+        all_daily_candles = {
+            'AAPL': {
+                'data': [[150, 160, 149, 155]],
+                'columns': ['open', 'high', 'low', 'close'],
+                'index': [timezone.localize(datetime(2026, 12, 17, 15, 30))],
+            },
+        }
+        PKMarketOpenCloseAnalyser.allIntradayCandles = {
+            'AAPL': {
+                'data': [
+                    [150, 158, 149, 154, 100],
+                    [154, 162, 153, 160, 100],
+                    [160, 161, 158, 159, 100],
+                ],
+                'columns': ['open', 'high', 'low', 'close', 'volume'],
+                'index': [
+                    timezone.localize(datetime(2026, 12, 17, 9, 31)),
+                    timezone.localize(datetime(2026, 12, 17, 11, 30)),
+                    timezone.localize(datetime(2026, 12, 17, 15, 30)),
+                ],
+            },
+        }
+
+        save_result, _ = (
+            PKMarketOpenCloseAnalyser.diffMorningCandleDataWithLatestDailyCandleData(
+                screen_df,
+                save_df,
+                updated_candle_data,
+                all_daily_candles,
+                'RunOptionName',
+                ['AAPL'],
+            )
+        )
+
+        row = save_result.loc['AAPL']
+        self.assertEqual(row['SqrOffLTP'], 162)
+        self.assertEqual(row['SqrOffDiff'], 10)
+        self.assertEqual(row['SqrOff'], '11:30')
 
 class TestCombineDailyStockDataWithMorningSimulation(unittest.TestCase):
 
