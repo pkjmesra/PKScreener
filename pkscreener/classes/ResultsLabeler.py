@@ -464,6 +464,16 @@ def label_data_for_printing_impl(
         return screen_results, save_results
     
     try:
+        for frame in (screen_results, save_results):
+            renames = {}
+            for column in frame.columns:
+                normalized = str(column).strip().lower()
+                if normalized == "volume" and column != "volume":
+                    renames[column] = "volume"
+                if normalized == "time" and column != "Time":
+                    renames[column] = "Time"
+            if renames:
+                frame.rename(columns=renames, inplace=True)
         is_trading = PKDateUtilities.isTradingTime() and not PKDateUtilities.isTodayHoliday()[0]
         is_monitor = user_passed_args is not None and user_passed_args.monitor
         calculate_rsi_intraday = config_manager.calculatersiintraday

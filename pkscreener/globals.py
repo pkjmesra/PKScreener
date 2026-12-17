@@ -1998,7 +1998,7 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
         analysis_df = screenResults.copy()
     else:
         analysis_df = pd.DataFrame()
-    index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","LTP@Alert","AlertTime","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
+    index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","EoDLTP","LTP@Alert","AlertTime","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
     final_index_columns = []
     firstScanKey = userPassedArgs.options.split(">|")[0]
     for column in index_columns:
@@ -3026,9 +3026,12 @@ def _formatTelegramScanCaption(saveResultsTrimmed, caption, elapsed_text):
     try:
         if "EoDDiff" in saveResultsTrimmed.columns:
             caption = f"<b>Intraday Analysis</b>:{caption}"
-            caption_df = saveResultsTrimmed[["LTP", "DayHighDiff", "EoDDiff"]].tail(
+            market_end_column = "EoDLTP" if "EoDLTP" in saveResultsTrimmed.columns else "LTP"
+            caption_df = saveResultsTrimmed[[market_end_column, "DayHighDiff", "EoDDiff"]].tail(
                 configManager.telegramSampleNumberRows
             )
+            if market_end_column == "EoDLTP":
+                caption_df.rename(columns={"EoDLTP": "LTP"}, inplace=True)
             for col in caption_df.columns:
                 caption_df.loc[:, col] = caption_df.loc[:, col].apply(
                     lambda value: str(int(round(float(value), 0)))
@@ -3234,7 +3237,15 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     if userPassedArgs.monitor is not None:
         return
     
-    data_date = f"{saveResults['Time'][-1]}" if len(saveResults) > 0 else None
+    time_column = next(
+        (column for column in saveResults.columns if str(column).lower() == "time"),
+        None,
+    )
+    data_date = (
+        f"{saveResults[time_column].iloc[-1]}"
+        if len(saveResults) > 0 and time_column is not None
+        else None
+    )
     screenResults, saveResults = findPipedScannerOptionFromStdScanOptions(screenResults, saveResults, menuOption)
     
     if userPassedArgs.stocklist is not None and saved_screen_results is not None and show_saved_diff_results:

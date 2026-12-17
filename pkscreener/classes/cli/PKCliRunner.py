@@ -40,6 +40,7 @@ Classes:
 """
 
 import os
+import shutil
 import sys
 import traceback
 from time import sleep
@@ -401,6 +402,13 @@ class IntradayAnalysisRunner:
         )
         import pandas as pd
         from pkscreener.classes import Utility
+
+        import uuid
+        session_id = str(
+            getattr(self.args, "triggertimestamp", None)
+            or uuid.uuid4().hex
+        )
+        os.environ["PKSCREENER_ANALYSIS_SESSION_ID"] = session_id
         
         # Save and set max display results
         max_display_results = self.config_manager.maxdisplayresults
@@ -420,20 +428,13 @@ class IntradayAnalysisRunner:
         optional_final_outcome_df = pd.DataFrame()
         cli_runner = PKCliRunner(self.config_manager, self.args)
         
-        # Delete existing data from previous run
-        self.config_manager.deleteFileWithPattern(
-            rootDir=Archiver.get_user_data_dir(), 
-            pattern="stock_data_*.pkl"
-        )
-        
         analysis_index = 1
         for run_option in run_options:
-            try:
-                run_option_name = f"--systemlaunched -a y -e -o '{run_option.replace('C:','X:').replace('D:','')}'"
+            run_option_name = f"--systemlaunched -a y -e -o '{run_option.replace('C:','X:').replace('D:','')}'"
+            if run_option_name in PREDEFINED_SCAN_MENU_VALUES:
                 index_num = PREDEFINED_SCAN_MENU_VALUES.index(run_option_name)
                 run_option_name = f"{'  [+] P_1_'+str(index_num + 1) if '>|' in run_option else run_option}"
-            except Exception as e:
-                default_logger().debug(e, exc_info=True)
+            else:
                 run_option_name = f"  [+] {run_option.replace('D:','').replace(':D','').replace(':','_').replace('_D','').replace('C_','X_')}"
             
             self.args.progressstatus = f"{run_option_name} => Running Intraday Analysis: {analysis_index} of {len(run_options)}..."
@@ -473,16 +474,11 @@ class IntradayAnalysisRunner:
                     if "%Chng" in results.columns and "EoDDiff" in results.columns:
                         optional_final_outcome_df = results
                 
-                if (optional_final_outcome_df is not None and 
+                if (optional_final_outcome_df is not None and
                     "EoDDiff" not in optional_final_outcome_df.columns):
-                    # File corrupted, re-download
-                    self.config_manager.deleteFileWithPattern(
-                        rootDir=Archiver.get_user_data_dir(), 
-                        pattern="*stock_data_*.pkl"
-                    )
-                    self.config_manager.deleteFileWithPattern(
-                        rootDir=Archiver.get_user_data_dir(), 
-                        pattern="*intraday_stock_data_*.pkl"
+                    default_logger().warning(
+                        "Intraday analysis did not produce EoDDiff; "
+                        "retaining validated candle caches for this session"
                     )
                 
                 if isInterrupted():
@@ -505,6 +501,15 @@ class IntradayAnalysisRunner:
         
         # Save and send final outcome
         self._save_send_final_outcome(optional_final_outcome_df)
+
+        session_dir = os.path.join(
+            Archiver.get_user_data_dir(),
+            ".pkscreener-analysis-sessions",
+            session_id,
+        )
+        if os.path.isdir(session_dir):
+            shutil.rmtree(session_dir)
+        os.environ.pop("PKSCREENER_ANALYSIS_SESSION_ID", None)
     
     def _save_send_final_outcome(self, optional_final_outcome_df):
         """
@@ -535,7 +540,7 @@ class IntradayAnalysisRunner:
             
             for stock, df_group in df_grouped:
                 if stock == "BASKET":
-                    cols = ["Pattern", "LTP", "LTP@Alert", "SqrOffLTP", "SqrOffDiff", "EoDDiff", "DayHigh", "DayHighDiff"]
+                    cols = ["Pattern", "EoDLTP", "LTP@Alert", "SqrOffLTP", "SqrOffDiff", "EoDDiff", "DayHigh", "DayHighDiff"]
                     if final_df is None:
                         final_df = df_group[cols]
                     else:
@@ -547,17 +552,20 @@ class IntradayAnalysisRunner:
             return
         
         with pd.option_context('mode.chained_assignment', None):
-            final_df = final_df[["Pattern", "LTP@Alert", "LTP", "EoDDiff", "DayHigh", "DayHighDiff"]]
+            final_df = final_df[["Pattern", "LTP@Alert", "EoDLTP", "EoDDiff", "DayHigh", "DayHighDiff"]]
             final_df.rename(
                 columns={
                     "Pattern": "Scan Name",
                     "LTP@Alert": "Basket Value@Alert",
-                    "LTP": "Basket Value@EOD",
+                    "EoDLTP": "Basket Value@EOD",
                     "DayHigh": "Basket Value@DayHigh",
                 },
                 inplace=True,
             )
-            final_df.dropna(inplace=True)
+            fallback_scan_name = str(getattr(self.args, "options", "") or "").replace("_", ":")
+            final_df["Scan Name"] = final_df["Scan Name"].fillna(fallback_scan_name)
+            final_df["Scan Name"] = final_df["Scan Name"].replace("", fallback_scan_name)
+            final_df = final_df.dropna(subset=["Basket Value@Alert"])
             final_df.dropna(how="all", axis=1, inplace=True)
         
         mark_down = colorText.miniTabulator().tabulate(

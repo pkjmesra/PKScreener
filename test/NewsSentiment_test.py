@@ -245,6 +245,16 @@ def test_telegram_caption_formatter_preserves_regular_and_intraday_context():
     assert "Hgh" in formatted
     assert "EoD" in formatted
 
+    intraday_eod_results = pd.DataFrame(
+        {"EoDLTP": [125.0], "DayHighDiff": ["1.5%"], "EoDDiff": ["1.6"]},
+        index=["INFY"],
+    )
+    _, formatted_eod = report_globals._formatTelegramScanCaption(
+        intraday_eod_results, "Intraday scan", "<i>elapsed</i>"
+    )
+    assert "EoDLTP" not in formatted_eod
+    assert "LTP" in formatted_eod
+
 
 def test_news_summary_stays_within_telegram_message_limit():
     outlook = NewsSentiment.StockNewsOutlook(

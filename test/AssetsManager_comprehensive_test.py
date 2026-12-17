@@ -771,6 +771,18 @@ class TestAfterMarketStockDataExists:
 
 class TestSaveStockData:
     """Comprehensive tests for saveStockData method."""
+
+    @patch('pkscreener.classes.AssetsManager.PKAssetsManager.afterMarketStockDataExists')
+    def test_explicit_false_overrides_intraday_config(self, mock_after_market):
+        mock_after_market.return_value = (False, 'stock_data_17122026.pkl')
+        config_manager = MagicMock()
+        config_manager.isIntradayConfig.return_value = True
+
+        PKAssetsManager.saveStockData(
+            {'AAPL': {}}, config_manager, 0, intraday=False, forceSave=False
+        )
+
+        mock_after_market.assert_called_once_with(False)
     
     @patch('pkscreener.classes.AssetsManager.PKAssetsManager.afterMarketStockDataExists')
     @patch('PKDevTools.classes.Archiver.get_user_data_dir')

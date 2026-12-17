@@ -25,6 +25,7 @@
 import os
 import platform
 import pandas as pd
+import logging as log
 
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.ColorText import colorText
@@ -72,7 +73,7 @@ class PKConsoleTools:
             - Returns early if running intraday analysis
         """
         # Skip clearing in timing/benchmark mode
-        if 'timeit' in os.environ.keys():
+        if 'timeit' in os.environ.keys() or ("PKDevTools_Default_Log_Level" in os.environ.keys() and os.environ["PKDevTools_Default_Log_Level"] == str(log.DEBUG)):
             return
             
         # Skip clearing in RUNNER mode or production builds

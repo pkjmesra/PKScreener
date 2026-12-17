@@ -1672,7 +1672,7 @@ class PKAssetsManager:
         return exists, cache_file
 
     @PKHalo(text='', spinner='dots')
-    def saveStockData(stockDict, configManager, loadCount, intraday=False, downloadOnly=False, forceSave=False):
+    def saveStockData(stockDict, configManager, loadCount, intraday=None, downloadOnly=False, forceSave=False):
         """
         Save stock data to a pickle cache file.
         
@@ -1693,9 +1693,12 @@ class PKAssetsManager:
             - Uses highest pickle protocol for efficiency
             - In downloadOnly mode, clears existing patterns and commits to git
         """
-        exists, fileName = PKAssetsManager.afterMarketStockDataExists(
-            configManager.isIntradayConfig() or intraday
+        use_intraday = (
+            configManager.isIntradayConfig()
+            if intraday is None
+            else bool(intraday)
         )
+        exists, fileName = PKAssetsManager.afterMarketStockDataExists(use_intraday)
         outputFolder = Archiver.get_user_data_dir()
         if downloadOnly:
             outputFolder = outputFolder.replace(f"results{os.sep}Data","actions-data-download")
