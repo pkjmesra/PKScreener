@@ -655,13 +655,13 @@ class PKMarketOpenCloseAnalyser:
             intraday_key = intraday_key_map.get(stock)
             updated_key = updated_key_map.get(stock)
             if save_row.empty:
-                default_logger().warning(
+                default_logger().debug(
                     f"Excluded {stock}: no matching row in final scan results "
                     "(daily/intraday PKL presence alone does not establish this)"
                 )
                 continue
             if daily_key is None:
-                default_logger().warning(
+                default_logger().debug(
                     f"Excluded {stock}: removed before final report "
                     "(missing from or rejected by morning-v-close simulation)"
                 )
@@ -717,7 +717,7 @@ class PKMarketOpenCloseAnalyser:
                         else:
                             alert_time = alert_time.tz_convert("Asia/Kolkata")
                 if morning_ltp is None or not pd.notna(morning_ltp):
-                    default_logger().warning(
+                    default_logger().debug(
                         f"Excluded {stock}: morning alert candle/price unavailable"
                     )
                     continue
