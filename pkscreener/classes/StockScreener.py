@@ -180,7 +180,7 @@ class StockScreener:
                 if hostRef is not None and hostRef.intradayNSEFetcher is not None:
                     hostRef.intradayNSEFetcher.symbol = stock.upper()
                 else:
-                    return returnLegibleData("Bid/Ask Eligibility Not met.")
+                    raise StockDataEmptyException("hostRef.intradayNSEFetcher None")
 
                 priceData = hostRef.intradayNSEFetcher.price_order_info()
                 if priceData is not None:
