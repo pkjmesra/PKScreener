@@ -132,19 +132,30 @@ class pktalib:
 
     @classmethod
     def BBANDS(self, close, timeperiod,std=2, mamode=0):
-        try:
-            return talib.bbands(close, timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.BBANDS(close, timeperiod, std, std, mamode)
+        if hasattr(talib, "BBANDS") and callable(getattr(talib, "BBANDS")):
+            try:
+                return talib.BBANDS(close, timeperiod, std, std, mamode)
+            except Exception:
+                pass
+        close_series = pd.Series(close)
+        middle = close_series.rolling(timeperiod).mean()
+        deviation = close_series.rolling(timeperiod).std(ddof=0)
+        return middle + std * deviation, middle, middle - std * deviation
         
     @classmethod
     def EMA(self, close, timeperiod):
-        try:
-            return talib.ema(close, timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.EMA(close, timeperiod)
+        if hasattr(talib, "EMA") and callable(getattr(talib, "EMA")):
+            try:
+                return talib.EMA(close, timeperiod)
+            except Exception:
+                pass
+        if hasattr(talib, "ema") and hasattr(talib, "EMA"):
+            try:
+                return talib.ema(close, timeperiod)
+            except Exception:
+                pass
+        close_series = pd.Series(close)
+        return close_series.ewm(span=timeperiod, adjust=False).mean()
 
     @classmethod
     def VWAP(self, high, low, close, volume, anchor=None):
@@ -181,39 +192,69 @@ class pktalib:
         
     @classmethod
     def SMA(self, close, timeperiod):
-        try:
-            return talib.sma(close, timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.SMA(close, timeperiod)
+        if hasattr(talib, "SMA") and callable(getattr(talib, "SMA")):
+            try:
+                return talib.SMA(close, timeperiod)
+            except Exception:
+                pass
+        return pd.Series(close).rolling(timeperiod).mean()
 
     @classmethod
     def WMA(self, close, timeperiod):
-        try:
-            return talib.wma(close, timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.WMA(close, timeperiod)
+        if hasattr(talib, "WMA") and callable(getattr(talib, "WMA")):
+            try:
+                return talib.WMA(close, timeperiod)
+            except Exception:
+                pass
+        close_series = pd.Series(close)
+        weights = pd.Series(range(1, timeperiod + 1), dtype=float)
+        return close_series.rolling(timeperiod).apply(
+            lambda values: np.dot(values, weights) / weights.sum(),
+            raw=True,
+        )
         
     @classmethod
     def ATR(self, high, low, close, timeperiod=14):
-        try:
-            # Aligning the series
-            # high,low,close = pktalib.align_series(high, low, close, fill_value=0)
-            return talib.atr(high, low, close, length= timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.ATR(high, low, close, timeperiod=timeperiod)
+        if hasattr(talib, "ATR") and callable(getattr(talib, "ATR")):
+            try:
+                return talib.ATR(high, low, close, timeperiod=timeperiod)
+            except Exception:
+                pass
+        high_series = pd.Series(high)
+        low_series = pd.Series(low)
+        close_series = pd.Series(close)
+        previous_close = close_series.shift(1)
+        true_range = pd.concat(
+            [
+                high_series - low_series,
+                (high_series - previous_close).abs(),
+                (low_series - previous_close).abs(),
+            ],
+            axis=1,
+        ).max(axis=1)
+        return true_range.ewm(
+            alpha=1.0 / timeperiod, adjust=False, min_periods=timeperiod
+        ).mean()
         
     @classmethod
     def TRUERANGE(self, high, low, close):
-        try:
-            # Aligning the series
-            # high,low,close = pktalib.align_series(high, low, close, fill_value=0)
-            return talib.true_range(high, low, close)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.TRANGE(high, low, close)
+        if hasattr(talib, "TRANGE") and callable(getattr(talib, "TRANGE")):
+            try:
+                return talib.TRANGE(high, low, close)
+            except Exception:
+                pass
+        high_series = pd.Series(high)
+        low_series = pd.Series(low)
+        close_series = pd.Series(close)
+        previous_close = close_series.shift(1)
+        return pd.concat(
+            [
+                high_series - low_series,
+                (high_series - previous_close).abs(),
+                (low_series - previous_close).abs(),
+            ],
+            axis=1,
+        ).max(axis=1)
 
     @classmethod
     def MA(self, close, timeperiod):
@@ -233,40 +274,69 @@ class pktalib:
 
     @classmethod
     def MACD(self, close, fast, slow, signal):
-        try:
-            # import pandas_ta_classic as talib
-            return talib.macd(close, fast, slow, signal, talib=Imports["talib"])
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.MACD(close, fast, slow, signal)
+        if hasattr(talib, "MACD") and callable(getattr(talib, "MACD")):
+            try:
+                return talib.MACD(close, fast, slow, signal)
+            except Exception:
+                pass
+        close_series = pd.Series(close)
+        fast_ema = close_series.ewm(span=fast, adjust=False).mean()
+        slow_ema = close_series.ewm(span=slow, adjust=False).mean()
+        macd = fast_ema - slow_ema
+        macd_signal = macd.ewm(span=signal, adjust=False).mean()
+        macd_histogram = macd - macd_signal
+        return macd, macd_signal, macd_histogram
 
     @classmethod
     def MFI(self, high, low, close,volume, timeperiod=14):
-        try:
-            # Aligning the series
-            # high,low,close,volume = pktalib.align_series(high, low, close,volume, fill_value=0)
-            return talib.mfi(high, low, close,volume, length= timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.MFI(high, low, close,volume, timeperiod=timeperiod)
+        if hasattr(talib, "MFI") and callable(getattr(talib, "MFI")):
+            try:
+                return talib.MFI(high, low, close, volume, timeperiod=timeperiod)
+            except Exception:
+                pass
+        high_series = pd.Series(high)
+        low_series = pd.Series(low)
+        close_series = pd.Series(close)
+        volume_series = pd.Series(volume)
+        typical = (high_series + low_series + close_series) / 3
+        raw_money_flow = typical * volume_series
+        positive_flow = raw_money_flow.where(typical.diff() > 0, 0)
+        negative_flow = raw_money_flow.where(typical.diff() < 0, 0)
+        positive_sum = positive_flow.rolling(timeperiod).sum()
+        negative_sum = negative_flow.rolling(timeperiod).sum()
+        money_ratio = positive_sum / negative_sum.replace(0, np.nan)
+        return 100 - (100 / (1 + money_ratio))
 
     @classmethod
     def RSI(self, close, timeperiod):
-        try:
-            return talib.rsi(close, timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.RSI(close, timeperiod)
+        if hasattr(talib, "RSI") and callable(getattr(talib, "RSI")):
+            try:
+                return talib.RSI(close, timeperiod)
+            except Exception:
+                pass
+        close_series = pd.Series(close)
+        delta = close_series.diff()
+        gains = delta.clip(lower=0)
+        losses = -delta.clip(upper=0)
+        average_gain = gains.ewm(alpha=1 / timeperiod, adjust=False).mean()
+        average_loss = losses.ewm(alpha=1 / timeperiod, adjust=False).mean()
+        relative_strength = average_gain / average_loss.replace(0, np.nan)
+        return 100 - (100 / (1 + relative_strength))
 
     @classmethod
     def CCI(self, high, low, close, timeperiod):
-        try:
-            # Aligning the series
-            # high,low,close = pktalib.align_series(high, low, close, fill_value=0)
-            return talib.cci(high, low, close, timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CCI(high, low, close, timeperiod)
+        if hasattr(talib, "CCI") and callable(getattr(talib, "CCI")):
+            try:
+                return talib.CCI(high, low, close, timeperiod)
+            except Exception:
+                pass
+        typical = (pd.Series(high) + pd.Series(low) + pd.Series(close)) / 3
+        typical_mean = typical.rolling(timeperiod).mean()
+        mean_deviation = typical.rolling(timeperiod).apply(
+            lambda values: np.mean(np.abs(values - np.mean(values))),
+            raw=True,
+        )
+        return (typical - typical_mean) / (0.015 * mean_deviation)
 
     @classmethod
     def Aroon(self, high, low, timeperiod):

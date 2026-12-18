@@ -1620,8 +1620,13 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                     consumers = None
                 if menuOption in ["C"]:
                     runOptionName = PKScanRunner.getFormattedChoices(userPassedArgs,selectedChoice)
-                    if ((":0:" in runOptionName or "_0_" in runOptionName) and userPassedArgs.progressstatus is not None) or userPassedArgs.progressstatus is not None:
-                        runOptionName = userPassedArgs.progressstatus.split("=>")[0].split("  [+] ")[1].strip()
+                    progress_status = getattr(userPassedArgs, "progressstatus", None)
+                    import re
+                    predefined_match = re.search(r"P_1_\d+", str(progress_status or ""))
+                    if predefined_match:
+                        runOptionName = predefined_match.group(0)
+                    elif isinstance(runOptionName, str) and re.search(r"P_1_\d+", runOptionName):
+                        runOptionName = re.search(r"P_1_\d+", runOptionName).group(0)
                     if saveResults is not None and not saveResults.empty:
                         saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(stockDictPrimary,endOfdayCandles,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
             if downloadOnly and menuOption in ["X"]:

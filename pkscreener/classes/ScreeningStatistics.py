@@ -5970,6 +5970,8 @@ class ScreeningStatistics:
             emas = self.configManager.superConfluenceEMAPeriods.split(",")
             if len(emas) < 2:
                 emas = [8,21,]
+            if len(reversedData) < max(200, maxRecentDays + 2):
+                return False
             ema8CrossedEMA21 = False
             ema8CrossedEMA55 = False
             ema21CrossedEMA55 = False

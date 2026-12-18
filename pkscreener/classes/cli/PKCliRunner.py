@@ -433,11 +433,11 @@ class IntradayAnalysisRunner:
             run_option_name = f"--systemlaunched -a y -e -o '{run_option.replace('C:','X:').replace('D:','')}'"
             if run_option_name in PREDEFINED_SCAN_MENU_VALUES:
                 index_num = PREDEFINED_SCAN_MENU_VALUES.index(run_option_name)
-                run_option_name = f"{'  [+] P_1_'+str(index_num + 1) if '>|' in run_option else run_option}"
+                run_option_name = f"P_1_{index_num + 1}"
             else:
-                run_option_name = f"  [+] {run_option.replace('D:','').replace(':D','').replace(':','_').replace('_D','').replace('C_','X_')}"
+                run_option_name = run_option
             
-            self.args.progressstatus = f"{run_option_name} => Running Intraday Analysis: {analysis_index} of {len(run_options)}..."
+            self.args.progressstatus = f"  [+] {run_option_name} => Running Intraday Analysis: {analysis_index} of {len(run_options)}..."
             
             # Update analysis options
             analysis_options = run_option.split("|")
@@ -450,7 +450,10 @@ class IntradayAnalysisRunner:
                 
                 if self.args.pipedmenus is not None:
                     while self.args.pipedmenus is not None:
-                        results, plain_results = main(userArgs=self.args)
+                        results, plain_results = main(
+                            userArgs=self.args,
+                            optionalFinalOutcome_df=optional_final_outcome_df,
+                        )
                 
                 if isInterrupted():
                     closeWorkersAndExit()
@@ -466,13 +469,24 @@ class IntradayAnalysisRunner:
                             optionalFinalOutcome_df=optional_final_outcome_df
                         )
                 
-                if (results is not None and 
-                    len(results) >= len(optional_final_outcome_df) and 
-                    not results.empty and 
+                if (results is not None and
+                    not results.empty and
                     len(results.columns) > 5):
-                    import numpy as np
                     if "%Chng" in results.columns and "EoDDiff" in results.columns:
-                        optional_final_outcome_df = results
+                        if optional_final_outcome_df is None or optional_final_outcome_df.empty:
+                            optional_final_outcome_df = results.copy()
+                        else:
+                            optional_final_outcome_df = pd.concat(
+                                [optional_final_outcome_df, results],
+                                axis=0,
+                                ignore_index=False,
+                            )
+                        if "Pattern" in optional_final_outcome_df.columns:
+                            optional_final_outcome_df.drop_duplicates(
+                                subset=["Pattern", "Stock"],
+                                keep="last",
+                                inplace=True,
+                            )
                 
                 if (optional_final_outcome_df is not None and
                     "EoDDiff" not in optional_final_outcome_df.columns):
@@ -529,6 +543,10 @@ class IntradayAnalysisRunner:
         import pandas as pd
         from pkscreener.classes import Utility
         from pkscreener.globals import sendQuickScanResult, showBacktestResults
+        from pkscreener.classes.MenuOptions import (
+            PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS,
+            PREDEFINED_SCAN_MENU_TEXTS,
+        )
         
         if optional_final_outcome_df is None or optional_final_outcome_df.empty:
             return
@@ -565,7 +583,31 @@ class IntradayAnalysisRunner:
             fallback_scan_name = str(getattr(self.args, "options", "") or "").replace("_", ":")
             final_df["Scan Name"] = final_df["Scan Name"].fillna(fallback_scan_name)
             final_df["Scan Name"] = final_df["Scan Name"].replace("", fallback_scan_name)
+            def resolve_scan_name(name):
+                value = str(name).strip()
+                if value.startswith("P_1_"):
+                    try:
+                        index = int(value.split("_")[-1]) - 1
+                        if 0 <= index < len(PREDEFINED_SCAN_MENU_TEXTS):
+                            return PREDEFINED_SCAN_MENU_TEXTS[index].strip()
+                    except Exception:
+                        pass
+                for index, piped_option in enumerate(
+                    PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS, start=1
+                ):
+                    c_segments = [
+                        segment for segment in piped_option.split("|")
+                        if segment.strip().startswith("C:")
+                    ]
+                    if c_segments and any(
+                        segment.strip() in value for segment in c_segments
+                    ):
+                        if 0 < index <= len(PREDEFINED_SCAN_MENU_TEXTS):
+                            return PREDEFINED_SCAN_MENU_TEXTS[index - 1].strip()
+                return value
+            final_df["Scan Name"] = final_df["Scan Name"].apply(resolve_scan_name)
             final_df = final_df.dropna(subset=["Basket Value@Alert"])
+            final_df = final_df.drop_duplicates(subset=["Scan Name"], keep="last")
             final_df.dropna(how="all", axis=1, inplace=True)
         
         mark_down = colorText.miniTabulator().tabulate(

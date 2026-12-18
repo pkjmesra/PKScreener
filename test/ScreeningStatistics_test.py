@@ -2576,6 +2576,18 @@ def test_validateConfluence():
     assert tool.validateConfluence(None, df, screenDict, saveDict, percentage) == False
     # assert screenDict['MA-Signal'] == colorText.GREEN + 'Confluence (0.0%)' + colorText.END
 
+    short_df = pd.DataFrame(
+        {
+            "close": [100.0, 101.0],
+            "high": [101.0, 102.0],
+            "low": [99.0, 100.0],
+        },
+        index=pd.date_range("2026-12-16", periods=2),
+    )
+    assert tool.validateConfluence(
+        "SHORT", short_df, short_df, {}, {}, percentage=0.1, confFilter=4
+    ) is False
+
     df = pd.DataFrame({'SMA': [45], 'LMA': [49], "close": [100]})
     screenDict = {}
     saveDict = {}

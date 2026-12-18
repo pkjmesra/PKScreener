@@ -177,7 +177,11 @@ class StockScreener:
             bidGreaterThanAsk = False
             bidAskRatio = 0
             if executeOption == 29: # Bid vs Ask 
-                hostRef.intradayNSEFetcher.symbol = stock.upper()
+                if hostRef is not None and hostRef.intradayNSEFetcher is not None:
+                    hostRef.intradayNSEFetcher.symbol = stock.upper()
+                else:
+                    return returnLegibleData("Bid/Ask Eligibility Not met.")
+
                 priceData = hostRef.intradayNSEFetcher.price_order_info()
                 if priceData is not None:
                     try:
