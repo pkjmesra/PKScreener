@@ -113,6 +113,8 @@ You can also run `pkscreenerbot` locally or use the `pkbot` console entry point 
 
 ## Scanners
 
+For custom indicator rules that should keep checking while your local intraday monitor is closed, there is an optional independent hosted monitor supplied by the existing `fin-primitives` dependency. Configure `FIN_MONITOR_DATA_URL` (your authorized public HTTPS bar feed), `FIN_MONITOR_STRATEGY` (JSON entry/exit rules), `FIN_MONITOR_WEBHOOK` and `FIN_PRIMITIVES_PRO_KEY`. With `fin-primitives>=4.0.6`, starting the normal intraday monitor registers the same named rule once; the hosted service can check hourly on Pro or once each trading day on the free plan (`FIN_MONITOR_CADENCE=daily`). Hosted checks evaluate the supplied independent technical rules; PKScreener scans and Telegram channels continue through their existing paths. [Activate a hosted monitor](https://fin.tensorust.com/api/checkout?product=fin&plan=pro&channel=sdk-downstream-pkscreener-monitor&context=signal-monitors).
+
 Screening options to choose from:
 
 ```
