@@ -4306,7 +4306,7 @@ def saveNotifyResultsFile(screenResults, saveResults, defaultAnswer, menuChoiceH
             userPassedArgs.triggertimestamp = int(PKDateUtilities.currentDateTimestamp())
         OutputControls().printOutput(
             colorText.GREEN
-            + f"  [+] Screening Completed. Found {len(screenResults) if screenResults is not None else 0} results in {round(elapsed_time,2)} sec. for {colorText.END}{colorText.FAIL}{pastDate}{colorText.END}{colorText.GREEN}. Queue Wait Time:{int(PKDateUtilities.currentDateTimestamp()-userPassedArgs.triggertimestamp-round(elapsed_time,2))}s! Press Enter to Continue.."
+            + f"  [+] Screening Completed. Strict Mode: {configManager.strictMode}. Found {len(screenResults) if screenResults is not None else 0} results in {round(elapsed_time,2)} sec. for {colorText.END}{colorText.FAIL}{pastDate}{colorText.END}{colorText.GREEN}. Queue Wait Time:{int(PKDateUtilities.currentDateTimestamp()-userPassedArgs.triggertimestamp-round(elapsed_time,2))}s! Press Enter to Continue.."
             + colorText.END
             , enableMultipleLineOutput=True
         )

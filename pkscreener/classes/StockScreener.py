@@ -241,6 +241,7 @@ class StockScreener:
             # hostRef.default_logger.info(f"Will pre-process data:\n{data.tail(10)}")
             data = data.rename(columns=str.lower)
             fullData, processedData, data = self.getCleanedDataForDuration(backtestDuration, portfolio, screeningDictionary, saveDictionary, configManager, screener, data)
+            # fullData  = screener.apply_scan_specific_filters(fullData, scan_key=executeOption)
             if "RUNNER" not in os.environ.keys() and backtestDuration == 0 and configManager.calculatersiintraday:
                 if (intraday_data is not None and not intraday_data.empty):
                     intraday_fullData, intraday_processedData = screener.preprocessData(
@@ -688,12 +689,13 @@ class StockScreener:
                         or (executeOption == 40 and priceCrossed)
                         or (executeOption == 41 and priceCrossed)
                     ):
-                        if executeOption in [1,2,17,23,48,49]:
-                            if not screener.atrCompressionValid(fullData):
-                                return returnLegibleData(f"executeOption:{executeOption} does not meet ATR Compression criteria.")
-                        if executeOption in [2,17,23,48]:
-                            if not screener.closedInTopQuartile(fullData):
-                                return returnLegibleData(f"executeOption:{executeOption} does not meet Closed in Top Quartile criteria.")
+                        if self.configManager.strictMode:
+                            if executeOption in [1,2,17,23,48,49]:
+                                if not screener.atrCompressionValid(fullData):
+                                    return returnLegibleData(f"executeOption:{executeOption} does not meet ATR Compression criteria.")
+                            if executeOption in [2,17,23,48]:
+                                if not screener.closedInTopQuartile(fullData):
+                                    return returnLegibleData(f"executeOption:{executeOption} does not meet Closed in Top Quartile criteria.")
                         isNotMonitoringDashboard = userArgs is None or userArgs.monitor is None or (userArgs.monitor is not None and "~" not in userArgs.monitor)
                         # Now screen for common ones to improve performance
                         if isNotMonitoringDashboard and not (executeOption == 6 and reversalOption == 7):
@@ -756,6 +758,7 @@ class StockScreener:
                             if "RVM" not in saveDictionary.keys():
                                 screener.findRVM(df=fullData,screenDict=screeningDictionary, saveDict=saveDictionary)
                         hostRef.processingResultsCounter.value += 1
+                        # screener._log_scan_signal(df=fullData, scan_key=executeOption, stock_name=stock)
                         return (
                             screeningDictionary,
                             saveDictionary,

@@ -766,7 +766,7 @@ CANDLESTICK_DICT_Keys = [x for x in CANDLESTICK_DICT.keys() if str(x).isnumeric(
 
 def _annotate_with_tiers(menu_dict, tiers):
     """Append a colour-coded [A/B/C] tier label to each entry's text."""
-    colour = {"A": colorText.GREEN, "B": colorText.BRIGHTYELLOW, "C": colorText.FAIL}
+    colour = {"A": colorText.GREEN, "B": colorText.WARN, "C": colorText.FAIL}
     out = {}
     for k, v in menu_dict.items():
         t = tiers.get(k)

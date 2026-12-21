@@ -77,6 +77,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.cupAndHandle_20EMARetestOrMomentum = True
         self.stageTwo = False
         self.useEMA = False
+        self.strictMode = False
         self.showunknowntrends = True
         self.enablePortfolioCalculations = False
         self.logsEnabled = False
@@ -313,7 +314,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("filters", "minimumVolume", str(self.minVolume))
             parser.set("filters", "minPrice", str(self.minLTP))
             parser.set("filters", "volumeRatio", str(self.volumeRatio))
-
+            parser.set("filters", "strictmode", "y" if self.strictMode else "n")
             try:
                 fp = open("pkscreener.ini", "w")
                 parser.write(fp)
@@ -643,6 +644,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("filters", "minimumVolume", str(self.minVolume))
                 parser.set("filters", "minPrice", str(self.minLTP))
                 parser.set("filters", "volumeRatio", str(self.volumeRatio))
+                parser.set("filters", "strictmode", str(self.strictMode))
 
             except Exception as e: # pragma: no cover
                 default_logger().debug(e,exc_info=True)
@@ -698,6 +700,14 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.pinnedMonitorSleepIntervalSeconds = int(parser.get("config", "pinnedMonitorSleepIntervalSeconds"))
                 self.minLTP = float(parser.get("filters", "minprice"))
                 self.maxLTP = float(parser.get("filters", "maxprice"))
+                try:
+                    self.strictMode = (
+                            True
+                            if "y" in str(parser.get("filters", "strictmode")).lower()
+                            else False
+                        )
+                except:
+                    self.strictMode = False
                 self.volumeRatio = float(parser.get("filters", "volumeRatio"))
                 self.consolidationPercentage = float(
                     parser.get("filters", "consolidationPercentage")

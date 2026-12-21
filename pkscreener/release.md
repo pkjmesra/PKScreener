@@ -1,12 +1,25 @@
 [![MADE-IN-INDIA](https://img.shields.io/badge/MADE%20WITH%20%E2%9D%A4%20IN-INDIA-orange?style=for-the-badge)](https://en.wikipedia.org/wiki/India) [![GitHub release (latest by date)](https://img.shields.io/github/v/release/pkjmesra/PKScreener?style=for-the-badge)](#) [![GitHub all releases](https://img.shields.io/github/downloads/pkjmesra/PKScreener/total?color=Green&label=Downloads&style=for-the-badge)](#) [![MADE_WITH](https://img.shields.io/badge/BUILT%20USING-PYTHON-yellow?style=for-the-badge&logo=python&logoColor=yellow)](https://www.python.org/)
 
 ## What's New?
-1. [v0.46.20260615.927] release
-* Re-enabling monitoring dashboards
-* Fixing the backtest mode (T > B)
-* Bug fixes so that the program exits correctly
-* Re-enabling fair value and other trend calculations over the weekends or in download only mode
-* Support for intraday scans
+[v0.46.20261221.935] release
+Fixed the issue with buy/sell signal generation:
+1. Earlier we accepted flat bars as bearish confirmation. Sell signals fired on doji days.
+2. A stock breaking down on 3× volume has already flushed sellers — the next bar is often a bounce. A stock grinding down on 0.6× volume has not flushed - the trend typically continues. The current filter did the opposite.
+3. The Above/Below overrides at the end of the signal block both landed on the same bar (a Below fires the day after an Above). Downstream callers did df[df.Buy] and df[df.Sell] separately and double-counted the same stock.
+4. addBearishSellSignals implements MACD crossover, bearish engulfing, and RSI-falling-from-overbought — three of the highest-value Sell signals — but none of them fired. Now they do.
+5. Every scan used the same min_strength regardless of context. In a range-bound market most "Buy" signals are failed breakouts. In a strong trend most "Sell" signals are pullbacks. The gate (_detect_market_regime) now adapts the threshold without needing per-scan code.
+6. Daily breakouts against the weekly trend were the single largest source of failed signals. This is now the cheapest, most effective filter.
+7. Breakouts from a stock that was underperforming its own history had low follow-through. This required no external data and is valid on every scan.
+8. Per-stock normalisation removes the biggest source of cross-sectional bias in the scans now — large caps get systematically different volume signals than small caps using volume percentile.
+9. RSI divergence is now the highest-value reversal indicator available with the data we already have. It fires rarely but when it does, follow-through is materially above the base rate.
+10. A Buy signal where the stop is 8 % away and the prior high is 2 % away has negative expected value even if the signal is technically correct. The Risk/Reward (RR) gate removes these structurally bad trades.
+11. Signal_Strength * 16 + price_bonus turned out more to be a decoration — an arbitrary formula that no user could successfully interpret. Empirical calibration makes confidence actionable (and, over time, honest). Now it's added.
+12. The outcome-recording option is now added. It belongs in the daily evaluation loop where we check whether yesterday's signals worked. Wiring it up wherever we do post-market analysis is still pending but would be done soon.
+13. A 2.5× multiple for a large-cap and a 2.5× multiple for a micro-cap select completely different universes. Percentile equalises them (e.g. X:12:9:P95:). That's corrected now, though, there's still some more work left to fix some edge cases.
+14. A stock in a long-term uptrend has an RSI distribution centred around 60. a stock in a downtrend around 40. RSI < 54 selects healthy-uptrend stocks for "oversold" scans — the wrong universe. So, percentile support is added, but still needs to be integrated with. Will follow up in the future release. e.g. X:0:5:0:P60:i 1m
+15. For scans #1, #2, #17, #23, #48, #49 — appended a compression criterion before the breakout criterion. Meaning: on the day before the breakout, ATR(14) < 0.8 × ATR(50). A breakout from a compressed base has a much higher follow-through rate than one from an extended range. This is the single most effective breakout filter.
+16. For scans #2, #17, #23, #48 — appended/added close-in-top-quartile. Meaning: (close − low) / (high − low) ≥ 0.75 on the breakout bar. Weak closes (below the midpoint) produce the majority of failed breakouts.
+17. For scans #15, #16, #19, #25, #45, #47 — appended/added SMA-200 slope check. Meaning: (SMA-200[-1] − SMA-200[-20]) / SMA-200[-20] < 0. Sell signals in a market where SMA-200 is rising are pullbacks, not trend reversals.
 
 ## Older Releases
 * [https://github.com/pkjmesra/PKScreener/releases] : Discarded to save on storage costs!
