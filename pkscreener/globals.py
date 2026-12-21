@@ -1169,6 +1169,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
             )
         if outlookOption == "0":
             return None, None
+        if str(outlookOption).upper() == "D":
+            outlookOption = "1"
         if outlookOption not in level3_X_NewsOutlook_MenuDict:
             message = f"Invalid News Outlook option: {outlookOption}"
             default_logger().warning(message)

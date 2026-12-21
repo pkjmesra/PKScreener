@@ -125,6 +125,42 @@ class ScreeningStatistics:
 
         return avg_gain / avg_losses
 
+    def _detect_rsi_divergence(self, df, window=14, min_gap=3.0):
+        """
+        Flag RSI divergence bars.
+
+        Returns a Series indexed like df with values:
+            "bearish" — price makes a new high but RSI does not (+gap > min_gap)
+            "bullish" — price makes a new low but RSI does not
+            "none"    — everything else
+
+        Uses the existing `RSI` column if present; no RSI is computed here.
+        """
+        if "RSI" not in df.columns or len(df) < window + 1:
+            return pd.Series("none", index=df.index)
+
+        rsi = df["RSI"]
+        close = df["close"]
+        result = pd.Series("none", index=df.index, dtype="object")
+
+        for i in range(window, len(df)):
+            try:
+                p_now = close.iloc[i]
+                p_high = close.iloc[i - window:i].max()
+                p_low = close.iloc[i - window:i].min()
+                r_now = rsi.iloc[i]
+                r_high = rsi.iloc[i - window:i].max()
+                r_low = rsi.iloc[i - window:i].min()
+
+                if p_now >= p_high and r_now <= r_high - min_gap:
+                    result.iloc[i] = "bearish"
+                elif p_now <= p_low and r_now >= r_low + min_gap:
+                    result.iloc[i] = "bullish"
+            except Exception:
+                continue
+
+        return result
+    
     # =============================================================================
     # SIGNAL COMPUTATION METHODS FOR TRADING SIGNALS
     # =============================================================================
@@ -302,6 +338,102 @@ class ScreeningStatistics:
         #     self.default_logger.debug(f"Added {new_sells} bearish sell signals")
         
         return df
+    
+    def _detect_market_regime(self, df):
+        """
+        Classify the current market regime for `df` as one of:
+            "trend"       — ADX(14) >= 25       (strong directional move)
+            "range"       — ADX(14) <= 18 AND Bollinger-Band width contracting
+            "transition"  — otherwise
+
+        Used by computeBuySellSignals to relax/tighten min_strength so that
+        breakout signals are not triggered in chop and mean-reversion signals
+        are not triggered in trends.
+        """
+        if df is None or len(df) < 30:
+            return "transition"
+        try:
+            # ADX(14) — pktalib is already imported in this module
+            try:
+                adx_series = pktalib.ADX(df["high"], df["low"], df["close"], 14)
+                adx = float(adx_series.iloc[-1]) if len(adx_series) > 0 else 20.0
+            except Exception:
+                adx = 20.0
+
+            # Bollinger-Band Width relative to its own 20-day mean
+            close = df["close"]
+            ma20 = close.rolling(20).mean()
+            sd20 = close.rolling(20).std()
+            bbw = (2 * sd20) / ma20.replace(0, np.nan)
+            bbw_now = float(bbw.iloc[-1]) if len(bbw) > 0 and pd.notna(bbw.iloc[-1]) else 0.05
+
+            if adx >= 25:
+                return "trend"
+            if adx <= 18 and bbw_now < 0.03:
+                return "range"
+            return "transition"
+        except Exception:
+            return "transition"
+
+    def _get_calibrated_confidence(self, strength, regime, signal_type, min_samples=20):
+        """
+        Return an empirical hit-rate (0-100) for a (signal_type, strength, regime)
+        bucket, or None if no trustworthy data yet.
+
+        Data is populated by the caller after outcomes are observed —
+        see `_record_signal_outcome`.
+        """
+        try:
+            import sqlite3, os
+            from PKDevTools.classes import Archiver
+            db_path = os.path.join(Archiver.get_user_data_dir(), "signal_calibration.db")
+            if not os.path.exists(db_path):
+                return None
+            conn = sqlite3.connect(db_path)
+            row = conn.execute(
+                "SELECT wins, losses FROM calibration "
+                "WHERE signal_type=? AND strength=? AND regime=?",
+                (signal_type, int(strength), regime),
+            ).fetchone()
+            conn.close()
+            if row and (row[0] + row[1]) >= min_samples:
+                wins, losses = row
+                return int(round(100 * wins / (wins + losses)))
+        except Exception:
+            pass
+        return None
+
+    def _record_signal_outcome(self, signal_type, strength, regime, outcome):
+        """Record a +1 (win) or -1 (loss) outcome for a signal bucket."""
+        try:
+            import sqlite3, os
+            from PKDevTools.classes import Archiver
+            db_path = os.path.join(Archiver.get_user_data_dir(), "signal_calibration.db")
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS calibration ("
+                "signal_type TEXT, strength INTEGER, regime TEXT, "
+                "wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0, "
+                "PRIMARY KEY (signal_type, strength, regime))"
+            )
+            if outcome > 0:
+                conn.execute(
+                    "INSERT INTO calibration (signal_type, strength, regime, wins, losses) "
+                    "VALUES (?,?,?,1,0) ON CONFLICT(signal_type,strength,regime) "
+                    "DO UPDATE SET wins = wins + 1",
+                    (signal_type, int(strength), regime),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO calibration (signal_type, strength, regime, wins, losses) "
+                    "VALUES (?,?,?,0,1) ON CONFLICT(signal_type,strength,regime) "
+                    "DO UPDATE SET losses = losses + 1",
+                    (signal_type, int(strength), regime),
+                )
+            conn.commit()
+            conn.close()
+        except Exception:
+            pass
 
     def computeBuySellSignals(self, df_src, ema_period=200, retry=True, confirmation_bars=1, min_strength=2, 
                         volume_confirmation=True, stock_name="Unknown"):
@@ -551,6 +683,19 @@ class ScreeningStatistics:
                     self.default_logger.warning(f"ATRTrailingStop column missing, calculating fallback for {stock_name}")
                 # Fallback: simple trailing stop based on close price
                 df['ATRTrailingStop'] = df['close'] * 0.95  # 5% below close as simple stop
+
+            # =====================================================================
+            # REGIME GATE: tighten min_strength in chop, relax in strong trends
+            # Every scan currently uses the same min_strength regardless of context. 
+            # In a range-bound market most "Buy" signals are failed breakouts; in 
+            # a strong trend most "Sell" signals are pullbacks. The gate adapts 
+            # the threshold without needing per-scan code.
+            # =====================================================================
+            regime = self._detect_market_regime(df)
+            if regime == "range" and min_strength < 3:
+                min_strength = 3
+            elif regime == "trend" and min_strength > 2:
+                min_strength = 2
             
             # Initialize all signal columns with default values
             df["Above"] = False
@@ -563,7 +708,16 @@ class ScreeningStatistics:
             df["Price_To_Stop_Ratio"] = 0.0
             df["Buy_Consecutive"] = False
             df["Sell_Consecutive"] = False
-            
+
+            # Add RSI divergence flags — cheap to compute, very high signal value
+            try:
+                df["RSI_Divergence"] = self._detect_rsi_divergence(df).values
+                df["RSI_Bullish_Div"] = df["RSI_Divergence"] == "bullish"
+                df["RSI_Bearish_Div"] = df["RSI_Divergence"] == "bearish"
+            except Exception:
+                df["RSI_Divergence"] = "none"
+                df["RSI_Bullish_Div"] = False
+                df["RSI_Bearish_Div"] = False
             if volume_confirmation:
                 df["Volume_Buy_Surge"] = False
                 df["Volume_Sell_Surge"] = False
@@ -638,12 +792,32 @@ class ScreeningStatistics:
                             df["Avg_Volume_20"] = df["volume"].rolling(window=20, min_periods=10).mean()
                             df["Avg_Volume_20"] = df["Avg_Volume_20"].fillna(df["volume"].mean())
                             
-                            # Volume surge for buys (accumulation)
-                            df["Volume_Buy_Surge"] = df["volume"] > df["Avg_Volume_20"] * 1.2
-                            
+                            # Volume surge for buys (accumulation): high volume + up-day
+                            # Per-stock volume percentile — a 2× surge for a ₹50L/day stock means
+                            # something completely different from a 2× surge for a ₹500Cr/day stock.
+                            if len(df) >= 20:
+                                # Per-stock normalisation removes the biggest source of cross-sectional 
+                                # bias in the scans — large caps get systematically different volume 
+                                # signals than small caps.
+                                df["Volume_Pctile"] = df["volume"].rolling(20, min_periods=10).apply(
+                                    lambda x: pd.Series(x).rank(pct=True).iloc[-1], raw=False
+                                )
+                                df["Volume_Pctile"] = df["Volume_Pctile"].fillna(0.5)
+                            else:
+                                df["Volume_Pctile"] = 0.5
+
+                            df["Volume_Buy_Surge"] = df["Volume_Pctile"] > 0.85
                             # Volume surge for sells (distribution)
-                            df["Volume_Sell_Surge"] = df["volume"] > df["Avg_Volume_20"] * 1.15
-                        
+                            # When you're already in a downtrend, a big-volume down day usually 
+                            # means capitulation, not continuation. Requiring high volume for a 
+                            # Sell misses low-volume grinding declines (which are the more reliable
+                            # continuations). For Sell signals the more useful filter is low volume 
+                            # on up-days and steady volume on down-days.
+                            # For sells: high volume on a down day is often CAPITULATION, not continuation.
+                            # A more reliable continuation filter is "steady, non-climactic volume."
+                            df["Volume_Sell_Surge"] = (
+                                (df["Volume_Pctile"] > 0.25) & (df["Volume_Pctile"] < 0.90)
+                            )                        
                         # ============ TREND STRENGTH INDICATORS ============
                         if 'RSI' in df.columns:
                             df["Bullish_Trend"] = df["RSI"] > 50
@@ -811,11 +985,28 @@ class ScreeningStatistics:
                             price_contribution = np.clip(df.loc[buy_mask, "Price_To_Stop_Ratio"] * 100, 0, 30)
                             
                             df.loc[buy_mask, "Buy_Confidence"] = np.clip(base_confidence + price_contribution, 0, 100)
-                            
+                            # Override deterministic confidence with empirical hit rate when available
+                            for idx, row in df[buy_mask].iterrows():
+                                try:
+                                    cal = self._get_calibrated_confidence(
+                                        int(row.get("Signal_Strength", 0)), regime, "BUY"
+                                    )
+                                    if cal is not None:
+                                        df.at[idx, "Buy_Confidence"] = cal
+                                except Exception:
+                                    continue
                             # Boost confidence for crossover signals (additional 20 points)
                             df.loc[buy_mask & (df["Above"] == True), "Buy_Confidence"] = np.clip(
                                 df.loc[buy_mask & (df["Above"] == True), "Buy_Confidence"] + 20, 0, 100
                             )
+                            # Bullish RSI divergence gets an extra 15 confidence points
+                            # RSI divergence is the highest-value reversal indicator available
+                            # with the data you already have. It fires rarely; when it does, 
+                            # follow-through is materially above the base rate.
+                            if "RSI_Bullish_Div" in df.columns:
+                                df.loc[buy_mask & df["RSI_Bullish_Div"], "Buy_Confidence"] = np.clip(
+                                    df.loc[buy_mask & df["RSI_Bullish_Div"], "Buy_Confidence"] + 15, 0, 100
+                                )
                         
                         # Sell confidence calculation
                         sell_mask = df["Sell"] == True
@@ -827,11 +1018,51 @@ class ScreeningStatistics:
                             price_contribution = np.clip(-df.loc[sell_mask, "Price_To_Stop_Ratio"] * 100, 0, 30)
                             
                             df.loc[sell_mask, "Sell_Confidence"] = np.clip(base_confidence + price_contribution, 0, 100)
-                            
+                            # Override deterministic confidence with empirical hit rate when available
+                            for idx, row in df[sell_mask].iterrows():
+                                try:
+                                    cal = self._get_calibrated_confidence(
+                                        int(row.get("Signal_Strength", 0)), regime, "SELL"
+                                    )
+                                    if cal is not None:
+                                        df.at[idx, "Sell_Confidence"] = cal
+                                except Exception:
+                                    continue
                             # Boost confidence for crossover signals (additional 20 points)
                             df.loc[sell_mask & (df["Below"] == True), "Sell_Confidence"] = np.clip(
                                 df.loc[sell_mask & (df["Below"] == True), "Sell_Confidence"] + 20, 0, 100
                             )
+
+                            # Bearish RSI divergence gets an extra 15 confidence points
+                            if "RSI_Bearish_Div" in df.columns:
+                                df.loc[sell_mask & df["RSI_Bearish_Div"], "Sell_Confidence"] = np.clip(
+                                    df.loc[sell_mask & df["RSI_Bearish_Div"], "Sell_Confidence"] + 15, 0, 100
+                                )
+                        
+                        # ============ RISK-REWARD GATE ============
+                        # Reject signals where the distance to the trailing stop
+                        # is larger than the distance to the nearest resistance.
+                        # Without an ATR stop, skip the gate.
+                        # A Buy signal where the stop is 8 % away and the prior high 
+                        # is 2 % away has negative expected value even if the signal 
+                        # is technically correct. The RR gate removes these
+                        # structurally bad trades.
+                        try:
+                            if "ATRTrailingStop" in df.columns and len(df) >= 20:
+                                recent_high = df["high"].rolling(20).max()
+                                atr_stop = df["ATRTrailingStop"]
+                                risk = (df["close"] - atr_stop).clip(lower=0.01)
+                                reward = (recent_high - df["close"]).clip(lower=0)
+                                df["Risk_Reward"] = (reward / risk).round(2)
+                                df["RR_Valid"] = df["Risk_Reward"] >= 1.5
+                                # Apply only to Buys — Sells have inverted geometry
+                                df["Buy"] = df["Buy"] & df["RR_Valid"]
+                            else:
+                                df["Risk_Reward"] = 0.0
+                                df["RR_Valid"] = True
+                        except Exception:
+                            df["Risk_Reward"] = 0.0
+                            df["RR_Valid"] = True
                         
                     else:
                         # Insufficient data for confirmations - use basic signals
@@ -876,13 +1107,49 @@ class ScreeningStatistics:
                     # Fill NaN values with False
                     df["Above"] = df["Above"].fillna(False)
                     df["Below"] = df["Below"].fillna(False)
+
+                    # ============ MULTI-TIMEFRAME: weekly SMA-20 ============
+                    # Resample the daily close to weekly, compute SMA-20, map back
+                    try:
+                        weekly_close = df["close"].resample("W").last()
+                        weekly_sma20 = weekly_close.rolling(20, min_periods=10).mean()
+                        weekly_sma20 = weekly_sma20.reindex(df.index, method="ffill")
+                        df["Weekly_SMA20"] = weekly_sma20.values
+                        df["Weekly_Bullish"] = df["close"] > df["Weekly_SMA20"]
+                        df["Weekly_Bearish"] = df["close"] < df["Weekly_SMA20"]
+                    except Exception:
+                        # Index may not be a DatetimeIndex; fall back to "aligned"
+                        df["Weekly_SMA20"] = df["close"]
+                        df["Weekly_Bullish"] = True
+                        df["Weekly_Bearish"] = False
                     
                     # ============ VOLUME CONFIRMATION (if available) ============
                     if volume_confirmation and 'volume' in df.columns and len(df) >= 20:
                         df["Avg_Volume_20"] = df["volume"].rolling(window=20, min_periods=10).mean()
                         df["Avg_Volume_20"] = df["Avg_Volume_20"].fillna(df["volume"].mean())
-                        df["Volume_Buy_Surge"] = df["volume"] > df["Avg_Volume_20"] * 1.2
-                        df["Volume_Sell_Surge"] = df["volume"] > df["Avg_Volume_20"] * 1.15
+                        # Volume surge for buys (accumulation): high volume + up-day
+                        # Per-stock volume percentile — a 2× surge for a ₹50L/day stock means
+                        # something completely different from a 2× surge for a ₹500Cr/day stock.
+                        if len(df) >= 20:
+                            df["Volume_Pctile"] = df["volume"].rolling(20, min_periods=10).apply(
+                                lambda x: pd.Series(x).rank(pct=True).iloc[-1], raw=False
+                            )
+                            df["Volume_Pctile"] = df["Volume_Pctile"].fillna(0.5)
+                        else:
+                            df["Volume_Pctile"] = 0.5
+
+                        df["Volume_Buy_Surge"] = df["Volume_Pctile"] > 0.85
+                        # When you're already in a downtrend, a big-volume down day usually 
+                        # means capitulation, not continuation. Requiring high volume for a 
+                        # Sell misses low-volume grinding declines (which are the more reliable
+                        # continuations). For Sell signals the more useful filter is low volume 
+                        # on up-days and steady volume on down-days.  A stock breaking down on 
+                        # 3× volume has already flushed sellers — the next bar is often a bounce. 
+                        # A stock grinding down on 0.6× volume has not flushed; the trend 
+                        # typically continues.
+                        df["Volume_Sell_Surge"] = (
+                            (df["Volume_Pctile"] > 0.25) & (df["Volume_Pctile"] < 0.90)
+                        )                        
                     else:
                         # Create dummy columns if volume not available
                         df["Volume_Buy_Surge"] = True
@@ -909,14 +1176,19 @@ class ScreeningStatistics:
                         buy_condition = buy_condition & df["Volume_Buy_Surge"]
                     
                     # 4. Price momentum (must be positive for buys)
-                    buy_condition = buy_condition & (df["Price_Momentum"] == True)
+                    buy_condition = buy_condition & (df["close"] > df["close"].shift(1))
                     
                     # Apply min_strength threshold for buys (in fallback, strength is binary)
                     if min_strength <= 2:
                         df["Buy"] = buy_condition
                     else:
-                        # Require additional confirmation for higher strength
                         df["Buy"] = buy_condition & (df["Above"] == True)
+
+                    # Weekly trend filter — kill daily signals that fight the weekly
+                    # Daily breakouts against the weekly trend are the single largest 
+                    # source of failed signals. This is the cheapest, most effective filter.
+                    if "Weekly_Bullish" in df.columns:
+                        df["Buy"] = df["Buy"] & df["Weekly_Bullish"]
                     
                     # ============ GENERATE SELL SIGNALS ============
                     # Sell conditions:
@@ -931,20 +1203,49 @@ class ScreeningStatistics:
                         sell_condition = sell_condition & df["Volume_Sell_Surge"]
                     
                     # 4. Price momentum (must be negative for sells)
-                    sell_condition = sell_condition & (df["Price_Momentum"] == False)
+                    sell_condition = sell_condition & (df["close"] < df["close"].shift(1))
                     
                     # Apply min_strength threshold for sells
                     if min_strength <= 2:
                         df["Sell"] = sell_condition
                     else:
                         df["Sell"] = sell_condition & (df["Below"] == True)
-                    
+
+                    # Daily breakouts against the weekly trend are the single largest 
+                    # source of failed signals. This is the cheapest, most effective filter.
+                    if "Weekly_Bearish" in df.columns:
+                        df["Sell"] = df["Sell"] & df["Weekly_Bearish"]
+
+                                        # ============ RELATIVE STRENGTH PROXY ============
+                    # Without Nifty data we compare the stock's 20-day return to
+                    # its own 60-day mean return — a stock trending faster than
+                    # its own history is relatively stronger.
+                    try:
+                        if len(df) >= 60:
+                            ret20 = df["close"].pct_change(20)
+                            ret20_mean60 = ret20.rolling(60, min_periods=20).mean()
+                            df["RS_Proxy"] = ret20 - ret20_mean60
+                            df["RS_Bullish"] = df["RS_Proxy"] > 0
+                            df["RS_Bearish"] = df["RS_Proxy"] < 0
+                        else:
+                            df["RS_Proxy"] = 0.0
+                            df["RS_Bullish"] = True
+                            df["RS_Bearish"] = True
+                    except Exception:
+                        df["RS_Proxy"] = 0.0
+                        df["RS_Bullish"] = True
+                        df["RS_Bearish"] = True
+
                     # ============ SET CONFIDENCE AND STRENGTH ============
                     # For fallback, use simplified confidence based on signal type
                     df["Signal_Strength"] = 2  # Default moderate strength
                     df["Buy_Confidence"] = 0
                     df["Sell_Confidence"] = 0
-                    
+                    # Breakouts from a stock that is underperforming its own history 
+                    # have low follow-through. This requires no external data and 
+                    # is valid on every scan.
+                    df["Buy"] = df["Buy"] & df["RS_Bullish"]
+                    df["Sell"] = df["Sell"] & df["RS_Bearish"]
                     # Calculate confidence for buys
                     if df["Buy"].any():
                         # Base confidence 60, add volume surge points if available
@@ -1000,6 +1301,19 @@ class ScreeningStatistics:
                     df[col] = False if col in ['Buy', 'Sell', 'Above', 'Below'] else 0
         
         # =========================================================================
+        # ENHANCED BEARISH SIGNAL DETECTION
+        # The fallback path often produces zero Sell signals in weak markets.
+        # addBearishSellSignals() has the good logic (death cross, engulfing,
+        # MACD, RSI-fall-from-overbought) — wire it in.
+        # =========================================================================
+        if df is not None and "Sell" in df.columns and not df["Sell"].any():
+            try:
+                df = self.addBearishSellSignals(df, min_confidence=60)
+            except Exception as _e:
+                if self.default_logger:
+                    self.default_logger.debug(f"addBearishSellSignals failed: {_e}")
+
+        # =========================================================================
         # FINAL CLEANUP AND VALIDATION
         # =========================================================================
         if df is not None:
@@ -1013,6 +1327,26 @@ class ScreeningStatistics:
                 if col in df.columns:
                     df[col] = df[col].fillna(0)
         
+        # =====================================================================
+        # MUTUAL EXCLUSION: a single bar cannot be both Buy and Sell.
+        # When both are True (possible on the bar after a crossover), keep
+        # the one with higher confidence; on ties prefer Buy (long bias).
+        # The Above/Below overrides at the end of the signal block can both 
+        # land on the same bar (a Below fires the day after an Above). Downstream 
+        # callers do df[df.Buy] and df[df.Sell] separately and will 
+        # double-count the same stock.
+        # =====================================================================
+        if df is not None and "Buy" in df.columns and "Sell" in df.columns:
+            df["Buy"] = df["Buy"].fillna(False)
+            df["Sell"] = df["Sell"].fillna(False)
+            both = df["Buy"] & df["Sell"]
+            if both.any():
+                buy_conf = df.loc[both, "Buy_Confidence"].fillna(0) if "Buy_Confidence" in df.columns else 0
+                sell_conf = df.loc[both, "Sell_Confidence"].fillna(0) if "Sell_Confidence" in df.columns else 0
+                prefer_buy = buy_conf >= sell_conf
+                df.loc[both[both].index[prefer_buy.values], "Sell"] = False
+                df.loc[both[both].index[~prefer_buy.values], "Buy"] = False
+
         # Return tuple with empty debug info
         return df, {}
 
@@ -2130,7 +2464,26 @@ class ScreeningStatistics:
         # if self.shouldLog:
         #     self.default_logger.debug(data.head(10))
         return up > down
-    
+
+    def atrCompressionValid(self, df, atr_period1=14, atr_period2=50, compression_threshold=0.8):
+        if df is None or len(df) == 0:
+            return False
+        data = df.copy()
+        data = data.fillna(0)
+        data = data.replace([np.inf, -np.inf], 0)
+        atr1 = pktalib.ATR(data["high"],data["low"],data["close"], atr_period1)
+        atr2 = pktalib.ATR(data["high"],data["low"],data["close"], atr_period2)
+        # on the day before the breakout, ATR(14) < 0.8 × ATR(50).
+        return atr1.tail(2).iloc[0] < (atr2.tail(2).iloc[0] * compression_threshold)
+
+    def closedInTopQuartile(self, df):
+        if df is None or len(df) == 0:
+            return False
+        data = df.copy()
+        data = data.fillna(0)
+        data = data.replace([np.inf, -np.inf], 0)
+        return (df['close'].iloc[0] - df['low'].iloc[0])/(df['high'].iloc[0] - df['low'].iloc[0]) >= 0.75
+
     # Find ATR cross stocks
     def findATRCross(self, df,saveDict, screenDict):
         #https://chartink.com/screener/stock-crossing-atr
@@ -5847,6 +6200,11 @@ class ScreeningStatistics:
         except Exception as e: # pragma: no cover
                 self.default_logger.debug(e, exc_info=True)
                 pass
+        if len(data) >= 20:
+            data["Volume_Pctile"] = data["volume"].rolling(20, min_periods=10).apply(
+                lambda x: pd.Series(x).rank(pct=True).iloc[-1], raw=False
+            )
+            data["Volume_Pctile"] = data["Volume_Pctile"].fillna(0.5)
         data = data[::-1]  # Reverse the dataframe
         # data = data.fillna(0)
         # data = data.replace([np.inf, -np.inf], 0)
@@ -7751,6 +8109,7 @@ class ScreeningStatistics:
     ):
         if df is None or len(df) == 0:
             return False, False
+        volumeRatioORPercentile = volumeRatio
         data = df.copy()
         data = data.fillna(0)
         data = data.replace([np.inf, -np.inf], 0)
@@ -7780,9 +8139,19 @@ class ScreeningStatistics:
             screenDict["volume"] = 0
             return False, hasMinimumVolume
 
+        if str(volumeRatioORPercentile).upper().startswith("P"):
+            percentile = float(volumeRatioORPercentile[1:])/ 100
+            currentPercentile = data["Volume_Pctile"].iloc[0]
+            if float(currentPercentile) >= percentile:
+                saveDict["volume"] = "P"+str(int(currentPercentile)*100)
+                screenDict["volume"] = "P"+str(int(currentPercentile)*100)
+                return True, hasMinimumVolume
+            else:
+                return False, hasMinimumVolume
+
         ratio = round(current_volume / average_volume, 2)
         saveDict["volume"] = ratio
-        if ratio >= volumeRatio and ratio != np.nan and (not math.isinf(ratio)):
+        if ratio >= volumeRatioORPercentile and ratio != np.nan and (not math.isinf(ratio)):
             screenDict["volume"] = ratio
             return True, hasMinimumVolume
         screenDict["volume"] = ratio

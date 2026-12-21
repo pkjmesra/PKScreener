@@ -688,6 +688,12 @@ class StockScreener:
                         or (executeOption == 40 and priceCrossed)
                         or (executeOption == 41 and priceCrossed)
                     ):
+                        if executeOption in [1,2,17,23,48,49]:
+                            if not screener.atrCompressionValid(fullData):
+                                return returnLegibleData(f"executeOption:{executeOption} does not meet ATR Compression criteria.")
+                        if executeOption in [2,17,23,48]:
+                            if not screener.closedInTopQuartile(fullData):
+                                return returnLegibleData(f"executeOption:{executeOption} does not meet Closed in Top Quartile criteria.")
                         isNotMonitoringDashboard = userArgs is None or userArgs.monitor is None or (userArgs.monitor is not None and "~" not in userArgs.monitor)
                         # Now screen for common ones to improve performance
                         if isNotMonitoringDashboard and not (executeOption == 6 and reversalOption == 7):
@@ -1318,7 +1324,7 @@ class StockScreener:
         if userArgsLog:
             self.setupLoggers(hostRef, screener, logLevel, stock, userArgsLog=True)
         period = configManager.period
-        if volumeRatio <= 0:
+        if not str(volumeRatio).upper().startswith("P") and float(str(volumeRatio)) <= 0:
             volumeRatio = configManager.volumeRatio
             # Data download adjustment for Newly Listed only feature
         if newlyListedOnly:

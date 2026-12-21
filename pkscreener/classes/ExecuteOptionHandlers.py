@@ -360,6 +360,8 @@ def handle_execute_option_9(options: List[str], configManager) -> Optional[float
     volumeRatio = configManager.volumeRatio
     
     if len(options) >= 4:
+        if str(options[3]).upper().startswith("P"):
+            return options[3]
         if str(options[3]).isnumeric():
             volumeRatio = float(options[3])
         elif str(options[3]).upper() == "D":

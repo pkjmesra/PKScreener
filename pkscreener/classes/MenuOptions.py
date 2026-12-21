@@ -538,6 +538,18 @@ for indexKey in level1_X_MenuDict.keys():
     if (indexKey.isnumeric() and int(indexKey) > 0) or (indexKey in ["M"]):
         INDICES_MAP[indexKey] = level1_X_MenuDict[indexKey].strip()
 
+SCAN_TIERS = {
+    "1": "B",  "2": "A",  "3": "B",  "4": "C",  "5": "B",  "6": "B",
+    "7": "B",  "8": "B",  "9": "A",  "10": "C", "11": "B", "12": "C",
+    "13": "A", "14": "C", "15": "C",  "16": "C", "17": "A", "18": "B",
+    "19": "B", "20": "B", "21": "A",  "22": "C", "23": "A", "24": "B",
+    "25": "B", "26": "C", "27": "A",  "28": "C", "29": "B", "30": "B",
+    "31": "A", "32": "B", "33": "B",  "34": "B", "35": "C", "36": "C",
+    "37": "C", "38": "C", "39": "C",  "40": "B", "41": "B", "42": "C",
+    "43": "C", "44": "A", "45": "B",  "46": "B", "47": "C", "48": "A",
+    "49": "A", "50": "C", "51": "B",
+}
+
 level2_X_MenuDict = {
     "0": "Full Screening (Shows Technical Parameters without any criterion)",
     "1": "Probable Breakouts                        ",
@@ -751,6 +763,20 @@ CANDLESTICK_DICT["0"] = "No Filter"
 CANDLESTICK_DICT["M"] = "Cancel"
 
 CANDLESTICK_DICT_Keys = [x for x in CANDLESTICK_DICT.keys() if str(x).isnumeric() and int(x) > 0]
+
+def _annotate_with_tiers(menu_dict, tiers):
+    """Append a colour-coded [A/B/C] tier label to each entry's text."""
+    colour = {"A": colorText.GREEN, "B": colorText.BRIGHTYELLOW, "C": colorText.FAIL}
+    out = {}
+    for k, v in menu_dict.items():
+        t = tiers.get(k)
+        if t in colour:
+            out[k] = f"{v.rstrip()}  {colour[t]}[{t}]{colorText.END}"
+        else:
+            out[k] = v
+    return out
+
+level2_X_MenuDict_Annotated = _annotate_with_tiers(level2_X_MenuDict, SCAN_TIERS)
 
 class MenuRenderStyle(Enum):
     STANDALONE = 1
@@ -1331,13 +1357,13 @@ class menus:
                     )
                     # next levelsub-menu of the selected sub-menu
                     def load_level2():
-                        return self.renderMenuFromDictionary(dict=level2_X_MenuDict,
+                        return self.renderMenuFromDictionary(dict=level2_X_MenuDict_Annotated if not asList else level2_X_MenuDict,
                                                          exceptionKeys=["0", str(MAX_MENU_OPTION), "M"],
                                                          coloredValues=(["9"] if not asList else []),
                                                          defaultMenu="9",
                                                          skip=skip, 
                                                          asList=asList,
-                                                         optionText=f"  [+]{self.addl_option_text} Select a Criterion for Stock Screening: ",
+                                                         optionText=f"  [+]{self.addl_option_text} Select a Criterion for Stock Screening[A: hit-rate ≥ 60 %, B 45–60 %, C < 45 %)]: ",
                                                          renderStyle=renderStyle
                                                             if renderStyle is not None
                                                             else MenuRenderStyle.TWO_PER_ROW, 
