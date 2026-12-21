@@ -1363,7 +1363,8 @@ class menus:
                                                          defaultMenu="9",
                                                          skip=skip, 
                                                          asList=asList,
-                                                         optionText=f"  [+]{self.addl_option_text} Select a Criterion for Stock Screening[A: hit-rate ≥ 60 %, B 45–60 %, C < 45 %)]: ",
+                                                         optionText=f"  [+]{self.addl_option_text} Select a Criterion for Stock Screening [{colorText.GREEN}A hit-rate ≥ 60 %{colorText.END}, "
+                                                         f"{colorText.BRIGHTYELLOW}B 45–60 %{colorText.END}, {colorText.FAIL}C < 45 %{colorText.END})]: ",
                                                          renderStyle=renderStyle
                                                             if renderStyle is not None
                                                             else MenuRenderStyle.TWO_PER_ROW, 
