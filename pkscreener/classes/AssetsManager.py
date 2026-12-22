@@ -2265,7 +2265,7 @@ class PKAssetsManager:
                 for stock in list(stockDict.keys())[:10]:
                     stock_data = stockDict.get(stock)
                     if stock_data is not None and isinstance(stock_data, dict) and 'index' in stock_data.keys() and stock_data['index']:
-                        last_idx = str(stock_data['index'][-1])[:10] if stock_data['index'] else "N/A"
+                        last_idx = str(stock_data['index'][-1]) if stock_data['index'] else "N/A"
                         row_count = len(stock_data.get('data', []))
                         default_logger().debug(f"  {stock}: last_date={last_idx}, rows={row_count}")
                         sample_count += 1

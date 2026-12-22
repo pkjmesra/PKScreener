@@ -1174,7 +1174,7 @@ class StockScreener:
             if not isinstance(df_copy.index, pd.DatetimeIndex):
                 # Try to convert index to datetime
                 try:
-                    df_copy.index = pd.to_datetime(df_copy.index, errors='coerce')
+                    df_copy.index = pd.to_datetime(df_copy.index, errors='raise')
                 except Exception:
                     # If index conversion fails, try to use Date column
                     if 'Date' in df_copy.columns:
@@ -1266,43 +1266,42 @@ class StockScreener:
         
         # Handle Datetime column if present
         if data is not None:
-            if "Datetime" in data.columns:
-                with pd.option_context('mode.chained_assignment', None):
-                    data["Date"] = data["Datetime"]
-            
-            try:
-                # Ensure we have a proper datetime index
-                if data.index.name != 'Date' and 'Date' not in data.columns:
-                    data.reset_index(inplace=True)
-                    data.rename(columns={"index": "Date"}, inplace=True)
-                
-                # If Date is a column, parse and set as index
-                if 'Date' in data.columns:
-                    # data['Date'] = data['Date'].apply(parse_mixed_date)
-                    data.set_index("Date", inplace=True)
-                
-                # CRITICAL: Ensure newest-first order
-                # data = ensure_newest_first(data)
-                
-                # # Log date range for debugging (only for first few stocks to avoid spam)
-                # if hasattr(hostRef, '_data_date_logged_count'):
-                #     hostRef._data_date_logged_count = getattr(hostRef, '_data_date_logged_count', 0) + 1
-                # else:
-                #     hostRef._data_date_logged_count = 1
-                
-                # if hostRef._data_date_logged_count <= 3 and not data.empty:
-                #     latest_date = data.index[0]
-                #     oldest_date = data.index[-1]
-                #     hostRef.default_logger.info(f"Data date range for {stock}: {oldest_date} to {latest_date} ({len(data)} rows) - NEWEST FIRST")
-                    
-            except Exception as e:
-                hostRef.default_logger.debug(f"Error parsing date index: {e}", exc_info=True)
-                # Fallback: try to sort if possible
-                # if data is not None and not data.empty:
-                #     try:
-                #         data = ensure_newest_first(data)
-                #     except Exception:
-                #         pass
+            # If we already have a clean, valid datetime index, leave it alone.
+            # This is the common case after reconstruction from hostData["index"]
+            # and avoids losing rows when an auxiliary "Datetime"/"Date" column is
+            # partially populated (e.g. only on daily bars, NaN on intraday bars).
+            index_already_valid = (
+                isinstance(data.index, pd.DatetimeIndex)
+                and len(data.index) > 0
+                and not data.index.isna().any()
+            )
+
+            if not index_already_valid:
+                # Fill the Date source, preferring existing valid values and only
+                # falling back to Datetime where Date is missing. Never blindly
+                # overwrite — a sparse Datetime column would turn valid rows into NaT.
+                if "Datetime" in data.columns:
+                    with pd.option_context('mode.chained_assignment', None):
+                        if "Date" in data.columns:
+                            data["Date"] = data["Date"].fillna(data["Datetime"])
+                        elif data.index.name == "Date":
+                            # Date is the index name; do NOT create a shadowing
+                            # "Date" column — set_index below would clobber the index.
+                            pass
+                        else:
+                            data["Date"] = data["Datetime"]
+
+                try:
+                    # Ensure we have a proper datetime index
+                    if data.index.name != 'Date' and 'Date' not in data.columns:
+                        data.reset_index(inplace=True)
+                        data.rename(columns={"index": "Date"}, inplace=True)
+
+                    # If Date is a column, parse and set as index
+                    if 'Date' in data.columns:
+                        data.set_index("Date", inplace=True)
+                except Exception as e:
+                    hostRef.default_logger.debug(f"Error parsing date index: {e}", exc_info=True)
         
         # Cache the data if needed
         if ((shouldCache and not self.isTradingTime and (hostData is None or hostDataLength == 0)) or downloadOnly) or (shouldCache and hostData is None):
