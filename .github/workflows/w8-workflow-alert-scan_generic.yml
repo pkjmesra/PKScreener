@@ -532,7 +532,10 @@ jobs:
     - name: Create virtual environment (if needed)
       if: steps.venv-cache.outputs.cache-hit != 'true' && steps.check-tensorflow.outputs.requires_tensorflow == 'true'
       run: |
-        python3.12 -m venv .venv
+        rm -rf .venv
+        sudo apt-get update
+        sudo apt-get install -y python-venv
+        python -m venv .venv
 
     # Activate virtual environment for all subsequent Python steps
     - name: Activate virtual environment
