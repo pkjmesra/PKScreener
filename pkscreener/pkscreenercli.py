@@ -939,6 +939,8 @@ class ApplicationRunner:
             cli_runner: CLI runner instance
             monitor_option_org: Original monitor option
         """
+        from pkscreener.globals import setPipedDataReuse as set_piped_data_reuse
+
         self.results = None
         self.plain_results = None
         self.result_stocks = None
@@ -966,6 +968,9 @@ class ApplicationRunner:
         run_piped_scans = True
         while run_piped_scans:
             run_piped_scans = cli_runner.pipe_results(self.plain_results)
+            # Let the next step reuse the stock data this one already loaded. Cleared
+            # as soon as the chain ends so the next scan/cycle loads fresh data.
+            set_piped_data_reuse(run_piped_scans)
             if run_piped_scans:
                 self.args, _ = self._update_progress_status()
                 self.results, self.plain_results = main(userArgs=self.args)

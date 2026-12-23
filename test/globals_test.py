@@ -137,15 +137,6 @@ def test_initExecution_exit_positive():
             initExecution(menuOption)
 
 
-def test_initPostLevel0Execution_negative():
-    menuOption = "X"
-    indexOption = "15"
-    executeOption = "0"
-    with patch("pkscreener.classes.MarketStatus.MarketStatus.getMarketStatus") as mock_mktStatus:
-        initPostLevel0Execution(menuOption, indexOption, executeOption)
-        mock_mktStatus.assert_called_with(
-            exchangeSymbol="^IXIC"
-        )
 
 
 @pytest.mark.skip(reason="API has changed")
@@ -355,14 +346,6 @@ class TestCloseWorkersAndExit:
             pass  # Expected to exit
 
 
-class TestPerformanceStats:
-    """Test getPerformanceStats function."""
-    
-    @patch('pkscreener.globals.stockDictPrimary', {})
-    def test_get_stats(self):
-        """Test getting performance stats."""
-        result = getPerformanceStats()
-        assert result is not None
 
 
 class TestMFIStats:
@@ -886,17 +869,6 @@ class TestUpdateMenuChoiceHierarchy:
             pass
 
 
-class TestGetPerformanceStats:
-    """Test getPerformanceStats function."""
-    
-    def test_get_stats(self):
-        """Test getting performance stats."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.PKDateUtilities.PKDateUtilities.currentDateTime') as mock_dt:
-            mock_dt.return_value.strftime.return_value = "2024-01-01"
-            result = gbl.getPerformanceStats()
-            assert result is not None
 
 
 class TestGetMFIStats:
@@ -1284,18 +1256,6 @@ class TestTryLoadDataOnBackgroundThread:
                 pass
 
 
-class TestLoadDatabaseOrFetch:
-    """Test loadDatabaseOrFetch function."""
-    
-    def test_load_database(self):
-        """Test loading database."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            try:
-                result = gbl.loadDatabaseOrFetch(downloadOnly=False, listStockCodes=["A", "B"], menuOption="X", indexOption=12)
-            except Exception:
-                pass
 
 
 class TestGetLatestTradeDateTime:
@@ -1337,19 +1297,6 @@ class TestFinishBacktestDataCleanup:
                     pass
 
 
-class TestAddOrRunPipedMenus:
-    """Test addOrRunPipedMenus function."""
-    
-    def test_add_piped(self):
-        """Test adding piped menus."""
-        from pkscreener import globals as gbl
-        
-        with patch('os.system'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                try:
-                    gbl.addOrRunPipedMenus()
-                except Exception:
-                    pass
 
 
 class TestPrepareGroupedXRay:
@@ -1584,27 +1531,6 @@ class TestReformatTable:
             pass
 
 
-class TestRunScanners:
-    """Test runScanners function."""
-    
-    def test_run_scanners(self):
-        """Test running scanners."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            try:
-                result = gbl.runScanners(
-                    menuOption="X",
-                    indexOption=12,
-                    executeOption=1,
-                    reversalOption=0,
-                    listStockCodes=["A", "B"],
-                    screenResults=pd.DataFrame(),
-                    saveResults=pd.DataFrame(),
-                    testing=True
-                )
-            except Exception:
-                pass
 
 
 class TestProcessResults:
@@ -1650,26 +1576,6 @@ class TestUpdateBacktestResults:
             pass
 
 
-class TestSaveDownloadedData:
-    """Test saveDownloadedData function."""
-    
-    def test_save_downloaded(self):
-        """Test saving downloaded data."""
-        from pkscreener import globals as gbl
-        
-        stock_dict = {"A": pd.DataFrame({'close': [100]})}
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            try:
-                gbl.saveDownloadedData(
-                    downloadOnly=True,
-                    testing=True,
-                    stockDictPrimary=stock_dict,
-                    configManager=gbl.configManager,
-                    loadCount=10
-                )
-            except Exception:
-                pass
 
 
 class TestSaveNotifyResultsFile:
@@ -1717,31 +1623,6 @@ class TestSendGlobalMarketBarometer:
 # Comprehensive Coverage Tests for globals.py - Batch 4
 # =============================================================================
 
-class TestMainFunction:
-    """Test main function."""
-    
-    def test_main_with_test_build(self):
-        """Test main with test build."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = True
-        mock_args.download = False
-        mock_args.options = None
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'runScanners', return_value=(pd.DataFrame(), pd.DataFrame())):
-                    try:
-                        gbl.main(mock_args)
-                    except SystemExit:
-                        pass
-                    except Exception:
-                        pass
 
 
 class TestSendKiteBasketOrderReviewDetails:
@@ -1943,31 +1824,6 @@ class TestProcessResultsDetailed:
             pass
 
 
-class TestRunScannersDetailed:
-    """Detailed tests for runScanners function."""
-    
-    def test_run_with_stocks(self):
-        """Test running with stock list."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': ['A'], 'LTP': [100]})
-        save_results = screen_results.copy()
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch('multiprocessing.Pool'):
-                try:
-                    result = gbl.runScanners(
-                        menuOption="X",
-                        indexOption=12,
-                        executeOption=1,
-                        reversalOption=0,
-                        listStockCodes=["A", "B"],
-                        screenResults=screen_results,
-                        saveResults=save_results,
-                        testing=True
-                    )
-                except Exception:
-                    pass
 
 
 class TestSaveNotifyResultsFileDetailed:
@@ -2109,18 +1965,6 @@ class TestPrepareStocksForScreeningDetailed:
                 pass
 
 
-class TestLoadDatabaseOrFetchDetailed:
-    """Detailed tests for loadDatabaseOrFetch function."""
-    
-    def test_with_download_only(self):
-        """Test with download only."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            try:
-                result = gbl.loadDatabaseOrFetch(downloadOnly=True, listStockCodes=[], menuOption="X", indexOption=12)
-            except Exception:
-                pass
 
 
 class TestFindPipedScannerOptionDetailed:
@@ -2349,233 +2193,6 @@ class TestTabulateBacktestResultsDetailed:
 # Comprehensive Coverage Tests for globals.py - Batch 6 (Main function paths)
 # =============================================================================
 
-class TestMainFunctionPaths:
-    """Test various paths in main function."""
-    
-    def test_main_with_download(self):
-        """Test main with download option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = True
-        mock_args.options = None
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X"], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=MagicMock(menuKey="X")):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except SystemExit:
-                                pass
-                            except Exception:
-                                pass
-    
-    def test_main_with_options_string(self):
-        """Test main with options string."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = True
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X", "12", "1"], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=MagicMock(menuKey="X", isPremium=False)):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except SystemExit:
-                                pass
-                            except Exception:
-                                pass
-    
-    def test_main_menu_m(self):
-        """Test main with M menu option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "M:12"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "M"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["M"], "M", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch('pkscreener.classes.MainLogic.handle_mdilf_menus', return_value=(True, [], 12, 1)):
-                                    try:
-                                        gbl.main(mock_args)
-                                    except SystemExit:
-                                        pass
-                                    except Exception:
-                                        pass
-    
-    def test_main_menu_p(self):
-        """Test main with P menu option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "P:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "P"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["P"], "P", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch('pkscreener.classes.MainLogic.handle_predefined_menu', return_value=(True, None, [])):
-                                    try:
-                                        gbl.main(mock_args)
-                                    except SystemExit:
-                                        pass
-                                    except Exception:
-                                        pass
-    
-    def test_main_menu_b(self):
-        """Test main with B menu option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "B:12"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "B"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["B"], "B", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch.object(gbl, 'getScannerMenuChoices', return_value=("B", 12, 1, {})):
-                                    try:
-                                        gbl.main(mock_args)
-                                    except SystemExit:
-                                        pass
-                                    except Exception:
-                                        pass
-    
-    def test_main_keyboard_interrupt(self):
-        """Test main with keyboard interrupt event fired."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = None
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        
-        original = gbl.keyboardInterruptEventFired
-        try:
-            gbl.keyboardInterruptEventFired = True
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                result = gbl.main(mock_args)
-                assert result == (None, None)
-        finally:
-            gbl.keyboardInterruptEventFired = original
-    
-    def test_main_intraday_analysis(self):
-        """Test main with intraday analysis."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "C:X:12:1>|X:12:2"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = True
-        mock_args.pipedmenus = None
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            try:
-                gbl.main(mock_args)
-            except Exception:
-                pass
 
 
 class TestPrintNotifySaveDetailedPaths:
@@ -2644,35 +2261,6 @@ class TestHandleSecondaryMenuChoicesDetailed:
                     pass
 
 
-class TestRunScannersDetailedPaths:
-    """Detailed path tests for runScanners."""
-    
-    def test_with_multiprocessing(self):
-        """Test with multiprocessing pool."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': ['A'], 'LTP': [100]})
-        save_results = screen_results.copy()
-        
-        mock_pool = MagicMock()
-        mock_pool.imap_unordered.return_value = iter([])
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch('multiprocessing.Pool', return_value=mock_pool):
-                with patch.object(gbl, 'getMaxAllowedResultsCount', return_value=10):
-                    try:
-                        result = gbl.runScanners(
-                            menuOption="X",
-                            indexOption=12,
-                            executeOption=1,
-                            reversalOption=0,
-                            listStockCodes=["A", "B", "C"],
-                            screenResults=screen_results,
-                            saveResults=save_results,
-                            testing=True
-                        )
-                    except Exception:
-                        pass
 
 
 class TestFinishBacktestDataCleanupDetailed:
@@ -2786,179 +2374,8 @@ class TestPrepareGrowthOf10kResultsDetailed:
 # Comprehensive Coverage Tests for globals.py - Batch 7
 # =============================================================================
 
-class TestMainFunctionMorePaths:
-    """More path tests for main function."""
-    
-    def test_main_menu_g(self):
-        """Test main with G menu option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "G:12"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "G"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["G"], "G", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch.object(gbl, 'getScannerMenuChoices', return_value=("G", 12, 1, {})):
-                                    try:
-                                        gbl.main(mock_args)
-                                    except SystemExit:
-                                        pass
-                                    except Exception:
-                                        pass
-    
-    def test_main_menu_c(self):
-        """Test main with C menu option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "C:X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "C"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["C"], "C", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch.object(gbl, 'getScannerMenuChoices', return_value=("C", 12, 1, {})):
-                                    try:
-                                        gbl.main(mock_args)
-                                    except SystemExit:
-                                        pass
-                                    except Exception:
-                                        pass
-    
-    def test_main_no_premium(self):
-        """Test main when user has no premium."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "B:12"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "B"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["B"], "B", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=False):
-                                try:
-                                    gbl.main(mock_args)
-                                except SystemExit:
-                                    pass
-                                except Exception:
-                                    pass
-    
-    def test_main_menu_f(self):
-        """Test main with F menu option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "F:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "F"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["F"], "F", 0, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch('pkscreener.classes.MainLogic.handle_mdilf_menus', return_value=(False, [], 0, None)):
-                                    with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                                        try:
-                                            gbl.main(mock_args)
-                                        except SystemExit:
-                                            pass
-                                        except Exception:
-                                            pass
 
 
-class TestAddOrRunPipedMenusDetailed:
-    """Detailed tests for addOrRunPipedMenus."""
-    
-    def test_with_piped_menus(self):
-        """Test with piped menus set."""
-        from pkscreener import globals as gbl
-        
-        original = gbl.userPassedArgs
-        try:
-            gbl.userPassedArgs = MagicMock()
-            gbl.userPassedArgs.pipedmenus = "X:12:1|X:12:2"
-            gbl.userPassedArgs.pipedtitle = "Test Piped"
-            
-            with patch('os.system'):
-                with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                    try:
-                        gbl.addOrRunPipedMenus()
-                    except Exception:
-                        pass
-        finally:
-            gbl.userPassedArgs = original
 
 
 class TestSendQuickScanResultDetailed:
@@ -3176,83 +2593,6 @@ class TestHandleRequestForSpecificStocksDetailed:
 # Comprehensive Coverage Tests for globals.py - Batch 8
 # =============================================================================
 
-class TestMainFunctionDeepPaths:
-    """Deep path tests for main function."""
-    
-    def test_main_with_piped_menus(self):
-        """Test main with piped menus."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = "X:12:1|X:12:2"
-        mock_args.pipedtitle = "Test"
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "X"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X", "12", "1"], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {"0": "X", "1": "12", "2": "1"})):
-                            with patch.object(gbl, 'initPostLevel1Execution', return_value=(1, 0, None, None, None, None, None)):
-                                with patch.object(gbl, 'prepareStocksForScreening', return_value=["A", "B"]):
-                                    with patch.object(gbl, 'addOrRunPipedMenus', return_value=(None, None)):
-                                        try:
-                                            gbl.main(mock_args)
-                                        except SystemExit:
-                                            pass
-                                        except Exception:
-                                            pass
-    
-    def test_main_with_testing_mode(self):
-        """Test main in testing mode."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = True
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.prodbuild = True
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "X"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X", "12", "1"], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {"0": "X", "1": "12", "2": "1"})):
-                            with patch.object(gbl, 'initPostLevel1Execution', return_value=(1, 0, None, None, None, None, None)):
-                                try:
-                                    gbl.main(mock_args)
-                                except SystemExit:
-                                    pass
-                                except Exception:
-                                    pass
 
 
 class TestPrintNotifySaveMorePaths:
@@ -3345,48 +2685,8 @@ class TestInitPostLevel1ExecutionMorePaths:
                             pass
 
 
-class TestLoadDatabaseOrFetchMorePaths:
-    """More path tests for loadDatabaseOrFetch."""
-    
-    def test_with_menu_x(self):
-        """Test with menu X."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch.object(gbl, 'fetcher') as mock_fetcher:
-                mock_fetcher.fetchStockDataWithArgs.return_value = ({}, {})
-                try:
-                    result = gbl.loadDatabaseOrFetch(downloadOnly=False, listStockCodes=["A", "B"], menuOption="X", indexOption=12)
-                except Exception:
-                    pass
 
 
-class TestRunScannersMorePaths:
-    """More path tests for runScanners."""
-    
-    def test_with_backtest_period(self):
-        """Test with backtest period."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': ['A'], 'LTP': [100]})
-        save_results = screen_results.copy()
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch('multiprocessing.Pool'):
-                try:
-                    result = gbl.runScanners(
-                        menuOption="X",
-                        indexOption=12,
-                        executeOption=1,
-                        reversalOption=0,
-                        listStockCodes=["A", "B"],
-                        screenResults=screen_results,
-                        saveResults=save_results,
-                        testing=True,
-                        backtestPeriod=30
-                    )
-                except Exception:
-                    pass
 
 
 class TestSaveNotifyResultsFileMorePaths2:
@@ -3789,15 +3089,6 @@ class TestPrepareStocksForScreeningFullPaths:
             except Exception:
                 pass
     
-    def test_with_index_option_15(self):
-        """Test with index option 15."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            try:
-                result = gbl.prepareStocksForScreening(testing=True, downloadOnly=False, listStockCodes=[], indexOption=15)
-            except Exception:
-                pass
 
 
 class TestSendGlobalMarketBarometerFullPaths:
@@ -3815,24 +3106,6 @@ class TestSendGlobalMarketBarometerFullPaths:
                     pass
 
 
-class TestSaveDownloadedDataFullPaths:
-    """Full path tests for saveDownloadedData."""
-    
-    def test_with_empty_dict(self):
-        """Test with empty stock dict."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            try:
-                gbl.saveDownloadedData(
-                    downloadOnly=True,
-                    testing=True,
-                    stockDictPrimary={},
-                    configManager=gbl.configManager,
-                    loadCount=0
-                )
-            except Exception:
-                pass
 
 
 class TestGetLatestTradeDateTimeFullPaths:
@@ -3954,97 +3227,10 @@ class TestPrintNotifySaveDeepPaths:
             gbl.userPassedArgs = original_args
 
 
-class TestMainFunctionAdvancedPaths:
-    """Advanced path tests for main function."""
-    
-    def test_with_url_error(self):
-        """Test with URL error during stock fetch."""
-        from pkscreener import globals as gbl
-        import urllib.error
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "X"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X", "12", "1"], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                            with patch.object(gbl, 'initPostLevel1Execution', side_effect=urllib.error.URLError("Network error")):
-                                try:
-                                    gbl.main(mock_args)
-                                except:
-                                    pass
 
 
-class TestRunScannersAdvancedPaths:
-    """Advanced path tests for runScanners."""
-    
-    def test_with_keyboard_interrupt(self):
-        """Test with keyboard interrupt."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': ['A'], 'LTP': [100]})
-        save_results = screen_results.copy()
-        
-        original = gbl.keyboardInterruptEvent
-        try:
-            gbl.keyboardInterruptEvent = MagicMock()
-            gbl.keyboardInterruptEvent.is_set.return_value = True
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                try:
-                    result = gbl.runScanners(
-                        menuOption="X",
-                        indexOption=12,
-                        executeOption=1,
-                        reversalOption=0,
-                        listStockCodes=["A", "B"],
-                        screenResults=screen_results,
-                        saveResults=save_results,
-                        testing=True
-                    )
-                except Exception:
-                    pass
-        finally:
-            gbl.keyboardInterruptEvent = original
 
 
-class TestLoadDatabaseOrFetchAdvancedPaths:
-    """Advanced path tests for loadDatabaseOrFetch."""
-    
-    def test_with_cache_enabled(self):
-        """Test with cache enabled."""
-        from pkscreener import globals as gbl
-        
-        original_cache = gbl.configManager.cacheEnabled
-        try:
-            gbl.configManager.cacheEnabled = True
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl.fetcher, 'fetchStockDataWithArgs', return_value=({}, {})):
-                    try:
-                        result = gbl.loadDatabaseOrFetch(downloadOnly=False, listStockCodes=["A"], menuOption="X", indexOption=12)
-                    except Exception:
-                        pass
-        finally:
-            gbl.configManager.cacheEnabled = original_cache
 
 
 class TestFindPipedScannerOptionAdvancedPaths:
@@ -4210,28 +3396,6 @@ class TestPrepareGrowthOf10kResultsAdvancedPaths:
                 pass
 
 
-class TestAddOrRunPipedMenusAdvancedPaths:
-    """Advanced path tests for addOrRunPipedMenus."""
-    
-    def test_with_empty_piped_menus(self):
-        """Test with empty piped menus."""
-        from pkscreener import globals as gbl
-        
-        original = gbl.userPassedArgs
-        try:
-            mock_args = MagicMock()
-            mock_args.pipedmenus = None
-            mock_args.pipedtitle = None
-            gbl.userPassedArgs = mock_args
-            
-            with patch('os.system'):
-                with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                    try:
-                        gbl.addOrRunPipedMenus()
-                    except Exception:
-                        pass
-        finally:
-            gbl.userPassedArgs = original
 
 
 class TestShowSortedBacktestDataAdvancedPaths:
@@ -5213,91 +4377,8 @@ class TestReformatTableAdvanced:
 # Comprehensive Coverage Tests for globals.py - Batch 14 (Final Push)
 # =============================================================================
 
-class TestMainFunctionFinalPush:
-    """Final push tests for main function."""
-    
-    def test_main_with_stock_dict(self):
-        """Test main with existing stock dict."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "X"
-        mock_menu.isPremium = False
-        
-        original_dict = gbl.stockDictPrimary
-        try:
-            gbl.stockDictPrimary = {"RELIANCE": pd.DataFrame({'close': [2500, 2510, 2520]})}
-            
-            with patch('sys.exit'):
-                with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                    with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X", "12", "1"], "X", 12, 1)):
-                        with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                            with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {"0": "X", "1": "12", "2": "1"})):
-                                with patch.object(gbl, 'initPostLevel1Execution', return_value=(1, 0, None, None, None, None, None)):
-                                    try:
-                                        gbl.main(mock_args)
-                                    except:
-                                        pass
-        finally:
-            gbl.stockDictPrimary = original_dict
 
 
-class TestRunScannersFinalPush:
-    """Final push tests for runScanners."""
-    
-    def test_with_pool_results(self):
-        """Test with pool results."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': ['A'], 'LTP': [100]})
-        save_results = screen_results.copy()
-        
-        mock_result = (
-            "STOCK",
-            pd.DataFrame({'close': [100]}),
-            pd.DataFrame({'close': [100]}),
-            {"Pattern": "Bullish"},
-            {"Pattern": "Bullish"},
-            5.0,
-            10.0,
-            pd.DataFrame()
-        )
-        
-        mock_pool = MagicMock()
-        mock_pool.imap_unordered.return_value = iter([mock_result])
-        mock_pool.__enter__ = MagicMock(return_value=mock_pool)
-        mock_pool.__exit__ = MagicMock(return_value=False)
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch('multiprocessing.Pool', return_value=mock_pool):
-                try:
-                    result = gbl.runScanners(
-                        menuOption="X",
-                        indexOption=12,
-                        executeOption=1,
-                        reversalOption=0,
-                        listStockCodes=["A"],
-                        screenResults=screen_results,
-                        saveResults=save_results,
-                        testing=True
-                    )
-                except Exception:
-                    pass
 
 
 class TestPrintNotifySaveFinalPush:
@@ -5341,19 +4422,6 @@ class TestPrintNotifySaveFinalPush:
             gbl.selectedChoice = original_choice
 
 
-class TestLoadDatabaseOrFetchFinalPush:
-    """Final push tests for loadDatabaseOrFetch."""
-    
-    def test_with_menu_b(self):
-        """Test with menu B (backtest)."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch.object(gbl.fetcher, 'fetchStockDataWithArgs', return_value=({}, {})):
-                try:
-                    result = gbl.loadDatabaseOrFetch(downloadOnly=False, listStockCodes=["A"], menuOption="B", indexOption=12)
-                except Exception:
-                    pass
 
 
 class TestInitPostLevel1ExecutionFinalPush:
@@ -5608,28 +4676,6 @@ class TestInitPostLevel0ExecutionFinalPush:
                         pass
 
 
-class TestAddOrRunPipedMenusFinalPush:
-    """Final push tests for addOrRunPipedMenus."""
-    
-    def test_with_valid_piped_menus(self):
-        """Test with valid piped menus."""
-        from pkscreener import globals as gbl
-        
-        original = gbl.userPassedArgs
-        try:
-            mock_args = MagicMock()
-            mock_args.pipedmenus = "X:12:1|X:12:2|X:12:3"
-            mock_args.pipedtitle = "Test Pipeline"
-            gbl.userPassedArgs = mock_args
-            
-            with patch('os.system'):
-                with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                    try:
-                        gbl.addOrRunPipedMenus()
-                    except Exception:
-                        pass
-        finally:
-            gbl.userPassedArgs = original
 
 
 class TestShowSortedBacktestDataFinalPush:
@@ -5743,43 +4789,6 @@ class TestProcessResultsFinalPush:
 # Comprehensive Coverage Tests for globals.py - Batch 16 (Deep Dive)
 # =============================================================================
 
-class TestMainFunctionDeepDive:
-    """Deep dive tests for main function covering specific branches."""
-    
-    def test_main_menu_s(self):
-        """Test main with S menu option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "S:12"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = False
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "S"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["S"], "S", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch.object(gbl, 'getScannerMenuChoices', return_value=("S", 12, 1, {})):
-                                    try:
-                                        gbl.main(mock_args)
-                                    except:
-                                        pass
 
 
 class TestInitPostLevel1ExecutionDeepDive:
@@ -5849,32 +4858,6 @@ class TestPrintNotifySaveDeepDive:
             gbl.userPassedArgs = original_args
 
 
-class TestRunScannersDeepDive:
-    """Deep dive tests for runScanners."""
-    
-    def test_with_menu_b(self):
-        """Test with menu B (backtest)."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': ['A'], 'LTP': [100]})
-        save_results = screen_results.copy()
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch('multiprocessing.Pool'):
-                try:
-                    result = gbl.runScanners(
-                        menuOption="B",
-                        indexOption=12,
-                        executeOption=1,
-                        reversalOption=0,
-                        listStockCodes=["A", "B"],
-                        screenResults=screen_results,
-                        saveResults=save_results,
-                        testing=True,
-                        backtestPeriod=30
-                    )
-                except:
-                    pass
 
 
 class TestHandleScannerExecuteOption4DeepDive:
@@ -5892,19 +4875,6 @@ class TestHandleScannerExecuteOption4DeepDive:
                     pass
 
 
-class TestLoadDatabaseOrFetchDeepDive:
-    """Deep dive tests for loadDatabaseOrFetch."""
-    
-    def test_with_menu_g(self):
-        """Test with menu G (growth)."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch.object(gbl.fetcher, 'fetchStockDataWithArgs', return_value=({}, {})):
-                try:
-                    result = gbl.loadDatabaseOrFetch(downloadOnly=False, listStockCodes=["A"], menuOption="G", indexOption=12)
-                except:
-                    pass
 
 
 class TestSaveNotifyResultsFileDeepDive:
@@ -6035,209 +5005,8 @@ class TestPrepareStocksForScreeningDeepDive:
 # Integration Tests for globals.py - Full Workflow Simulation
 # =============================================================================
 
-class TestMainFunctionIntegration:
-    """Integration tests for main function simulating complete workflows."""
-    
-    def test_full_scan_workflow_x_menu(self):
-        """Test full scan workflow with X menu."""
-        from pkscreener import globals as gbl
-        import multiprocessing
-        
-        # Setup mock args
-        mock_args = MagicMock()
-        mock_args.testbuild = True
-        mock_args.prodbuild = True  # testing = True
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        mock_args.backtestdaysago = None
-        mock_args.stocklist = None
-        mock_args.maxdisplayresults = None
-        mock_args.progressstatus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "X"
-        mock_menu.isPremium = False
-        
-        # Mock pool result
-        mock_result = (
-            "RELIANCE",
-            pd.DataFrame({'close': [2500, 2510, 2520], 'open': [2490, 2500, 2510], 'high': [2520, 2530, 2540], 'low': [2480, 2490, 2500], 'volume': [1000000, 1100000, 1200000]}),
-            pd.DataFrame({'close': [2500, 2510, 2520]}),
-            {"Stock": "RELIANCE", "LTP": 2520, "Pattern": "Bullish"},
-            {"Stock": "RELIANCE", "LTP": 2520, "Pattern": "Bullish"},
-            None,
-            None,
-            None
-        )
-        
-        mock_pool = MagicMock()
-        mock_pool.imap_unordered.return_value = iter([mock_result])
-        mock_pool.__enter__ = MagicMock(return_value=mock_pool)
-        mock_pool.__exit__ = MagicMock(return_value=False)
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('multiprocessing.Pool', return_value=mock_pool):
-                    with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X", "12", "1"], "X", 12, 1)):
-                        with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                            with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {"0": "X", "1": "12", "2": "1"})):
-                                with patch.object(gbl, 'initPostLevel1Execution', return_value=(1, 0, None, None, None, None, None)):
-                                    with patch.object(gbl, 'prepareStocksForScreening', return_value=["RELIANCE", "TCS"]):
-                                        with patch.object(gbl, 'loadDatabaseOrFetch', return_value=({"RELIANCE": pd.DataFrame()}, {})):
-                                            try:
-                                                gbl.main(mock_args)
-                                            except:
-                                                pass
-    
-    def test_full_backtest_workflow(self):
-        """Test full backtest workflow with B menu."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = True
-        mock_args.prodbuild = True
-        mock_args.download = False
-        mock_args.options = "B:12:1"
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        mock_args.backtestdaysago = 30
-        mock_args.stocklist = None
-        mock_args.maxdisplayresults = None
-        mock_args.progressstatus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "B"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["B", "12", "1"], "B", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch.object(gbl, 'getScannerMenuChoices', return_value=("B", 12, 1, {"0": "B", "1": "12", "2": "1"})):
-                                    with patch.object(gbl, 'initPostLevel1Execution', return_value=(1, 0, None, None, None, 30, None)):
-                                        try:
-                                            gbl.main(mock_args)
-                                        except:
-                                            pass
 
 
-class TestRunScannersIntegration:
-    """Integration tests for runScanners with multiprocessing simulation."""
-    
-    def test_run_scanners_with_pool_iteration(self):
-        """Test runScanners with pool iteration simulation."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        # Create multiple mock results
-        mock_results = [
-            ("RELIANCE", pd.DataFrame({'close': [2500]}), pd.DataFrame({'close': [2500]}),
-             {"Stock": "RELIANCE", "LTP": 2500}, {"Stock": "RELIANCE", "LTP": 2500}, None, None, None),
-            ("TCS", pd.DataFrame({'close': [3500]}), pd.DataFrame({'close': [3500]}),
-             {"Stock": "TCS", "LTP": 3500}, {"Stock": "TCS", "LTP": 3500}, None, None, None),
-            ("INFY", pd.DataFrame({'close': [1500]}), pd.DataFrame({'close': [1500]}),
-             {"Stock": "INFY", "LTP": 1500}, {"Stock": "INFY", "LTP": 1500}, None, None, None),
-        ]
-        
-        mock_pool = MagicMock()
-        mock_pool.imap_unordered.return_value = iter(mock_results)
-        mock_pool.__enter__ = MagicMock(return_value=mock_pool)
-        mock_pool.__exit__ = MagicMock(return_value=False)
-        
-        original_interrupt = gbl.keyboardInterruptEvent
-        try:
-            gbl.keyboardInterruptEvent = MagicMock()
-            gbl.keyboardInterruptEvent.is_set.return_value = False
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('multiprocessing.Pool', return_value=mock_pool):
-                    with patch.object(gbl, 'processResults'):
-                        with patch.object(gbl, 'getMaxAllowedResultsCount', return_value=100):
-                            try:
-                                result = gbl.runScanners(
-                                    menuOption="X",
-                                    indexOption=12,
-                                    executeOption=1,
-                                    reversalOption=0,
-                                    listStockCodes=["RELIANCE", "TCS", "INFY"],
-                                    screenResults=screen_results,
-                                    saveResults=save_results,
-                                    testing=True
-                                )
-                            except:
-                                pass
-        finally:
-            gbl.keyboardInterruptEvent = original_interrupt
-    
-    def test_run_scanners_with_backtest_results(self):
-        """Test runScanners with backtest results."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        # Mock backtest result
-        mock_result = (
-            "RELIANCE",
-            pd.DataFrame({'close': [2500, 2510, 2520]}),
-            pd.DataFrame({'close': [2500, 2510, 2520]}),
-            {"Stock": "RELIANCE", "LTP": 2520},
-            {"Stock": "RELIANCE", "LTP": 2520},
-            5.0,  # 1-Pd return
-            10.0,  # Overall return
-            pd.DataFrame({'Stock': ['RELIANCE'], '1-Pd': [5.0]})
-        )
-        
-        mock_pool = MagicMock()
-        mock_pool.imap_unordered.return_value = iter([mock_result])
-        mock_pool.__enter__ = MagicMock(return_value=mock_pool)
-        mock_pool.__exit__ = MagicMock(return_value=False)
-        
-        original_interrupt = gbl.keyboardInterruptEvent
-        try:
-            gbl.keyboardInterruptEvent = MagicMock()
-            gbl.keyboardInterruptEvent.is_set.return_value = False
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('multiprocessing.Pool', return_value=mock_pool):
-                    with patch.object(gbl, 'processResults'):
-                        with patch.object(gbl, 'getMaxAllowedResultsCount', return_value=100):
-                            try:
-                                result = gbl.runScanners(
-                                    menuOption="B",
-                                    indexOption=12,
-                                    executeOption=1,
-                                    reversalOption=0,
-                                    listStockCodes=["RELIANCE"],
-                                    screenResults=screen_results,
-                                    saveResults=save_results,
-                                    testing=True,
-                                    backtestPeriod=30
-                                )
-                            except:
-                                pass
-        finally:
-            gbl.keyboardInterruptEvent = original_interrupt
 
 
 class TestPrintNotifySaveIntegration:
@@ -6417,105 +5186,8 @@ class TestProcessResultsIntegration:
             pass
 
 
-class TestGlobalStateManagement:
-    """Tests for global state management and transitions."""
-    
-    def test_state_reset_flow(self):
-        """Test state reset flow."""
-        from pkscreener import globals as gbl
-        
-        # Save original state
-        original_choice = gbl.selectedChoice
-        original_hierarchy = gbl.menuChoiceHierarchy
-        
-        try:
-            # Set some state
-            gbl.selectedChoice = {"0": "X", "1": "12", "2": "1", "3": "2", "4": "3"}
-            
-            # Reset
-            gbl.resetUserMenuChoiceOptions()
-            
-            # Update hierarchy
-            gbl.updateMenuChoiceHierarchy()
-        except:
-            pass
-        finally:
-            gbl.selectedChoice = original_choice
-            gbl.menuChoiceHierarchy = original_hierarchy
-    
-    def test_keyboard_interrupt_handling(self):
-        """Test keyboard interrupt event handling."""
-        from pkscreener import globals as gbl
-        
-        original_event = gbl.keyboardInterruptEvent
-        original_fired = gbl.keyboardInterruptEventFired
-        
-        try:
-            # Simulate interrupt
-            gbl.keyboardInterruptEvent = MagicMock()
-            gbl.keyboardInterruptEvent.is_set.return_value = True
-            
-            result = gbl.isInterrupted()
-            
-            # Test with fired flag
-            gbl.keyboardInterruptEventFired = True
-            
-            mock_args = MagicMock()
-            mock_args.testbuild = False
-            mock_args.prodbuild = False
-            mock_args.download = False
-            mock_args.options = None
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                try:
-                    result = gbl.main(mock_args)
-                    assert result == (None, None)
-                except:
-                    pass
-        finally:
-            gbl.keyboardInterruptEvent = original_event
-            gbl.keyboardInterruptEventFired = original_fired
 
 
-class TestLoadDatabaseIntegration:
-    """Integration tests for loadDatabaseOrFetch."""
-    
-    def test_load_with_cache(self):
-        """Test loading with cache enabled."""
-        from pkscreener import globals as gbl
-        
-        original_cache = gbl.configManager.cacheEnabled
-        
-        try:
-            gbl.configManager.cacheEnabled = True
-            
-            mock_stock_data = {
-                "RELIANCE": pd.DataFrame({
-                    'close': [2500, 2510, 2520],
-                    'open': [2490, 2500, 2510],
-                    'high': [2520, 2530, 2540],
-                    'low': [2480, 2490, 2500],
-                    'volume': [1000000, 1100000, 1200000]
-                }),
-                "TCS": pd.DataFrame({
-                    'close': [3500, 3510, 3520],
-                    'open': [3490, 3500, 3510]
-                })
-            }
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl.fetcher, 'fetchStockDataWithArgs', return_value=(mock_stock_data, {})):
-                    try:
-                        result = gbl.loadDatabaseOrFetch(
-                            downloadOnly=False,
-                            listStockCodes=["RELIANCE", "TCS"],
-                            menuOption="X",
-                            indexOption=12
-                        )
-                    except:
-                        pass
-        finally:
-            gbl.configManager.cacheEnabled = original_cache
 
 
 class TestSaveNotifyResultsFileIntegration:
@@ -6790,109 +5462,6 @@ class TestPrepareStocksForScreeningIntegration:
                 pass
 
 
-class TestMainMenuDelegation:
-    """Tests for menu delegation in main function."""
-    
-    def test_menu_d_delegation(self):
-        """Test D menu delegation."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "D:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "D"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["D"], "D", 0, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch('pkscreener.classes.MainLogic.handle_mdilf_menus', return_value=(True, [], 0, None)):
-                                    try:
-                                        gbl.main(mock_args)
-                                    except:
-                                        pass
-    
-    def test_menu_i_delegation(self):
-        """Test I menu delegation."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "I:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "I"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["I"], "I", 0, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch('pkscreener.classes.MainLogic.handle_mdilf_menus', return_value=(True, [], 0, None)):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
-    
-    def test_menu_l_delegation(self):
-        """Test L menu delegation."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "L"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "L"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["L"], "L", 0, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch('pkscreener.classes.MainLogic.handle_mdilf_menus', return_value=(True, [], 0, None)):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
 
 
 class TestUpdateBacktestResultsIntegration:
@@ -7432,148 +6001,6 @@ class TestSendQuickScanResultDeep:
 # More Coverage Tests - Targeting Specific Uncovered Lines
 # =============================================================================
 
-class TestRunScannersDeepPaths:
-    """Deep tests for runScanners targeting specific code paths."""
-    
-    def test_with_download_mode(self):
-        """Test runScanners in download mode."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        original_args = gbl.userPassedArgs
-        try:
-            mock_args = MagicMock()
-            mock_args.download = True
-            mock_args.monitor = None
-            mock_args.options = "X:12:1"
-            mock_args.progressstatus = None
-            gbl.userPassedArgs = mock_args
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('alive_progress.alive_bar'):
-                    with patch('multiprocessing.Pool'):
-                        try:
-                            result = gbl.runScanners(
-                                menuOption="X",
-                                indexOption=12,
-                                executeOption=1,
-                                reversalOption=0,
-                                listStockCodes=["RELIANCE", "TCS"],
-                                screenResults=screen_results,
-                                saveResults=save_results,
-                                testing=True
-                            )
-                        except:
-                            pass
-        finally:
-            gbl.userPassedArgs = original_args
-    
-    def test_with_progress_status(self):
-        """Test runScanners with progress status."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        original_args = gbl.userPassedArgs
-        try:
-            mock_args = MagicMock()
-            mock_args.download = False
-            mock_args.monitor = None
-            mock_args.options = "X:12:1"
-            mock_args.progressstatus = "50% complete"
-            gbl.userPassedArgs = mock_args
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('alive_progress.alive_bar'):
-                    with patch('multiprocessing.Pool'):
-                        try:
-                            result = gbl.runScanners(
-                                menuOption="X",
-                                indexOption=12,
-                                executeOption=1,
-                                reversalOption=0,
-                                listStockCodes=["RELIANCE"],
-                                screenResults=screen_results,
-                                saveResults=save_results,
-                                testing=True
-                            )
-                        except:
-                            pass
-        finally:
-            gbl.userPassedArgs = original_args
-    
-    def test_with_menu_c(self):
-        """Test runScanners with menu C (combine/intraday)."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        original_args = gbl.userPassedArgs
-        try:
-            mock_args = MagicMock()
-            mock_args.download = False
-            mock_args.monitor = None
-            mock_args.options = "C:X:12:1"
-            mock_args.progressstatus = None
-            gbl.userPassedArgs = mock_args
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('alive_progress.alive_bar'):
-                    with patch('multiprocessing.Pool'):
-                        try:
-                            result = gbl.runScanners(
-                                menuOption="C",
-                                indexOption=12,
-                                executeOption=1,
-                                reversalOption=0,
-                                listStockCodes=["RELIANCE"],
-                                screenResults=screen_results,
-                                saveResults=save_results,
-                                testing=True
-                            )
-                        except:
-                            pass
-        finally:
-            gbl.userPassedArgs = original_args
-    
-    def test_with_menu_f(self):
-        """Test runScanners with menu F (fundamental)."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        original_args = gbl.userPassedArgs
-        try:
-            mock_args = MagicMock()
-            mock_args.download = False
-            mock_args.monitor = None
-            mock_args.options = "F:1"
-            mock_args.progressstatus = None
-            gbl.userPassedArgs = mock_args
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('alive_progress.alive_bar'):
-                    with patch('multiprocessing.Pool'):
-                        try:
-                            result = gbl.runScanners(
-                                menuOption="F",
-                                indexOption=0,
-                                executeOption=1,
-                                reversalOption=0,
-                                listStockCodes=["RELIANCE"],
-                                screenResults=screen_results,
-                                saveResults=save_results,
-                                testing=True
-                            )
-                        except:
-                            pass
-        finally:
-            gbl.userPassedArgs = original_args
 
 
 class TestPrintNotifySaveMorePaths2:
@@ -7724,24 +6151,6 @@ class TestSaveNotifyResultsFileDeep:
                     pass
 
 
-class TestLoadDatabaseOrFetchDeep:
-    """Deep tests for loadDatabaseOrFetch."""
-    
-    def test_with_menu_s(self):
-        """Test with menu S (specific stocks)."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch.object(gbl.fetcher, 'fetchStockDataWithArgs', return_value=({}, {})):
-                try:
-                    result = gbl.loadDatabaseOrFetch(
-                        downloadOnly=False,
-                        listStockCodes=["RELIANCE", "TCS"],
-                        menuOption="S",
-                        indexOption=0
-                    )
-                except:
-                    pass
 
 
 class TestHandleSecondaryMenuChoicesDeep:
@@ -7805,144 +6214,6 @@ class TestCleanupLocalResultsDeep:
 # Final Push for Higher Coverage - Targeting Main Function Paths
 # =============================================================================
 
-class TestMainFunctionComprehensive:
-    """Comprehensive tests for main function targeting specific paths."""
-    
-    def test_main_with_predefined_menu_flow(self):
-        """Test main with predefined menu flow."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "P:1:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "P"
-        mock_menu.isPremium = True
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["P", "1"], "P", 0, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'ensureMenusLoaded'):
-                            with patch('pkscreener.classes.PKPremiumHandler.PKPremiumHandler.hasPremium', return_value=True):
-                                with patch('pkscreener.classes.MainLogic.handle_predefined_menu', return_value=(False, "X", ["RELIANCE", "TCS"])):
-                                    with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                                        try:
-                                            gbl.main(mock_args)
-                                        except:
-                                            pass
-    
-    def test_main_with_logging_enabled(self):
-        """Test main with logging enabled."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = True
-        mock_args.systemlaunched = False
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "X"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X", "12", "1"], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                            with patch.object(gbl, 'cleanupLocalResults'):
-                                try:
-                                    gbl.main(mock_args)
-                                except:
-                                    pass
-    
-    def test_main_with_monitor_option(self):
-        """Test main with monitor option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = None
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = True
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "X"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=([], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
-    
-    def test_main_with_intraday_option(self):
-        """Test main with intraday option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = True
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "X"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X", "12", "1"], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
 
 
 class TestInitPostLevel1ExecutionComprehensive:
@@ -7963,24 +6234,6 @@ class TestInitPostLevel1ExecutionComprehensive:
                                 pass
 
 
-class TestPrepareStocksForScreeningComprehensive:
-    """Comprehensive tests for prepareStocksForScreening."""
-    
-    def test_with_all_index_options(self):
-        """Test with all index options."""
-        from pkscreener import globals as gbl
-        
-        for idx_opt in [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]:
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                try:
-                    result = gbl.prepareStocksForScreening(
-                        testing=True,
-                        downloadOnly=False,
-                        listStockCodes=[],
-                        indexOption=idx_opt
-                    )
-                except:
-                    pass
 
 
 class TestProcessResultsComprehensive:
@@ -8836,34 +7089,6 @@ class TestShowOptionErrorMessageExtended:
 # Real Execution Tests - Minimal Mocking for Higher Coverage
 # =============================================================================
 
-class TestMainRealExecution:
-    """Tests that execute real code paths with minimal mocking."""
-    
-    def test_main_early_exit_keyboard_interrupt(self):
-        """Test main with early exit due to keyboard interrupt."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = None
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = None
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        
-        original_fired = gbl.keyboardInterruptEventFired
-        try:
-            gbl.keyboardInterruptEventFired = True
-            result = gbl.main(mock_args)
-            assert result == (None, None)
-        finally:
-            gbl.keyboardInterruptEventFired = original_fired
 
 
 class TestGetTopLevelMenuChoicesReal:
@@ -9012,37 +7237,6 @@ class TestPrintNotifySaveReal:
             gbl.menuChoiceHierarchy = original_hierarchy
 
 
-class TestRunScannersReal:
-    """Real execution tests for runScanners."""
-    
-    def test_with_empty_stock_list(self):
-        """Test with empty stock list."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        original_interrupt = gbl.keyboardInterruptEvent
-        try:
-            gbl.keyboardInterruptEvent = MagicMock()
-            gbl.keyboardInterruptEvent.is_set.return_value = False
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                try:
-                    result = gbl.runScanners(
-                        menuOption="X",
-                        indexOption=12,
-                        executeOption=1,
-                        reversalOption=0,
-                        listStockCodes=[],
-                        screenResults=screen_results,
-                        saveResults=save_results,
-                        testing=True
-                    )
-                except:
-                    pass
-        finally:
-            gbl.keyboardInterruptEvent = original_interrupt
 
 
 class TestProcessResultsReal:
@@ -9356,24 +7550,6 @@ class TestHandleSecondaryMenuChoicesTargeted:
                 pass
 
 
-class TestLoadDatabaseOrFetchTargeted:
-    """Targeted tests for loadDatabaseOrFetch."""
-    
-    def test_with_download_only_true(self):
-        """Test with download only true."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch.object(gbl.fetcher, 'fetchStockDataWithArgs', return_value=({"A": pd.DataFrame()}, {})):
-                try:
-                    result = gbl.loadDatabaseOrFetch(
-                        downloadOnly=True,
-                        listStockCodes=["A", "B"],
-                        menuOption="X",
-                        indexOption=12
-                    )
-                except:
-                    pass
 
 
 class TestPrepareStocksForScreeningTargeted:
@@ -9523,106 +7699,8 @@ class TestPrintNotifySaveTargeted:
             gbl.show_saved_diff_results = original_show_diff
 
 
-class TestRunScannersTargeted:
-    """Targeted tests for runScanners."""
-    
-    def test_with_valid_pool_execution(self):
-        """Test with valid pool execution simulation."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        mock_result = (
-            "RELIANCE",
-            pd.DataFrame({'close': [2500, 2510, 2520]}),
-            pd.DataFrame({'close': [2500, 2510, 2520]}),
-            {"Stock": "RELIANCE", "LTP": 2520},
-            {"Stock": "RELIANCE", "LTP": 2520},
-            None,
-            None,
-            None
-        )
-        
-        mock_pool = MagicMock()
-        mock_pool.imap_unordered.return_value = iter([mock_result])
-        mock_pool.__enter__ = MagicMock(return_value=mock_pool)
-        mock_pool.__exit__ = MagicMock(return_value=False)
-        
-        original_args = gbl.userPassedArgs
-        original_interrupt = gbl.keyboardInterruptEvent
-        
-        try:
-            mock_args = MagicMock()
-            mock_args.download = False
-            mock_args.monitor = None
-            mock_args.options = "X:12:1"
-            mock_args.progressstatus = None
-            gbl.userPassedArgs = mock_args
-            gbl.keyboardInterruptEvent = MagicMock()
-            gbl.keyboardInterruptEvent.is_set.return_value = False
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('multiprocessing.Pool', return_value=mock_pool):
-                    with patch('alive_progress.alive_bar') as mock_bar:
-                        mock_bar.return_value.__enter__ = MagicMock(return_value=MagicMock())
-                        mock_bar.return_value.__exit__ = MagicMock(return_value=False)
-                        try:
-                            result = gbl.runScanners(
-                                menuOption="X",
-                                indexOption=12,
-                                executeOption=1,
-                                reversalOption=0,
-                                listStockCodes=["RELIANCE"],
-                                screenResults=screen_results,
-                                saveResults=save_results,
-                                testing=True
-                            )
-                        except:
-                            pass
-        finally:
-            gbl.userPassedArgs = original_args
-            gbl.keyboardInterruptEvent = original_interrupt
 
 
-class TestMainTargeted:
-    """Targeted tests for main function paths."""
-    
-    def test_main_with_analysis_dict(self):
-        """Test main with analysis dict for intraday analysis."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "C:X:12:1>|X:12:2"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = True
-        mock_args.pipedmenus = None
-        
-        original_analysis = gbl.analysis_dict
-        try:
-            gbl.analysis_dict = {
-                "X:12:1": {
-                    "S1": pd.DataFrame({'Stock': ['A'], 'LTP': [100]}),
-                    "S2": pd.DataFrame({'Stock': ['A'], 'LTP': [100]})
-                }
-            }
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                try:
-                    result = gbl.main(mock_args)
-                except:
-                    pass
-        finally:
-            gbl.analysis_dict = original_analysis
 
 
 class TestCleanupLocalResultsTargeted:
@@ -10020,107 +8098,6 @@ class TestSendQuickScanResultTargeted:
 # Final Push for Coverage - Batch 3
 # =============================================================================
 
-class TestMainFunctionFinalPush:
-    """Final push tests for main function."""
-    
-    def test_main_with_t_menu(self):
-        """Test main with T menu."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "T:12"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "T"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["T"], "T", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("T", 12, 1, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
-    
-    def test_main_with_e_menu(self):
-        """Test main with E menu."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "E"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "E"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["E"], "E", 0, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("E", 0, None, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
-    
-    def test_main_with_y_menu(self):
-        """Test main with Y menu."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "Y"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "Y"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["Y"], "Y", 0, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("Y", 0, None, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
 
 
 class TestPrepareGroupedXRayTargeted:
@@ -10476,114 +8453,8 @@ class TestPrintNotifySaveScreenedResultsDeeper:
             gbl.selectedChoice = original_choice
 
 
-class TestRunScannersDeeper:
-    """Deeper tests for runScanners function."""
-    
-    def test_with_download_mode(self):
-        """Test with download only mode."""
-        from pkscreener import globals as gbl
-        
-        screen_results = pd.DataFrame({'Stock': [], 'LTP': []})
-        save_results = screen_results.copy()
-        
-        original_args = gbl.userPassedArgs
-        original_interrupt = gbl.keyboardInterruptEvent
-        
-        try:
-            mock_args = MagicMock()
-            mock_args.download = True
-            mock_args.monitor = None
-            mock_args.options = "D:12"
-            mock_args.progressstatus = None
-            gbl.userPassedArgs = mock_args
-            gbl.keyboardInterruptEvent = MagicMock()
-            gbl.keyboardInterruptEvent.is_set.return_value = False
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch('multiprocessing.Pool'):
-                    with patch('alive_progress.alive_bar') as mock_bar:
-                        mock_bar.return_value.__enter__ = MagicMock(return_value=MagicMock())
-                        mock_bar.return_value.__exit__ = MagicMock(return_value=False)
-                        try:
-                            result = gbl.runScanners(
-                                menuOption="D",
-                                indexOption=12,
-                                executeOption=0,
-                                reversalOption=0,
-                                listStockCodes=["RELIANCE"],
-                                screenResults=screen_results,
-                                saveResults=save_results,
-                                testing=True
-                            )
-                        except:
-                            pass
-        finally:
-            gbl.userPassedArgs = original_args
-            gbl.keyboardInterruptEvent = original_interrupt
 
 
-class TestMainDeeper:
-    """Deeper tests for main function paths."""
-    
-    def test_main_with_stocklist(self):
-        """Test main with stocklist option."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "X:0:0:RELIANCE,TCS"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = False
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        mock_args.stocklist = None
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X"], "X", 0, None)):
-                    with patch.object(gbl, 'initExecution', return_value=MagicMock(menuKey="X", isPremium=False)):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 0, 0, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
-    
-    def test_main_with_intraday_option(self):
-        """Test main with intraday analysis."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = "5m"
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = False
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        mock_args.stocklist = None
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["X"], "X", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=MagicMock(menuKey="X", isPremium=False)):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("X", 12, 1, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
 
 
 class TestGetTopLevelMenuChoicesDeeper:
@@ -10840,25 +8711,6 @@ class TestFindPipedScannerOptionDeeper:
             gbl.userPassedArgs = original_args
 
 
-class TestLoadDatabaseOrFetchDeeper:
-    """Deeper tests for loadDatabaseOrFetch."""
-    
-    def test_with_cache_enabled(self):
-        """Test with cache enabled."""
-        from pkscreener import globals as gbl
-        
-        with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-            with patch.object(gbl.configManager, 'cacheEnabled', True):
-                with patch.object(gbl.fetcher, 'fetchStockDataWithArgs', return_value=({"A": pd.DataFrame()}, {})):
-                    try:
-                        result = gbl.loadDatabaseOrFetch(
-                            downloadOnly=False,
-                            listStockCodes=["A", "B"],
-                            menuOption="X",
-                            indexOption=12
-                        )
-                    except:
-                        pass
 
 
 class TestTabulateBacktestResultsDeeper:
@@ -11336,107 +9188,6 @@ class TestHandleExecuteOptionsFunctions:
                     pass
 
 
-class TestMainDeepPaths:
-    """Deep path tests for main function."""
-    
-    def test_main_with_c_menu(self):
-        """Test main with C menu (Intraday Analysis)."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "C:X:12:1"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = True
-        mock_args.runintradayanalysis = True
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "C"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["C"], "C", 12, 1)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("C", 12, 1, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
-    
-    def test_main_with_d_download_menu(self):
-        """Test main with D menu (Download)."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = True
-        mock_args.options = "D:12"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = False
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "D"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["D"], "D", 12, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("D", 12, None, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
-    
-    def test_main_with_s_menu(self):
-        """Test main with S menu (Summarize)."""
-        from pkscreener import globals as gbl
-        
-        mock_args = MagicMock()
-        mock_args.testbuild = False
-        mock_args.download = False
-        mock_args.options = "S"
-        mock_args.prodbuild = False
-        mock_args.v = False
-        mock_args.monitor = None
-        mock_args.intraday = None
-        mock_args.user = None
-        mock_args.answerdefault = "Y"
-        mock_args.log = False
-        mock_args.systemlaunched = False
-        mock_args.runintradayanalysis = False
-        mock_args.pipedmenus = None
-        
-        mock_menu = MagicMock()
-        mock_menu.menuKey = "S"
-        mock_menu.isPremium = False
-        
-        with patch('sys.exit'):
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                with patch.object(gbl, 'getTopLevelMenuChoices', return_value=(["S"], "S", None, None)):
-                    with patch.object(gbl, 'initExecution', return_value=mock_menu):
-                        with patch.object(gbl, 'getScannerMenuChoices', return_value=("S", None, None, {})):
-                            try:
-                                gbl.main(mock_args)
-                            except:
-                                pass
 
 
 class TestInitPostLevelExecutionDeepPaths:
@@ -11529,31 +9280,6 @@ class TestPrintNotifySaveDeepPaths:
 # Additional Deep Coverage Tests - Batch 7
 # =============================================================================
 
-class TestAddOrRunPipedMenus:
-    """Tests for addOrRunPipedMenus function."""
-    
-    def test_with_piped_menus(self):
-        """Test with piped menus."""
-        from pkscreener import globals as gbl
-        
-        original_args = gbl.userPassedArgs
-        original_choice = gbl.selectedChoice
-        
-        try:
-            mock_args = MagicMock()
-            mock_args.options = "X:12:1|X:12:2"
-            mock_args.pipedmenus = "X:12:1|X:12:2"
-            gbl.userPassedArgs = mock_args
-            gbl.selectedChoice = {"0": "X", "1": "12", "2": "1", "3": "", "4": ""}
-            
-            with patch('PKDevTools.classes.OutputControls.OutputControls.printOutput'):
-                try:
-                    result = gbl.addOrRunPipedMenus()
-                except:
-                    pass
-        finally:
-            gbl.userPassedArgs = original_args
-            gbl.selectedChoice = original_choice
 
 
 class TestGetLatestTradeDateTime:

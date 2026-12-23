@@ -189,6 +189,12 @@ keyboardInterruptEvent = None
 keyboardInterruptEventFired=False
 loadCount = 0
 loadedStockData = False
+# Piped scans (">|") re-enter main() once per step. Reloading and re-merging the whole
+# stock cache for every step costs seconds, while a later step only screens the few
+# stocks the previous step found. These two let steps after the first reuse the
+# in-memory data when (and only when) a piped chain is in progress.
+pipedDataReuse = False
+loadedDataSignature = None
 m0 = menus()
 m1 = menus()
 m2 = menus()
@@ -1055,7 +1061,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     #     startMarketMonitor(mkt_monitor_dict,keyboardInterruptEvent)
         
     keyboardInterruptEventFired = False
-    if stockDictPrimary is None or isinstance(stockDictPrimary,dict):
+    if (stockDictPrimary is None or isinstance(stockDictPrimary,dict)) and not _canKeepDataForPipedStep():
         stockDictPrimary = mp_manager.dict()
         stockDictSecondary = mp_manager.dict()
         loadCount = 0
@@ -1529,6 +1535,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
             return addOrRunPipedMenus()
         
         loadedStockData = loadedStockData and stockDictPrimary is not None and len(stockDictPrimary) > 0
+        if pipedDataReuse:
+            _reuseOrDiscardDataForPipedStep(menuOption, listStockCodes)
         if (menuOption in ["X", "B", "G", "S", "F"] and not loadedStockData) or (
             # not downloadOnly
             # and not PKDateUtilities.isTradingTime()
@@ -2077,6 +2085,75 @@ def tryLoadDataOnBackgroundThread():
         listStockCodes = fetcher.fetchStockCodes(int(configManager.defaultIndex), stockCode=None)
     loadDatabaseOrFetch(downloadOnly=True,listStockCodes=listStockCodes,menuOption="X",indexOption=int(configManager.defaultIndex))            
 
+def setPipedDataReuse(enabled):
+    """
+    Allow (or stop allowing) main() to reuse the stock data loaded by the previous
+    piped step. The CLI enables it only while further ">|" steps are about to run, so
+    the first step of every chain, and every monitor cycle, still loads fresh data.
+    """
+    global pipedDataReuse
+    pipedDataReuse = bool(enabled)
+
+def _currentDataSignature(secondaryLoaded=False):
+    """Describe the candle configuration the in-memory stock data was loaded for."""
+    return (
+        bool(configManager.isIntradayConfig()),
+        configManager.period,
+        configManager.duration,
+        bool(secondaryLoaded),
+    )
+
+def _requiresSecondaryData(menuOption):
+    """Whether this run also needs the intraday (secondary) stock data loaded."""
+    if menuOption in ["C"] or userPassedArgs is None:
+        return False
+    options = userPassedArgs.options or ""
+    return bool(userPassedArgs.monitor is not None or
+                ("|" in options and ':i' in options) or
+                ":33:3:" in options or ":32:" in options or ":38:" in options)
+
+def _canKeepDataForPipedStep():
+    """True when the loaded stock data can survive into the next piped step."""
+    if not pipedDataReuse or not loadedStockData or not stockDictPrimary:
+        return False
+    if userPassedArgs is None or not str(userPassedArgs.options or "").upper().startswith("X:"):
+        return False
+    return loadedDataSignature is not None and loadedDataSignature[:3] == _currentDataSignature()[:3]
+
+def _reuseOrDiscardDataForPipedStep(menuOption, requestedStocks):
+    """
+    Decide, for a piped step, whether the data already in memory is enough.
+
+    If every stock this step must screen is already loaded (and the intraday data it
+    needs is too), narrow the in-memory dicts to those stocks, which is what the
+    cache loader would return, and skip the reload. Otherwise discard the kept data so
+    the normal loader starts from empty dicts, as it does for a non-piped scan.
+    """
+    global stockDictPrimary, stockDictSecondary, loadedStockData
+    if not loadedStockData:
+        return
+    needsSecondary = _requiresSecondaryData(menuOption)
+    reusable = (
+        str(menuOption).upper() == "X"
+        and bool(requestedStocks)
+        and loadedDataSignature is not None
+        and loadedDataSignature[:3] == _currentDataSignature()[:3]
+        and (loadedDataSignature[3] or not needsSecondary)
+        and all(code in stockDictPrimary for code in requestedStocks)
+        and (not needsSecondary or all(code in stockDictSecondary for code in requestedStocks))
+    )
+    if reusable:
+        stockDictPrimary = {code: stockDictPrimary[code] for code in requestedStocks}
+        if needsSecondary:
+            stockDictSecondary = {code: stockDictSecondary[code] for code in requestedStocks}
+        default_logger().debug(
+            f"Reusing in-memory data of {len(stockDictPrimary)} stocks for the next piped scan"
+        )
+    else:
+        stockDictPrimary = {}
+        stockDictSecondary = {}
+        loadedStockData = False
+
 def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
     """
     Load stock data from cache or fetch from source.
@@ -2090,7 +2167,7 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
     Returns:
         tuple: (stockDictPrimary, stockDictSecondary)
     """
-    global stockDictPrimary,stockDictSecondary, configManager, defaultAnswer, userPassedArgs, loadedStockData
+    global stockDictPrimary,stockDictSecondary, configManager, defaultAnswer, userPassedArgs, loadedStockData, loadedDataSignature
     if menuOption not in ["C"]:
         with phase_timer("loadStockData"):
             stockDictPrimary = AssetsManager.PKAssetsManager.loadStockData(
@@ -2103,11 +2180,8 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
                     exchangeSuffix = "" if (indexOption == 15 or (configManager.defaultIndex == 15 and indexOption == 0)) else ".NS",
                     userDownloadOption = menuOption
             )
-    if menuOption not in ["C"] and (userPassedArgs is not None and (userPassedArgs.monitor is not None or \
-                                    ("|" in userPassedArgs.options and ':i' in userPassedArgs.options) or \
-                                    (":33:3:" in userPassedArgs.options or \
-                                     ":32:" in userPassedArgs.options or \
-                                        ":38:" in userPassedArgs.options))) :#not configManager.isIntradayConfig() and configManager.calculatersiintraday:
+    needsSecondaryData = _requiresSecondaryData(menuOption)
+    if needsSecondaryData:#not configManager.isIntradayConfig() and configManager.calculatersiintraday:
         prevDuration = configManager.duration
         prevPeriod = configManager.period
         candleDuration = (userPassedArgs.intraday if (userPassedArgs is not None and userPassedArgs.intraday is not None) else ("1m" if configManager.duration.endswith("d") else configManager.duration))
@@ -2137,6 +2211,7 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
         configManager.period = prevPeriod
         configManager.setConfig(ConfigManager.parser,default=True,showFileCreatedText=False)
     loadedStockData = True
+    loadedDataSignature = _currentDataSignature(secondaryLoaded=needsSecondaryData)
     # Keep this synchronous: a background thread holding file locks while the
     # scan workers are forked makes newer filelock versions refuse the fork
     # ("os.fork is unsafe while filelock is changing descriptor ownership").

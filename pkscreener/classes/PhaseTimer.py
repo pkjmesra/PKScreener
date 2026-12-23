@@ -23,6 +23,7 @@
     SOFTWARE.
 
 """
+import os
 import time
 from contextlib import contextmanager
 
@@ -30,16 +31,22 @@ from PKDevTools.classes.log import default_logger
 
 _PROCESS_START = time.monotonic()
 
+# Phase timing is silent unless this environment variable is set to any non-empty value.
+ENABLE_ENV_VAR = "PKSCREENER_PHASE_TIMING"
+
 
 @contextmanager
 def phase_timer(name):
     """Log how long a named phase of a scan took.
 
-    Emits one DEBUG line per phase: ``PHASE_TIMING <name> took 1.23s (t+10.50s)``
+    Silent by default. Set ``PKSCREENER_PHASE_TIMING=1`` to emit one DEBUG line per phase: ``PHASE_TIMING <name> took 1.23s (t+10.50s)``
     where ``t+`` is the time since this module was imported (process start),
     so a workflow log can be turned into a timeline with a simple grep for
     ``PHASE_TIMING``. The timing is logged even if the block raises.
     """
+    if not os.environ.get(ENABLE_ENV_VAR):
+        yield
+        return
     start = time.monotonic()
     try:
         yield

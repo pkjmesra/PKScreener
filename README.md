@@ -421,11 +421,17 @@ If you are having issues running the program, you can just launch a command line
 After you have finished the run, go to that copied path, zip the contents of the file `pkscreener-logs.txt` and create an issue at https://github.com/pkjmesra/PKScreener/issues. Please do not forget to attach the log files in the issue.
 
 ## Performance diagnostics:
-Run with `-l` to write debug logs. Each major phase of a scan logs one line like
+Phase timing is silent by default. Run with `-l` and `PKSCREENER_PHASE_TIMING=1` to write debug logs, where each major phase of a scan logs one line like
 `PHASE_TIMING loadStockData took 6.10s (t+18.40s)` (`t+` is seconds since start). Phases currently
 logged: `loadStockData`, `loadLargeDeals`, `scan`. In a GitHub workflow log run `grep PHASE_TIMING` to get a timeline.
 Do not run file-lock-using work in background threads while scan workers are forked: newer `filelock`
 versions fail the fork with "os.fork is unsafe while filelock is changing descriptor ownership".
+
+Piped scans (`>|`): the first step loads the stock cache once; every later step screens only the stocks the
+previous step found, reusing the already loaded in-memory data instead of re-reading and re-merging the whole
+cache (about 3s per step on a 2,600-stock cache, plus a cache re-download per step during market hours). The data is
+reloaded when a step needs a different candle config (e.g. a `i 5m` intraday step) or a stock that is not loaded.
+Consequence: all steps of one chain see the same data snapshot, taken when the chain started.
 
 The generic scan workflow (`w8-workflow-alert-scan_generic.yml`) caches the raw executable keyed by
 release version (no gzip layer, no stale `restore-keys` fallback), so a cache hit skips the ~850MB download.
