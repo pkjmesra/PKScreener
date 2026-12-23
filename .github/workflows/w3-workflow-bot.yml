@@ -338,6 +338,23 @@ jobs:
           echo "⚠️ Bot exited with code $BOT_EXIT_CODE, but still triggering next run for continuity"
         fi
         
+        # Skip self-trigger if another instance of this workflow (other than this run)
+        # was created within the last 5 minutes and is still queued/in progress.
+        # Fails open: if the API lookup fails, we still trigger to keep 24x7 continuity.
+        WINDOW_SECS=300
+        CUTOFF=$(date -u -d "@$(( $(date -u +%s) - WINDOW_SECS ))" +"%Y-%m-%dT%H:%M:%SZ")
+        RECENT_RUNS=$(curl -sS -f \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer $GH_TOKEN" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          "https://api.github.com/repos/${{ github.repository }}/actions/workflows/w3-workflow-bot.yml/runs?per_page=50" \
+          | jq -r --arg cutoff "$CUTOFF" --argjson me "${{ github.run_id }}" \
+            '[.workflow_runs[] | select(.id != $me and .status != "completed" and .created_at >= $cutoff) | .id] | join(",")' ) || RECENT_RUNS=""
+        if [ -n "$RECENT_RUNS" ]; then
+          echo "⏭️  Another instance of this workflow (run id(s): $RECENT_RUNS) was triggered/started within the last 5 minutes. Exiting without self-triggering to avoid conflict."
+          exit 0
+        fi
+
         # Trigger the workflow using repository dispatch
         curl -L \
           -X POST \
