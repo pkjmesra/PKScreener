@@ -116,6 +116,7 @@ from pkscreener.classes.PKTask import PKTask
 from pkscreener.classes.PKScheduler import PKScheduler
 from pkscreener.classes.PKScanRunner import PKScanRunner
 from pkscreener.classes.PhaseTimer import phase_timer
+from concurrent.futures import Future, ThreadPoolExecutor
 from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
 from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
 from pkscreener.classes.AssetsManager import PKAssetsManager
@@ -3137,6 +3138,98 @@ def _formatTelegramScanCaption(saveResultsTrimmed, caption, elapsed_text):
     return caption, final_caption
 
 
+_postScanExecutor = None
+_pendingPostScanTasks = []
+
+
+def _canRunPostScanAsync():
+    """Overlap slow post-scan steps (news, image) only in unattended workflow runs.
+
+    Interactive, 1-on-1 (user) and monitor runs keep the original synchronous flow.
+    """
+    return (
+        "RUNNER" in os.environ.keys()
+        and os.environ.get("RUNNER") != "LOCAL_RUN_SCANNER"
+        and userPassedArgs is not None
+        and getattr(userPassedArgs, "user", None) is None
+        and getattr(userPassedArgs, "monitor", None) is None
+    )
+
+
+def _submitPostScanTask(fn, *args, **kwargs):
+    """Run fn in the background when allowed, else inline. Always returns a Future."""
+    global _postScanExecutor
+    if not _canRunPostScanAsync():
+        future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:  # noqa: BLE001 - mirror the original inline behaviour via the future
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            future.set_exception(exc)
+        return future
+    if _postScanExecutor is None:
+        _postScanExecutor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="post-scan")
+    future = _postScanExecutor.submit(fn, *args, **kwargs)
+    _pendingPostScanTasks.append(future)
+    return future
+
+
+def _awaitPostScanTasks(timeout=60):
+    """Block until all background post-scan tasks finished (bounded by timeout overall)."""
+    deadline = time.monotonic() + timeout
+    while _pendingPostScanTasks:
+        future = _pendingPostScanTasks.pop(0)
+        try:
+            future.result(timeout=max(0.1, deadline - time.monotonic()))
+        except Exception as exc:  # pragma: no cover - a failed task must not block sending
+            default_logger().debug(f"post-scan task failed or timed out: {exc}", exc_info=True)
+
+
+def _futureResult(future, default):
+    if future is None:
+        return default
+    try:
+        return future.result(timeout=30)
+    except Exception as exc:  # pragma: no cover
+        default_logger().debug(f"post-scan task result unavailable: {exc}", exc_info=True)
+        return default
+
+
+def _collectNewsOutlooks(saveResults):
+    """Fetch recent-news outlooks for the scan results (network bound)."""
+    news_outlooks = []
+    try:
+        with phase_timer("newsOutlook"):
+            _, _, news_outlooks = _buildNewsOutlookSummaries(
+                saveResults,
+                is_news_scan=True,
+                return_outlooks=True,
+            )
+    except ImportError as exc:
+        default_logger().warning(
+            f"Recent-news outlook is unavailable because its dependency is missing: {exc}"
+        )
+    except (ValueError, TypeError, KeyError) as exc:
+        default_logger().warning(
+            f"Unable to build recent-news outlook for this scan: {exc}",
+            exc_info=True,
+        )
+    return news_outlooks
+
+
+def _printNewsOutlookSummary(future):
+    try:
+        news_summary = _formatNewsOutlookConsoleSummary(future.result())
+    except Exception:  # pragma: no cover
+        return
+    if news_summary:
+        OutputControls().printOutput(
+            f"\nRecent news outlook (first five results):\n{news_summary}\n",
+            enableMultipleLineOutput=True,
+        )
+
+
 def _buildNewsOutlookSummaries(
     saveResults,
     is_news_scan=False,
@@ -3435,37 +3528,15 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                 OutputControls().printOutput(f"\n  [+] {colorText.WARN}Following are new additions in the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}{colorText.WARN} and were not found in the scan results run at {colorText.END}{colorText.GREEN}{criteria_dateTime}{colorText.END}{colorText.WARN}):\n{colorText.END}{resultsContentsDecoded}\n", enableMultipleLineOutput=True)
         else:
             OutputControls().printOutput(f"\n  [+] {colorText.WARN}No new stock may have been added in the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}", enableMultipleLineOutput=True)
-    news_summary = ""
-    news_outlooks = []
+    news_future = None
     if (
         not testing
         and screenResults is not None
         and not screenResults.empty
     ):
-        try:
-            with phase_timer("newsOutlook"):
-                _, _, news_outlooks = (
-                    _buildNewsOutlookSummaries(
-                        saveResults,
-                        is_news_scan=True,
-                        return_outlooks=True,
-                    )
-                )
-        except ImportError as exc:
-            default_logger().warning(
-                f"Recent-news outlook is unavailable because its dependency is missing: {exc}"
-            )
-        except (ValueError, TypeError, KeyError) as exc:
-            default_logger().warning(
-                f"Unable to build recent-news outlook for this scan: {exc}",
-                exc_info=True,
-            )
-        news_summary = _formatNewsOutlookConsoleSummary(news_outlooks)
-        if news_summary:
-            OutputControls().printOutput(
-                f"\nRecent news outlook (first five results):\n{news_summary}\n",
-                enableMultipleLineOutput=True,
-            )
+        # Network bound: overlaps with image generation below in workflow runs.
+        news_future = _submitPostScanTask(_collectNewsOutlooks, saveResults)
+        news_future.add_done_callback(_printNewsOutlookSummary)
 
     if resultsContentsEncoded is not None:
         userPassedArgs.fname = resultsContentsEncoded
@@ -3560,7 +3631,8 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                         kite_file_path, kite_caption = sendKiteBasketOrderReviewDetails(saveResultsTrimmed, runOptionName, caption, user)
                     else:
                         kite_file_path, kite_caption = "Dummy.html", "Dummy"
-                    sendQuickScanResult(
+                    _submitPostScanTask(
+                        sendQuickScanResult,
                         f"{reportTitle}{menuChoiceHierarchy}",
                         user,
                         tabulated_results,
@@ -3589,7 +3661,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                         )
                         media_group_dict["CAPTION"] = caption
                         _addNewsOutlookHtmlAttachment(
-                            news_outlooks, menuChoiceHierarchy.strip(), pngName
+                            _futureResult(news_future, []), menuChoiceHierarchy.strip(), pngName
                         )
                     # Let's send the backtest results now only if the user requested 1-on-1 for scan.
                     if user is not None:
@@ -4391,6 +4463,8 @@ def sendMessageToTelegramChannel(message=None, photo_filePath=None, document_fil
     """
     """Send message to Telegram channel - delegates to NotificationService module"""
     global userPassedArgs, test_messages_queue, media_group_dict, menuChoiceHierarchy
+    # The media group references the generated image / news attachment: wait for them first.
+    _awaitPostScanTasks()
     test_messages_queue, media_group_dict = send_message_to_telegram_channel_impl(
         message=message,
         photo_file_path=photo_filePath,
