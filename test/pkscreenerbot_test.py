@@ -360,6 +360,22 @@ class TestHelperFunctions(unittest.TestCase):
             mock_db.getOTP.call_args.kwargs["validityIntervalInSeconds"], 120
         )
     
+    @patch('pkscreener.pkscreenerbot.DBManager')
+    @patch('pkscreener.pkscreenerbot.PKEnvironment')
+    def test_register_user_menu_click_skips_emergency_otp(self, mock_env, mock_db_manager):
+        """Plain registration (menu clicks) must not generate/commit an emergency OTP."""
+        import pkscreener.pkscreenerbot as bot
+        mock_env.return_value.SUBSCRIPTION_ENABLED = "0"
+        mock_db_manager.return_value.getOTP.return_value = (0, 0, None, None)
+        bot.PKLocalCache().registeredIDs = []
+        with patch('PKDevTools.classes.DBManager.LocalOTPCache') as mock_cache:
+            gen = mock_cache.return_value.generate_emergency_otp_with_pdf
+            gen.return_value = (0, None)
+            bot.registerUser(self.mock_user)
+            gen.assert_not_called()
+            bot.registerUser(self.mock_user, forceFetch=True)
+            gen.assert_called_once()
+
     def test_sanitise_texts(self):
         """Test text sanitization for Telegram message length limit"""
         import pkscreener.pkscreenerbot as bot

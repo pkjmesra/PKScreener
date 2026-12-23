@@ -298,6 +298,7 @@ bot_available=True
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Updater,
+    Defaults,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
@@ -459,7 +460,11 @@ def registerUser(user, forceFetch=False, query=None):
         if str(otpValue).strip() != '0' and user.id not in PKLocalCache().registeredIDs:
             PKLocalCache().registeredIDs.append(user.id)
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
-    if not is_subscription_enabled:
+    # Generating an emergency OTP builds a PDF and commits it to GitHub (several
+    # network calls, with sleeps/retries). Only do that when the user explicitly
+    # asked for an OTP (forceFetch=True). Doing it on every menu click blocked the
+    # bot and also rotated the user's token each time.
+    if not is_subscription_enabled and forceFetch:
         from PKDevTools.classes.DBManager import LocalOTPCache
         otpValue, _ = LocalOTPCache().generate_emergency_otp_with_pdf(
             userid=user.id,
@@ -3348,7 +3353,9 @@ def runpkscreenerbot(availability=True) -> None:
     # TOKEN = '1234567'
     # Channel_Id = 1001785195297
     # application = Application.builder().token(TOKEN).build()
-    application = Updater(TOKEN)
+    # run_async: without it python-telegram-bot v13 runs every handler serially on
+    # one dispatcher thread, so one slow handler delays every user's next menu.
+    application = Updater(TOKEN, defaults=Defaults(run_async=True))
     _updater = application
     # Get the dispatcher to register handlers
     dispatcher = application.dispatcher
