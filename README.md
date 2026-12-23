@@ -423,9 +423,9 @@ After you have finished the run, go to that copied path, zip the contents of the
 ## Performance diagnostics:
 Run with `-l` to write debug logs. Each major phase of a scan logs one line like
 `PHASE_TIMING loadStockData took 6.10s (t+18.40s)` (`t+` is seconds since start). Phases currently
-logged: `loadStockData`, `loadLargeDeals`, `waitForLargeDeals`, `scan`. In a GitHub workflow log run
-`grep PHASE_TIMING` to get a timeline. Large-deals data is fetched in a background thread while the
-scan workers start, and the scan waits (max 20s) for it before dispatching tasks.
+logged: `loadStockData`, `loadLargeDeals`, `scan`. In a GitHub workflow log run `grep PHASE_TIMING` to get a timeline.
+Do not run file-lock-using work in background threads while scan workers are forked: newer `filelock`
+versions fail the fork with "os.fork is unsafe while filelock is changing descriptor ownership".
 
 The generic scan workflow (`w8-workflow-alert-scan_generic.yml`) caches the raw executable keyed by
 release version (no gzip layer, no stale `restore-keys` fallback), so a cache hit skips the ~850MB download.

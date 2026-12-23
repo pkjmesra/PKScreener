@@ -40,7 +40,6 @@ import logging
 import multiprocessing
 import sys
 import time
-import threading
 import urllib
 import warnings
 from datetime import datetime, UTC, timedelta
@@ -2135,37 +2134,12 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
         configManager.period = prevPeriod
         configManager.setConfig(ConfigManager.parser,default=True,showFileCreatedText=False)
     loadedStockData = True
-    # Large deals may need a slow network round-trip to NSE. Fetch them in the
-    # background while the scan workers start; the scan waits for it below.
-    _startLargeDealsPrefetch()
-    return stockDictPrimary, stockDictSecondary
-
-
-_largeDealsThread = None
-
-
-def _loadLargeDealsTimed():
+    # Keep this synchronous: a background thread holding file locks while the
+    # scan workers are forked makes newer filelock versions refuse the fork
+    # ("os.fork is unsafe while filelock is changing descriptor ownership").
     with phase_timer("loadLargeDeals"):
         Utility.tools.loadLargeDeals()
-
-
-def _startLargeDealsPrefetch():
-    """Start loading large deals in a daemon thread (no-op if already running)."""
-    global _largeDealsThread
-    if _largeDealsThread is not None and _largeDealsThread.is_alive():
-        return
-    _largeDealsThread = threading.Thread(
-        target=_loadLargeDealsTimed, name="large-deals-prefetch", daemon=True
-    )
-    _largeDealsThread.start()
-
-
-def _waitForLargeDealsPrefetch(timeout=20):
-    """Block until the large deals prefetch is done, but never longer than timeout seconds."""
-    thread = _largeDealsThread
-    if thread is not None and thread.is_alive():
-        with phase_timer("waitForLargeDeals"):
-            thread.join(timeout)
+    return stockDictPrimary, stockDictSecondary
 
 def getLatestTradeDateTime(stockDictPrimary):
     """
@@ -4091,9 +4065,6 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
                 return not ((testing and len(lstscreen) >= 1) or len(lstscreen) >= max_allowed), backtest_df
             
             otherArgs = (menuOption, backtestPeriod, result, lstscreen, lstsave)
-            # Workers may read large_deals.json: make sure the background fetch finished
-            # before any task is dispatched (workers are already up at this point).
-            _waitForLargeDealsPrefetch()
             backtest_df, result = PKScanRunner.runScan(userPassedArgs,testing,numStocks,iterations,items,numStocksPerIteration,tasks_queue,results_queue,originalNumberOfStocks,backtest_df,*otherArgs,resultsReceivedCb=processResultsCallback)
 
         OutputControls().moveCursorUpLines(3 if OutputControls().enableMultipleLineOutput else 1)
