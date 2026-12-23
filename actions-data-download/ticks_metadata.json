@@ -1,9 +1,9 @@
 {
   "source": "PKBrokers-orchestrator",
-  "synced_at": "2026-12-23T06:41:42Z",
+  "synced_at": "2026-12-23T09:33:35Z",
   "workflow": "w0-workflow-ticks-update.yml",
   "files_copied": 5,
   "date_suffix": "22122026",
-  "ticks_size_mb": 0,
+  "ticks_size_mb": 1,
   "files_validated": true
 }
