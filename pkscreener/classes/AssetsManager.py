@@ -26,6 +26,7 @@
 import glob
 import os
 import pickle
+import re
 import shutil
 import sys
 import tempfile
@@ -1583,6 +1584,8 @@ class PKAssetsManager:
                 + PKDateUtilities.currentDateTime().strftime("%d-%m-%y_%H.%M.%S")
                 + ".xlsx"
             )
+            # Excel forbids []:*?/\\ in sheet names (e.g. raw options like "c:12:9:_IA").
+            excelSheetName = re.sub(r"[\[\]:*?/\\]", "_", str(sheetName))
             desktop = os.path.expanduser("~/Desktop")
             # # the above is valid on Windows (after 7) but if you want it in os normalized form:
             desktop = os.path.normpath(os.path.expanduser("~/Desktop"))
@@ -1592,7 +1595,7 @@ class PKAssetsManager:
                 # Create a Pandas Excel writer using XlsxWriter as the engine.
                 writer = pd.ExcelWriter(filePath, engine='xlsxwriter') # openpyxl throws an error exporting % sign.
                 # Convert the dataframe to an XlsxWriter Excel object.
-                df.to_excel(writer, sheet_name=sheetName[-31:]) # sheetname cannot be beyond 31 character
+                df.to_excel(writer, sheet_name=excelSheetName[-31:]) # sheetname cannot be beyond 31 character
                 # Close the Pandas Excel writer and output the Excel file.
                 writer.close()
                 if "RUNNER" not in os.environ.keys():
@@ -1615,7 +1618,7 @@ class PKAssetsManager:
                     # Create a Pandas Excel writer using XlsxWriter as the engine.
                     writer = pd.ExcelWriter(filePath, engine='xlsxwriter') # openpyxl throws an error exporting % sign.
                     # Convert the dataframe to an XlsxWriter Excel object.
-                    df.to_excel(writer, sheet_name=sheetName)
+                    df.to_excel(writer, sheet_name=excelSheetName[-31:])
                     # Close the Pandas Excel writer and output the Excel file.
                     writer.close()
                     isSaved = True

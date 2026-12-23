@@ -210,6 +210,22 @@ Multiple pre-defined piped scanners
 
 ```
 
+### How the morning-vs-close analysis (`C:12:...` / `--runintradayanalysis`) works
+
+For each stock the scan selects, the analysis rebuilds the daily candle as it looked at the alert time
+(`morninganalysiscandlenumber` 1-minute candles from market open, 15 by default => 9:15-9:29) and compares it with
+what actually happened afterwards, using `intraday_stock_data_<date>.pkl` and `stock_data_<date>.pkl`:
+
+- `LTP@Alert` is the close of the last morning candle; `EoDLTP` is the close of the day.
+- `DayHigh`/`DayHighTime` are taken only from candles *after* the morning window, so pre-alert prices never count as an outcome.
+- `SqrOff*` is the best hindsight exit: the day high when it is above the EoD price, otherwise the EoD price. It is an upper bound, not a tradable result; use `EoDDiff`/`EoDReturnPct` for the realistic outcome.
+- Options are case-insensitive (`c:12:9:` and `C:12:9:` behave the same).
+
+While the analysis runs, the morning-simulated candles are written over `results/Data/stock_data_<date>.pkl` after a
+byte-for-byte baseline (`stock_data_<date>.pkl.premorningsim`) is taken. The real file is restored when the analysis ends,
+whether it succeeds, finds nothing or fails; if a run is killed, the next run restores it before doing anything else.
+If you ever see a `.premorningsim` file next to the daily pkl, it means a run was interrupted and will be repaired automatically.
+
 ## How to use on your own local Windows/Linux/Macbook laptop?
 
 # Using docker, running within docker container

@@ -131,6 +131,51 @@ class PKMarketOpenCloseAnalyser:
             shutil.copyfile(src_path, temp_path)
             os.replace(temp_path, session_path)
 
+    _BASELINE_SUFFIX = ".premorningsim"
+
+    @staticmethod
+    def _dailyCachePath():
+        _, file_name = AssetsManager.PKAssetsManager.afterMarketStockDataExists(intraday=False)
+        return os.path.join(Archiver.get_user_data_dir(), file_name)
+
+    @staticmethod
+    def restoreRealDailyCache():
+        """Put the real end-of-day daily pkl back after a morning simulation.
+
+        The morning simulation temporarily overwrites stock_data_<date>.pkl with
+        candles truncated to the alert time. A byte-for-byte baseline is taken
+        before that happens; its presence means "simulation active". Restoring is
+        idempotent and is also used at start-up to repair a file left simulated by
+        an interrupted or failed earlier run.
+
+        Returns True if a baseline was found and restored.
+        """
+        try:
+            path = PKMarketOpenCloseAnalyser._dailyCachePath()
+            baseline = path + PKMarketOpenCloseAnalyser._BASELINE_SUFFIX
+            if not os.path.isfile(baseline):
+                return False
+            temp_path = path + ".restoring"
+            shutil.copyfile(baseline, temp_path)
+            os.replace(temp_path, path)
+            os.remove(baseline)
+            default_logger().info(f"Restored real daily candle cache {path} after morning simulation")
+            return True
+        except Exception as exc: # pragma: no cover
+            default_logger().error(f"Unable to restore real daily candle cache: {exc}")
+            return False
+
+    @staticmethod
+    def _persistSimulatedDailyCache(updatedCandleData):
+        """Write morning-simulated candles to the daily pkl, keeping a baseline of the real file."""
+        path = PKMarketOpenCloseAnalyser._dailyCachePath()
+        baseline = path + PKMarketOpenCloseAnalyser._BASELINE_SUFFIX
+        if os.path.isfile(path) and not os.path.isfile(baseline):
+            temp_path = baseline + ".tmp"
+            shutil.copyfile(path, temp_path)
+            os.replace(temp_path, baseline)
+        AssetsManager.PKAssetsManager.saveStockData(updatedCandleData,PKMarketOpenCloseAnalyser.configManager,1,False,False, True)
+
     @staticmethod
     def _cacheFileIsUsable(path):
         try:
@@ -208,13 +253,14 @@ class PKMarketOpenCloseAnalyser:
             PKMarketOpenCloseAnalyser.updatedCandleData = updatedCandleData
             PKMarketOpenCloseAnalyser.allDailyCandles = allDailyCandles
             PKMarketOpenCloseAnalyser.simulationCacheKey = cacheKey
-            AssetsManager.PKAssetsManager.saveStockData(updatedCandleData,PKMarketOpenCloseAnalyser.configManager,1,False,False, True)
+            PKMarketOpenCloseAnalyser._persistSimulatedDailyCache(updatedCandleData)
         return updatedCandleData, allDailyCandles
 
     @PKHalo(text='  [+] Running final analysis...', spinner='dots')
     def runOpenCloseAnalysis(updatedCandleData,allDailyCandles,screen_df,save_df,runOptionName=None,filteredListOfStocks=[]):
         # stockListFromMorningTrade,morningIntraday_df = PKMarketOpenCloseAnalyser.simulateMorningTrade(updatedCandleData)
         # latest_daily_df = PKMarketOpenCloseAnalyser.runScanForStocksFromMorningTrade(stockListFromMorningTrade,allDailyCandles)
+        restored = False
         try:
             shouldSuppress = not OutputControls().enableMultipleLineOutput
             with SuppressOutput(suppress_stderr=shouldSuppress, suppress_stdout=shouldSuppress):
@@ -225,7 +271,11 @@ class PKMarketOpenCloseAnalyser:
                 f"was reported: {exc}"
             )
             raise
-        AssetsManager.PKAssetsManager.saveStockData(allDailyCandles,PKMarketOpenCloseAnalyser.configManager,1,False,False, True)
+        finally:
+            # Always put the real daily candles back, even when the analysis fails.
+            restored = PKMarketOpenCloseAnalyser.restoreRealDailyCache()
+        if not restored:
+            AssetsManager.PKAssetsManager.saveStockData(allDailyCandles,PKMarketOpenCloseAnalyser.configManager,1,False,False, True)
         return save_df, screen_df
 
     @PKHalo(text='  [+] Getting intraday data...', spinner='dots')
@@ -275,6 +325,9 @@ class PKMarketOpenCloseAnalyser:
 
     @PKHalo(text='  [+] Getting daily data...', spinner='dots')
     def ensureDailyStockDataExists(listStockCodes=[]):
+        # A previous interrupted/failed run may have left the morning-simulated
+        # candles in the daily pkl; put the real data back before using it.
+        PKMarketOpenCloseAnalyser.restoreRealDailyCache()
         # Ensure that the stock_data_<date>.pkl file exists
         exists, cache_file = AssetsManager.PKAssetsManager.afterMarketStockDataExists(intraday=False)
         copyFilePath = os.path.join(Archiver.get_user_data_dir(), f"copy_{cache_file}")
@@ -626,10 +679,12 @@ class PKMarketOpenCloseAnalyser:
 
         trading_date = PKDateUtilities.tradingDate()
         trading_date = trading_date.date() if hasattr(trading_date, "date") else trading_date
+        # Timedelta (not string formatting) so e.g. 15 + 50 minutes rolls into the next hour.
         default_alert_time = pd.Timestamp(
-            f"{trading_date} {MarketHours().openHour:02}:"
-            f"{MarketHours().openMinute + PKMarketOpenCloseAnalyser.configManager.morninganalysiscandlenumber:02}",
+            f"{trading_date} {MarketHours().openHour:02}:{MarketHours().openMinute:02}",
             tz="Asia/Kolkata",
+        ) + pd.Timedelta(
+            minutes=int(PKMarketOpenCloseAnalyser.configManager.morninganalysiscandlenumber)
         )
 
         filtered_stocks = [canonical_symbol(stock) for stock in filteredListOfStocks]
@@ -639,26 +694,34 @@ class PKMarketOpenCloseAnalyser:
         save_df = save_df[
             save_df["_AnalysisSymbol"].isin(filtered_stocks)
         ].copy()
-        screen_rows = []
-        for stock in filtered_stocks:
-            matches = screen_df[
-                screen_df["Stock"].apply(canonical_symbol).eq(stock)
-            ]
-            screen_rows.append(matches)
+        # Only stocks that actually appear in the scan results are analysed, in scan
+        # order. The remaining filtered stocks were simply not selected by the scan.
+        scanned_stocks = [
+            stock for stock in dict.fromkeys(save_df["_AnalysisSymbol"])
+            if stock in set(filtered_stocks)
+        ]
+        screen_df = screen_df.assign(
+            _AnalysisSymbol=screen_df["Stock"].apply(canonical_symbol)
+        )
+        # Same row order as the save results so downstream code that pairs the two
+        # frames by position (analysisFinalResults) labels every row correctly.
+        screen_rows = [
+            screen_df[screen_df["_AnalysisSymbol"] == stock] for stock in scanned_stocks
+        ]
         screen_df = pd.concat(screen_rows, axis=0) if screen_rows else screen_df.iloc[0:0]
+        default_logger().debug(
+            f"Morning-v-close analysis for {len(scanned_stocks)} scanned stocks "
+            f"(of {len(filtered_stocks)} in the simulated universe)"
+        )
 
         results = []
         intraday_candles = PKMarketOpenCloseAnalyser.allIntradayCandles or {}
-        for stock in filtered_stocks:
+        for stock in scanned_stocks:
             save_row = save_df[save_df["_AnalysisSymbol"] == stock]
             daily_key = daily_key_map.get(stock)
             intraday_key = intraday_key_map.get(stock)
             updated_key = updated_key_map.get(stock)
             if save_row.empty:
-                default_logger().debug(
-                    f"Excluded {stock}: no matching row in final scan results "
-                    "(daily/intraday PKL presence alone does not establish this)"
-                )
                 continue
             if daily_key is None:
                 default_logger().debug(
@@ -737,14 +800,19 @@ class PKMarketOpenCloseAnalyser:
                         df.index = df.index.tz_localize("Asia/Kolkata")
                     else:
                         df.index = df.index.tz_convert("Asia/Kolkata")
-                    post_alert = df[df.index >= alert_time]
+                    # alert_time is the label of the last morning candle, which closes at
+                    # alert_time + 1 candle. Only candles strictly after it trade after the
+                    # alert; including it would credit pre-alert prices as achievable outcome.
+                    post_alert = df[df.index > alert_time]
                     if not post_alert.empty:
                         day_high = float(post_alert["high"].max())
                         day_high_time = post_alert["high"].idxmax()
                     if not df.empty:
                         market_close_time = df.index[-1]
                 if day_high is None or not pd.notna(day_high):
-                    day_high = float(daily["data"][-1][1])
+                    # No candle after the alert: the daily high would include pre-alert
+                    # prices, so the best honest outcome is the larger of alert and EoD price.
+                    day_high = max(morning_ltp, eod_ltp)
                     day_high_time = None
 
                 if day_high >= eod_ltp:
@@ -807,7 +875,7 @@ class PKMarketOpenCloseAnalyser:
             "LTP@Alert", "AlertTime", "SqrOff", "SqrOffLTP", "SqrOffDiff",
             "DayHighTime", "DayHigh", "DayHighDiff", "DayHighReturnPct", "EoDLTP", "EoDDiff", "EoDReturnPct",
         ]
-        base_save = save_df.set_index("Stock").copy()
+        base_save = save_df.drop(columns=["_AnalysisSymbol"], errors="ignore").set_index("Stock").copy()
         if "LTP" in base_save.columns and "EoDLTP" in base_save.columns:
             base_save.drop(columns=["EoDLTP"], inplace=True)
         if "LTP" in base_save.columns:
@@ -844,13 +912,12 @@ class PKMarketOpenCloseAnalyser:
             )
 
         valid_stocks = [
-            stock for stock in filtered_stocks
+            stock for stock in scanned_stocks
             if stock in analysis_df.index
         ]
+        # Exact symbol match: substring matching let "BAJAJ" claim "BAJAJFINSV" rows.
         output_screen = screen_df[
-            screen_df["Stock"].astype(str).apply(
-                lambda value: any(stock in value for stock in valid_stocks)
-            )
+            screen_df["_AnalysisSymbol"].isin(valid_stocks)
         ].copy()
         if "LTP" in output_screen.columns and "EoDLTP" in output_screen.columns:
             output_screen.drop(columns=["EoDLTP"], inplace=True)
@@ -861,14 +928,12 @@ class PKMarketOpenCloseAnalyser:
         for column in analysis_columns:
             output_screen[column] = ""
         for index, screen_row in output_screen.iterrows():
-            stock_match = next(
-                (stock for stock in valid_stocks if stock in str(screen_row["Stock"])),
-                None,
-            )
-            if stock_match is None or stock_match not in analysis_df.index:
+            stock_match = screen_row["_AnalysisSymbol"]
+            if stock_match not in analysis_df.index:
                 continue
             for column in analysis_columns:
                 output_screen.at[index, column] = analysis_df.at[stock_match, column]
+        output_screen.drop(columns=["_AnalysisSymbol"], inplace=True, errors="ignore")
         output_screen.loc["BASKET"] = ""
         for column, value in basket_row.items():
             if column in output_screen.columns:

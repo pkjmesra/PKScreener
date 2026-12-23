@@ -1033,9 +1033,9 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     if keyboardInterruptEventFired:
         return None, None
     
-    if userPassedArgs is not None and userPassedArgs.runintradayanalysis and "C:" in startupoptions and "|" in startupoptions:
+    if userPassedArgs is not None and userPassedArgs.runintradayanalysis and "C:" in str(startupoptions).upper() and "|" in startupoptions:
         firstScanKey = startupoptions.split(">|")[0]
-        if firstScanKey.startswith("X:12:") and firstScanKey in analysis_dict.keys():
+        if firstScanKey.upper().startswith("X:12:") and firstScanKey in analysis_dict.keys():
             savedAnalysisDict = analysis_dict.get(firstScanKey)
             return analysisFinalResults(savedAnalysisDict.get("S1"),savedAnalysisDict.get("S2"),optionalFinalOutcome_df,None)
 
@@ -1483,7 +1483,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 return handleMonitorFiveEMA()
             else:
                 if userPassedArgs.slicewindow is not None:
-                    if userPassedArgs.options.startswith("X:12:"):
+                    if userPassedArgs.options.upper().startswith("X:12:"):
                         analysis_dict = {}
                         shouldSuppress = not OutputControls().enableMultipleLineOutput
                         with SuppressOutput(suppress_stderr=shouldSuppress, suppress_stdout=shouldSuppress):
@@ -1629,6 +1629,9 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                         runOptionName = predefined_match.group(0)
                     elif isinstance(runOptionName, str) and re.search(r"P_1_\d+", runOptionName):
                         runOptionName = re.search(r"P_1_\d+", runOptionName).group(0)
+                    if saveResults is None or saveResults.empty:
+                        # Nothing to analyse: still undo the morning simulation on the daily pkl.
+                        PKMarketOpenCloseAnalyser.restoreRealDailyCache()
                     if saveResults is not None and not saveResults.empty:
                         saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(stockDictPrimary,endOfdayCandles,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
             if downloadOnly and menuOption in ["X"]:
@@ -2008,6 +2011,8 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
     index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","EoDLTP","LTP@Alert","AlertTime","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
     final_index_columns = []
     firstScanKey = userPassedArgs.options.split(">|")[0]
+    # Options may be typed in lower case (e.g. "c:12:9:"); every other module upper-cases them.
+    firstScanKeyUpper = firstScanKey.upper()
     for column in index_columns:
         if column in analysis_df.columns:
             final_index_columns.append(column)
@@ -2015,8 +2020,9 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
     analysis_df.reset_index(inplace=True)
     if analysis_df is not None and 'index' in analysis_df.columns:
         analysis_df.drop('index', axis=1, inplace=True, errors="ignore")            
-    if firstScanKey.startswith("C:"):
-        analysis_df["Stock"] = saveResults.index.values
+    if firstScanKeyUpper.startswith("C:"):
+        if saveResults is not None and len(analysis_df) == len(saveResults.index):
+            analysis_df["Stock"] = saveResults.index.values
         if analysis_df is not None and "LTP@Alert" in analysis_df.columns:
             if optionalFinalOutcome_df is None:
                 optionalFinalOutcome_df = analysis_df
@@ -2032,7 +2038,7 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
                 analysis_df.loc[0,"Pattern"] = runOptionName if runOptionName is not None else ""
             optionalFinalOutcome_df = pd.concat([optionalFinalOutcome_df, analysis_df], axis=0)
         showBacktestResults(analysis_df,optionalName="Intraday_Backtest_Result",choices=runOptionName)
-    if firstScanKey.startswith("X:12:"):
+    if firstScanKeyUpper.startswith("X:12:"):
         analysis_dict[firstScanKey] = {"S1": screenResults, "S2": saveResults}
     return optionalFinalOutcome_df, saveResults
 
