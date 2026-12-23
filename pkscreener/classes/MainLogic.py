@@ -6,6 +6,7 @@ in globals.py. It handles menu processing, scanning, and result handling.
 """
 
 import os
+import re
 import sys
 from time import sleep
 from typing import Any, Dict, List, Optional, Tuple
@@ -455,6 +456,28 @@ def handle_mdilf_menus(
         return (True, listStockCodes, None, None)
 
 
+def _is_interactive_session(userPassedArgs) -> bool:
+    """True when a person is at the console: no -a default answer, and not a bot/monitor/system launch."""
+    return (
+        userPassedArgs is not None
+        and userPassedArgs.answerdefault is None
+        and not userPassedArgs.systemlaunched
+        and not userPassedArgs.monitor
+        and not userPassedArgs.telegram
+    )
+
+
+def _let_child_prompt_when_interactive(command: str, userPassedArgs) -> str:
+    """
+    Predefined scanner commands are stored with a baked-in ``-a y``, which makes the
+    launched PKScreener skip every "Press <Enter>" and menu prompt. When the user
+    started this session without ``-a``, remove it so the child waits for them too.
+    """
+    if not _is_interactive_session(userPassedArgs):
+        return command
+    return re.sub(r"\s-a\s+y\b", "", command, flags=re.IGNORECASE)
+
+
 def _get_launcher() -> str:
     """Get launcher command"""
     launcher = f'"{sys.argv[0]}"' if " " in sys.argv[0] else sys.argv[0]
@@ -784,7 +807,7 @@ def _handle_predefined_option_1_4(
     
     # Build launcher command
     launcher = _get_launcher()
-    scannerOptionQuoted = scannerOption.replace("'", '"')
+    scannerOptionQuoted = _let_child_prompt_when_interactive(scannerOption.replace("'", '"'), userPassedArgs)
     
     if listStockCodes is not None and len(listStockCodes) > 0:
         scannerOptionQuoted = scannerOptionQuoted.replace(":12:", ":0:")
