@@ -30,7 +30,7 @@ on:
   #   - cron: "32 1 */1 * *"
   push:
     branches:
-      - main
+      # - main
       # Release branches of the format 0.45.20240910.554 
       # - "[0-9]+.[0-9]+.[0-9]+.[0-9]"
   # pull_request:
