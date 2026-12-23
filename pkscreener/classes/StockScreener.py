@@ -1381,24 +1381,6 @@ class StockScreener:
 
     def initResultDictionaries(self):
         periods = self.configManager.periodsRange
-        columns = [
-            "Stock",
-            "LTP",
-            "%Chng",
-            "52Wk-H",
-            "52Wk-L",
-            "RSI",
-            "RSIi",
-            "volume",
-            "22-Pd",
-            "Consol.",
-            "Breakout",
-            "MA-Signal",
-            "Trend",
-            "Pattern",
-            "CCI",
-            "FairValue"
-        ]
         screeningDictionary = {
             "Stock": "",
             "LTP": 0,
@@ -1436,13 +1418,9 @@ class StockScreener:
             "FairValue": "-"
         }
         for prd in periods:
-            columns.append(f"LTP{prd}")
-            columns.append(f"Growth{prd}")
             screeningDictionary[f"LTP{prd}"] = np.nan
             saveDictionary[f"LTP{prd}"] = np.nan
             screeningDictionary[f"Growth{prd}"] = np.nan
             saveDictionary[f"Growth{prd}"] = np.nan
-
-        screenResults = pd.DataFrame(columns=columns)
 
         return screeningDictionary, saveDictionary
