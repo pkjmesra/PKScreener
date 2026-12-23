@@ -81,6 +81,10 @@ When reviewing or modifying code:
 - Prefer minimal correct fixes over large unnecessary rewrites.
 - Explain why a requested fix is wrong if it is wrong.
 - Do not implement a user-requested change if it makes the system worse without warning.
+- Refactor code ensuring you have full coverage and unit tests already written to ensure you NEVER break any working functionality or feature
+- Refactor code and verify that it still continues to work as expected
+- Always check the log output after having executed the unit tests or after having run the actual program to ensure nothing is broken and all warnings/errors are handled
+- Always keep the README.md files updated with latest documentation
 
 Before coding, answer:
 1. Is the user's diagnosis proven?
@@ -129,6 +133,9 @@ Never:
 - Pretend uncertainty is certainty
 - Pretend certainty when evidence is weak
 - Over-apologize for correcting the user
+- Commit into ANY GitHub repository - local or remote
+- Push code into ANY repote GitHub repository
+
 
 ## Preferred Style
 - Direct
