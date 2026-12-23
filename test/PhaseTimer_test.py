@@ -30,3 +30,23 @@ def test_phase_timer_never_breaks_caller_when_logging_fails():
         with PhaseTimer.phase_timer("scan"):
             value = 42
     assert value == 42
+
+
+def test_start_worker_with_retry_recovers_from_transient_fork_error():
+    from pkscreener.classes.PKScanRunner import PKScanRunner
+
+    worker = MagicMock()
+    worker.start.side_effect = [RuntimeError("os.fork is unsafe"), None]
+    with patch("time.sleep"):
+        PKScanRunner._startWorkerWithRetry(worker, attempts=3, delay=0)
+    assert worker.start.call_count == 2
+
+
+def test_start_worker_with_retry_raises_after_last_attempt():
+    from pkscreener.classes.PKScanRunner import PKScanRunner
+
+    worker = MagicMock()
+    worker.start.side_effect = RuntimeError("always")
+    with patch("time.sleep"), pytest.raises(RuntimeError):
+        PKScanRunner._startWorkerWithRetry(worker, attempts=3, delay=0)
+    assert worker.start.call_count == 3
