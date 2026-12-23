@@ -680,7 +680,7 @@ jobs:
         KPWD: ${{ secrets.KPWD }}
         KTOTP: ${{ secrets.KTOTP }}
         DB_TYPE: "local"
-        DB_TICKS: ${{ secrets.DB_TICKS }}
+        DB_TICKS: ${{ vars.DB_TICKS || '0' }}
         TBTOKEN: ${{ secrets.TBTOKEN }}
         BBTOKEN: ${{ secrets.BBTOKEN }}
         Tel_API_ID: ${{ secrets.Tel_API_ID }}
