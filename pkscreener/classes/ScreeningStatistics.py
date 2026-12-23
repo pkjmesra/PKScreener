@@ -40,6 +40,7 @@ from pkscreener.classes.Pktalib import pktalib
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes import Archiver, log
 from PKNSETools.morningstartools import Stock
+from pkscreener.classes import MorningstarGuard
 
 if sys.version_info >= (3, 11):
     import advanced_ta as ata
@@ -6761,6 +6762,27 @@ class ScreeningStatistics:
     def getCandleType(self, dailyData):
         return bool(dailyData["close"].iloc[0] >= dailyData["open"].iloc[0])
 
+    def _fetchMorningstarStock(self, stock, exchangeName="INDIA"):
+        """Return a Morningstar Stock or None. Stops hitting the network once it is unreachable."""
+        if not MorningstarGuard.is_available():
+            return None
+        try:
+            with SuppressOutput(suppress_stderr=True, suppress_stdout=True):
+                return Stock(stock,exchange=exchangeName)
+        except ValueError:
+            # We did not find the stock? It's okay. Move on to the next one.
+            pass
+        except KeyboardInterrupt: # pragma: no cover
+            raise KeyboardInterrupt
+        except Exception as e: # pragma: no cover
+            # requests' ConnectionError/Timeout derive from OSError
+            if isinstance(e, OSError):
+                MorningstarGuard.mark_unavailable()
+                self.default_logger.warning(f"Morningstar unreachable ({type(e).__name__}); skipping fair-value/MF-FII look-ups for {MorningstarGuard.COOL_DOWN_SECONDS}s")
+            else:
+                self.default_logger.debug(f"Morningstar look-up failed for {stock}: {type(e).__name__}: {e}")
+        return None
+
     def getFairValue(self, stock, hostData=None, force=False,exchangeName="INDIA"):
         if hostData is None or len(hostData) < 1:
             hostData = pd.DataFrame()
@@ -6775,20 +6797,7 @@ class ScreeningStatistics:
             if PKDateUtilities.currentDateTime().weekday() >= 5 or force:
                 security = None
                 # Refresh each saturday or sunday or when not found in saved data
-                try:
-                    with SuppressOutput(suppress_stderr=True, suppress_stdout=True):
-                        security = Stock(stock,exchange=exchangeName)
-                except ValueError: # pragma: no cover
-                    # We did not find the stock? It's okay. Move on to the next one.
-                    pass
-                except (TimeoutError, ConnectionError) as e:
-                    self.default_logger.debug(e, exc_info=True)
-                    pass
-                except KeyboardInterrupt: # pragma: no cover
-                    raise KeyboardInterrupt
-                except Exception as e: # pragma: no cover
-                    self.default_logger.debug(e, exc_info=True)
-                    pass
+                security = self._fetchMorningstarStock(stock, exchangeName)
                 if security is not None:
                     with SuppressOutput(suppress_stderr=True, suppress_stdout=True):
                         fv = security.fairValue()
@@ -6814,21 +6823,7 @@ class ScreeningStatistics:
         netChangeInst = 0
         latest_mfdate = None
         latest_instdate = None
-        security = None
-        try:
-            with SuppressOutput(suppress_stderr=True, suppress_stdout=True):
-                security = Stock(stock,exchange=exchangeName)
-        except ValueError:
-            # We did not find the stock? It's okay. Move on to the next one.
-            pass
-        except (TimeoutError, ConnectionError) as e:
-            self.default_logger.debug(e, exc_info=True)
-            pass
-        except KeyboardInterrupt: # pragma: no cover
-            raise KeyboardInterrupt
-        except Exception as e: # pragma: no cover
-            self.default_logger.debug(e, exc_info=True)
-            pass
+        security = self._fetchMorningstarStock(stock, exchangeName)
         if security is not None:
             try:
                 with SuppressOutput(suppress_stderr=True, suppress_stdout=True):

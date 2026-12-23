@@ -40,6 +40,7 @@ Classes:
 """
 
 import os
+import re
 import shutil
 import sys
 import traceback
@@ -488,6 +489,8 @@ class IntradayAnalysisRunner:
                                 inplace=True,
                             )
                 
+                optional_final_outcome_df = self._ensure_scan_row(optional_final_outcome_df, run_option_name)
+
                 if (optional_final_outcome_df is not None and
                     "EoDDiff" not in optional_final_outcome_df.columns):
                     default_logger().warning(
@@ -525,6 +528,89 @@ class IntradayAnalysisRunner:
             shutil.rmtree(session_dir)
         os.environ.pop("PKSCREENER_ANALYSIS_SESSION_ID", None)
     
+    @staticmethod
+    def _resolve_scan_name(name, fallback=""):
+        """Map a "P_1_<n>" id (or a raw piped option) to the predefined scan's readable name."""
+        from pkscreener.classes.MenuOptions import (
+            PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS,
+            PREDEFINED_SCAN_MENU_TEXTS,
+        )
+        value = "" if name is None or str(name).strip().lower() in ("nan", "none") else str(name).strip()
+        if not value:
+            return fallback
+        match = re.search(r"P_1_(\d+)", value)
+        if match:
+            index = int(match.group(1)) - 1
+            if 0 <= index < len(PREDEFINED_SCAN_MENU_TEXTS):
+                return PREDEFINED_SCAN_MENU_TEXTS[index].strip()
+        for index, piped_option in enumerate(PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS):
+            c_segments = [seg.strip() for seg in piped_option.split("|") if seg.strip().startswith("C:")]
+            if c_segments and any(seg in value for seg in c_segments) and index < len(PREDEFINED_SCAN_MENU_TEXTS):
+                return PREDEFINED_SCAN_MENU_TEXTS[index].strip()
+        return value
+
+    @staticmethod
+    def _ensure_scan_row(outcome_df, scan_name):
+        """Make sure every analysed scan has a BASKET row, even when it produced no stocks."""
+        import pandas as pd
+        scan_name = str(scan_name).strip()
+        if outcome_df is not None and not outcome_df.empty and {"Stock", "Pattern"} <= set(outcome_df.columns):
+            present = (outcome_df["Stock"] == "BASKET") & (outcome_df["Pattern"].astype(str).str.strip() == scan_name)
+            if present.any():
+                return outcome_df
+        placeholder = pd.DataFrame([{"Stock": "BASKET", "Pattern": scan_name}])
+        if outcome_df is None or outcome_df.empty:
+            return placeholder
+        return pd.concat([outcome_df, placeholder], axis=0, ignore_index=True)
+
+    def _build_scan_summary(self, outcome_df):
+        """
+        Build the cross-scan summary: one row per analysed scan, built from the same
+        columns the individual scan analysis reports (basket value at alert / EOD /
+        day-high, absolute and % gain, square-off result), best EOD performer first.
+        """
+        import pandas as pd
+        if outcome_df is None or outcome_df.empty or "Stock" not in outcome_df.columns:
+            return None
+        baskets = outcome_df[outcome_df["Stock"] == "BASKET"].copy()
+        if baskets.empty:
+            return None
+        if "Pattern" not in baskets.columns:
+            baskets["Pattern"] = ""
+        fallback_scan_name = str(getattr(self.args, "options", "") or "").replace("_", ":")
+        baskets["Scan Name"] = [
+            self._resolve_scan_name(p, f"{fallback_scan_name} (#{i + 1})")
+            for i, p in enumerate(baskets["Pattern"])
+        ]
+        baskets = baskets.drop_duplicates(subset=["Scan Name"], keep="last")
+
+        def numeric(column):
+            return pd.to_numeric(baskets[column], errors="coerce") if column in baskets.columns else pd.Series(float("nan"), index=baskets.index)
+
+        alert, eod, high = numeric("LTP@Alert"), numeric("EoDLTP"), numeric("DayHigh")
+        summary = pd.DataFrame(index=baskets.index)
+        summary["Scan Name"] = baskets["Scan Name"]
+        # The scan's identifier exactly as stamped (e.g. P_1_36, P_1_2_12); blank if unknown.
+        summary["Pattern"] = [
+            "" if str(p).strip().lower() in ("nan", "none") else str(p).strip()
+            for p in baskets["Pattern"]
+        ]
+        stocks = (baskets["AlertTime"].astype(str).str.extract(r"(\d+)\s+stocks")[0]
+                  if "AlertTime" in baskets.columns else pd.Series(index=baskets.index, dtype=object))
+        summary["Stocks"] = pd.to_numeric(stocks, errors="coerce").fillna(0).astype(int)
+        summary["Basket Value@Alert"] = alert
+        summary["Basket Value@EOD"] = eod
+        summary["EoDDiff"] = numeric("EoDDiff")
+        summary["EoD %"] = (100 * summary["EoDDiff"] / alert).round(2)
+        summary["Basket Value@DayHigh"] = high
+        summary["DayHighDiff"] = numeric("DayHighDiff")
+        summary["DayHigh %"] = (100 * summary["DayHighDiff"] / alert).round(2)
+        if "SqrOffDiff" in baskets.columns:
+            summary["SqrOffDiff"] = numeric("SqrOffDiff")
+        summary = summary.sort_values(by="EoD %", ascending=False, na_position="last").reset_index(drop=True)
+        # Scans that found no stocks stay listed (so the run is auditable) but show blanks, not NaN.
+        return summary.astype(object).where(summary.notna(), "")
+
     def _save_send_final_outcome(self, optional_final_outcome_df):
         """
         Save and send final outcome dataframe as formatted report.
@@ -551,65 +637,10 @@ class IntradayAnalysisRunner:
         if optional_final_outcome_df is None or optional_final_outcome_df.empty:
             return
         
-        final_df = None
-        try:
-            optional_final_outcome_df.drop('FairValue', axis=1, inplace=True, errors="ignore")
-            df_grouped = optional_final_outcome_df.groupby("Stock")
-            
-            for stock, df_group in df_grouped:
-                if stock == "BASKET":
-                    cols = ["Pattern", "EoDLTP", "LTP@Alert", "SqrOffLTP", "SqrOffDiff", "EoDDiff", "DayHigh", "DayHighDiff"]
-                    if final_df is None:
-                        final_df = df_group[cols]
-                    else:
-                        final_df = pd.concat([final_df, df_group[cols]], axis=0)
-        except Exception as e:
-            default_logger().debug(f"Error processing intraday analysis: {e}")
-        
+        final_df = self._build_scan_summary(optional_final_outcome_df)
         if final_df is None or final_df.empty:
             return
-        
-        with pd.option_context('mode.chained_assignment', None):
-            final_df = final_df[["Pattern", "LTP@Alert", "EoDLTP", "EoDDiff", "DayHigh", "DayHighDiff"]]
-            final_df.rename(
-                columns={
-                    "Pattern": "Scan Name",
-                    "LTP@Alert": "Basket Value@Alert",
-                    "EoDLTP": "Basket Value@EOD",
-                    "DayHigh": "Basket Value@DayHigh",
-                },
-                inplace=True,
-            )
-            fallback_scan_name = str(getattr(self.args, "options", "") or "").replace("_", ":")
-            final_df["Scan Name"] = final_df["Scan Name"].fillna(fallback_scan_name)
-            final_df["Scan Name"] = final_df["Scan Name"].replace("", fallback_scan_name)
-            def resolve_scan_name(name):
-                value = str(name).strip()
-                if value.startswith("P_1_"):
-                    try:
-                        index = int(value.split("_")[-1]) - 1
-                        if 0 <= index < len(PREDEFINED_SCAN_MENU_TEXTS):
-                            return PREDEFINED_SCAN_MENU_TEXTS[index].strip()
-                    except Exception:
-                        pass
-                for index, piped_option in enumerate(
-                    PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS, start=1
-                ):
-                    c_segments = [
-                        segment for segment in piped_option.split("|")
-                        if segment.strip().startswith("C:")
-                    ]
-                    if c_segments and any(
-                        segment.strip() in value for segment in c_segments
-                    ):
-                        if 0 < index <= len(PREDEFINED_SCAN_MENU_TEXTS):
-                            return PREDEFINED_SCAN_MENU_TEXTS[index - 1].strip()
-                return value
-            final_df["Scan Name"] = final_df["Scan Name"].apply(resolve_scan_name)
-            final_df = final_df.dropna(subset=["Basket Value@Alert"])
-            final_df = final_df.drop_duplicates(subset=["Scan Name"], keep="last")
-            final_df.dropna(how="all", axis=1, inplace=True)
-        
+
         mark_down = colorText.miniTabulator().tabulate(
             final_df,
             headers="keys",

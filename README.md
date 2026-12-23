@@ -226,6 +226,25 @@ byte-for-byte baseline (`stock_data_<date>.pkl.premorningsim`) is taken. The rea
 whether it succeeds, finds nothing or fails; if a run is killed, the next run restores it before doing anything else.
 If you ever see a `.premorningsim` file next to the daily pkl, it means a run was interrupted and will be repaired automatically.
 
+### Final cross-scan summary
+
+When every predefined scan has been analysed, the run ends with "Overall Summary of (correctness of) Strategy Prediction
+Positive outcomes": one row per scan, best end-of-day performer first, with `Scan Name`, `Pattern` (the scan id, e.g. `P_1_36`), `Stocks`, `Basket Value@Alert`,
+`Basket Value@EOD`, `EoDDiff`, `EoD %`, `Basket Value@DayHigh`, `DayHighDiff`, `DayHigh %` and `SqrOffDiff` (the same
+columns as each scan's own analysis). Scans that found no stocks stay listed with `Stocks = 0` and blank values, so the
+run can be audited. Each scan's BASKET row is stamped with the scan id (`P_1_<n>`) when the scan finishes; previously a
+blank id made all scans collapse into a single summary row.
+
+If Morningstar (fair value / MF-FII ownership) is unreachable, those look-ups are skipped for 5 minutes after the first
+failure instead of retrying per stock (which stalled the run for minutes and flooded the log with tracebacks).
+
+### Running the unit tests
+
+`pytest` is configured by `pytest.ini` (30 s hard timeout per test) and `test/conftest.py`, which blocks all non-local
+network access and caps `time.sleep` for every test. A unit test that needs HTTP/Telegram/Morningstar/yfinance must mock
+it; set `PK_TEST_ALLOW_NETWORK=1` only when deliberately debugging against live services. Tests that only call code to
+raise coverage without asserting behaviour are not accepted.
+
 ## How to use on your own local Windows/Linux/Macbook laptop?
 
 # Using docker, running within docker container

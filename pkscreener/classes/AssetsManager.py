@@ -109,6 +109,7 @@ class PKAssetsManager:
     """
     
     # Add cache at class level
+    _freshCacheVerdicts = set()  # see loadStockData: skips re-unpickling just to check freshness
     _stock_code_cache = {}
     _stock_code_cache_time = {}
     
@@ -1981,9 +1982,22 @@ class PKAssetsManager:
             is_local_stale = False
             has_insufficient_data = False
             MIN_ROWS_REQUIRED = 20  # Minimum rows needed for technical indicators (SMA20)
+            # Unpickling the whole multi-hundred-MB cache just to inspect one sample
+            # stock costs seconds on every scan of a multi-scan run. A positive verdict
+            # is remembered per (file signature, trading state, day, sample stock).
+            verdict_key = None
+            try:
+                file_stat = os.stat(srcFilePath)
+                verdict_key = (
+                    srcFilePath, file_stat.st_mtime_ns, file_stat.st_size, bool(isTrading),
+                    stockCodes[0] if stockCodes and len(stockCodes) > 0 else None,
+                    str(PKDateUtilities.currentDateTime().date()),
+                )
+            except OSError:
+                pass
             try:
                 with open(srcFilePath, "rb") as f:
-                    sample_data = pickle.load(f)
+                    sample_data = None if (verdict_key is not None and verdict_key in PKAssetsManager._freshCacheVerdicts) else pickle.load(f)
                     if sample_data and len(sample_data) > 0:
                         # Check freshness of first available stock
                         # If filtering by stockCodes, prioritize checking requested stocks
@@ -2031,6 +2045,9 @@ class PKAssetsManager:
                                 + f"  [!] Local cache has insufficient data ({row_count} rows), downloading fresh data..."
                                 + colorText.END
                             )
+                    if (sample_data is not None and verdict_key is not None
+                            and not is_local_stale and not has_insufficient_data):
+                        PKAssetsManager._freshCacheVerdicts.add(verdict_key)
             except Exception as e:
                 default_logger().debug(f"Error checking local cache freshness: {e}")
                 # If we can't check, assume it's OK and try loading

@@ -2023,19 +2023,29 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
     if firstScanKeyUpper.startswith("C:"):
         if saveResults is not None and len(analysis_df) == len(saveResults.index):
             analysis_df["Stock"] = saveResults.index.values
+        # The BASKET row is what the final cross-scan summary is built from. Its Pattern can
+        # be lost/blank by the time results are labelled for printing, which made every
+        # scan's basket indistinguishable (and collapsed into one row). Stamp it here,
+        # where the scan's name is known.
+        scanName = str(runOptionName).strip() if runOptionName is not None else ""
+        if scanName and "Stock" in analysis_df.columns:
+            basketRows = analysis_df["Stock"] == "BASKET"
+            if basketRows.any():
+                analysis_df.loc[basketRows, "Pattern"] = scanName
         if analysis_df is not None and "LTP@Alert" in analysis_df.columns:
             if optionalFinalOutcome_df is None:
                 optionalFinalOutcome_df = analysis_df
             else:
                 optionalFinalOutcome_df = pd.concat([optionalFinalOutcome_df, analysis_df], axis=0)
         else:
-            if analysis_df is not None:
-                analysis_df.loc[len(analysis_df),"Stock"] = "BASKET"
-                analysis_df.loc[len(analysis_df),"Pattern"] = runOptionName if runOptionName is not None else ""
-            else:
+            # One placeholder row for a scan with no results. (Assigning "Stock" and "Pattern"
+            # through two separate len(df) lookups used to create two half-empty rows.)
+            if analysis_df is None:
                 analysis_df = pd.DataFrame()
-                analysis_df.loc[0,"Stock"] = "BASKET"
-                analysis_df.loc[0,"Pattern"] = runOptionName if runOptionName is not None else ""
+            basketRow = pd.DataFrame([{"Stock": "BASKET", "Pattern": scanName}])
+            analysis_df = basketRow if analysis_df.empty else pd.concat(
+                [analysis_df, basketRow], axis=0, ignore_index=True,
+            )
             optionalFinalOutcome_df = pd.concat([optionalFinalOutcome_df, analysis_df], axis=0)
         showBacktestResults(analysis_df,optionalName="Intraday_Backtest_Result",choices=runOptionName)
     if firstScanKeyUpper.startswith("X:12:"):
