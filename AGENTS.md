@@ -85,12 +85,14 @@ When reviewing or modifying code:
 - Refactor code and verify that it still continues to work as expected
 - Always check the log output after having executed the unit tests or after having run the actual program to ensure nothing is broken and all warnings/errors are handled
 - Always keep the README.md files updated with latest documentation
+- Always keep unit tests working, quick-running, and independent of network availability or database dependencies. Keep only useful unit tests that truly add value and keep the features in working state. Remove tests otherwise.
 
 Before coding, answer:
 1. Is the user's diagnosis proven?
 2. What is the real root cause?
 3. What is the smallest correct fix?
 4. What could break if this is implemented?
+5. How can we write unit tests that will keep dependencies mocked and can run quickly without any network or database connection dependencies ?
 
 ## Planning Rules
 When helping with strategy, architecture, product, or execution plans:
