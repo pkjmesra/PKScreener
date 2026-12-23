@@ -40,6 +40,7 @@ import logging
 import multiprocessing
 import sys
 import time
+import threading
 import urllib
 import warnings
 from datetime import datetime, UTC, timedelta
@@ -115,6 +116,7 @@ from pkscreener.classes.Portfolio import PortfolioCollection
 from pkscreener.classes.PKTask import PKTask
 from pkscreener.classes.PKScheduler import PKScheduler
 from pkscreener.classes.PKScanRunner import PKScanRunner
+from pkscreener.classes.PhaseTimer import phase_timer
 from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
 from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
 from pkscreener.classes.AssetsManager import PKAssetsManager
@@ -1615,7 +1617,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         if not keyboardInterruptEventFired:
             if not downloadOnly:
                 global tasks_queue, results_queue, consumers, logging_queue
-                screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,stockDictPrimary,stockDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
+                with phase_timer("scan"):
+                  screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,stockDictPrimary,stockDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
                 if userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
                     tasks_queue = None
                     results_queue = None
@@ -2087,7 +2090,8 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
     """
     global stockDictPrimary,stockDictSecondary, configManager, defaultAnswer, userPassedArgs, loadedStockData
     if menuOption not in ["C"]:
-        stockDictPrimary = AssetsManager.PKAssetsManager.loadStockData(
+        with phase_timer("loadStockData"):
+            stockDictPrimary = AssetsManager.PKAssetsManager.loadStockData(
                     stockDictPrimary,
                     configManager,
                     downloadOnly=downloadOnly,
@@ -2131,8 +2135,37 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
         configManager.period = prevPeriod
         configManager.setConfig(ConfigManager.parser,default=True,showFileCreatedText=False)
     loadedStockData = True
-    Utility.tools.loadLargeDeals()
+    # Large deals may need a slow network round-trip to NSE. Fetch them in the
+    # background while the scan workers start; the scan waits for it below.
+    _startLargeDealsPrefetch()
     return stockDictPrimary, stockDictSecondary
+
+
+_largeDealsThread = None
+
+
+def _loadLargeDealsTimed():
+    with phase_timer("loadLargeDeals"):
+        Utility.tools.loadLargeDeals()
+
+
+def _startLargeDealsPrefetch():
+    """Start loading large deals in a daemon thread (no-op if already running)."""
+    global _largeDealsThread
+    if _largeDealsThread is not None and _largeDealsThread.is_alive():
+        return
+    _largeDealsThread = threading.Thread(
+        target=_loadLargeDealsTimed, name="large-deals-prefetch", daemon=True
+    )
+    _largeDealsThread.start()
+
+
+def _waitForLargeDealsPrefetch(timeout=20):
+    """Block until the large deals prefetch is done, but never longer than timeout seconds."""
+    thread = _largeDealsThread
+    if thread is not None and thread.is_alive():
+        with phase_timer("waitForLargeDeals"):
+            thread.join(timeout)
 
 def getLatestTradeDateTime(stockDictPrimary):
     """
@@ -4058,6 +4091,9 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
                 return not ((testing and len(lstscreen) >= 1) or len(lstscreen) >= max_allowed), backtest_df
             
             otherArgs = (menuOption, backtestPeriod, result, lstscreen, lstsave)
+            # Workers may read large_deals.json: make sure the background fetch finished
+            # before any task is dispatched (workers are already up at this point).
+            _waitForLargeDealsPrefetch()
             backtest_df, result = PKScanRunner.runScan(userPassedArgs,testing,numStocks,iterations,items,numStocksPerIteration,tasks_queue,results_queue,originalNumberOfStocks,backtest_df,*otherArgs,resultsReceivedCb=processResultsCallback)
 
         OutputControls().moveCursorUpLines(3 if OutputControls().enableMultipleLineOutput else 1)

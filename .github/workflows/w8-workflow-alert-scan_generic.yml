@@ -247,13 +247,13 @@ jobs:
       id: exe-cache
       uses: actions/cache@v4
       with:
-        path: ${{ steps.exe-names.outputs.compressed_name }}
-        # This exact key won't match (because it has run_id), so it falls back to restore-keys
+        # Cache the raw binary: actions/cache already zstd-compresses, so a
+        # gzip layer only added ~25s per run and no size benefit.
+        path: ${{ steps.exe-names.outputs.binary_name }}
+        # Exact key only. A restore-keys fallback would restore an OLD
+        # release's binary (~800MB, ~5s), report cache-hit=false and then
+        # download the right one anyway.
         key: exe-${{ runner.os }}-${{ steps.releaseurlsetter.outputs.VERSION }}
-        # These restore-keys WILL be used as fallbacks
-        restore-keys: |
-          exe-${{ runner.os }}-${{ steps.releaseurlsetter.outputs.VERSION }}
-          exe-${{ runner.os }}-
             
     # - name: Log executable cache restore status
     #   shell: bash
@@ -365,62 +365,30 @@ jobs:
     # ============================================================================
     # DECOMPRESS EXECUTABLE FOR USE (if cached)
     # ============================================================================
-    - name: Decompress executable from cache (Ubuntu)
+    - name: Prepare cached executable (Ubuntu)
       if: (steps.exe-cache.outputs.cache-hit == 'true') && startsWith(runner.os, 'Linux') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
       shell: bash
       run: |
         BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
-        COMPRESSED_NAME="${{ steps.exe-names.outputs.compressed_name }}"
-        
-        echo "📦 Decompressing cached executable..."
-        
-        # Check if compressed file exists
-        if [ ! -f "$COMPRESSED_NAME" ]; then
-          echo "ERROR: Compressed file not found: $COMPRESSED_NAME"
-          exit 1
-        fi
-        
-        # Decompress
-        gunzip -c "$COMPRESSED_NAME" > "$BINARY_NAME"
-        chmod +x "$BINARY_NAME"
-        
-        # Verify decompressed file
         if [ ! -f "$BINARY_NAME" ]; then
-          echo "ERROR: Failed to decompress executable"
+          echo "ERROR: Cached executable not found: $BINARY_NAME"
           exit 1
         fi
-        
+        chmod +x "$BINARY_NAME"
         FILE_SIZE=$(stat -c%s "$BINARY_NAME")
-        echo "✅ Decompressed executable size: $FILE_SIZE bytes"
-        echo "✅ Executable ready at: $BINARY_NAME"
+        echo "✅ Executable restored from cache: $FILE_SIZE bytes"
 
-    - name: Decompress executable from cache (Windows)
+    - name: Prepare cached executable (Windows)
       if: (steps.exe-cache.outputs.cache-hit == 'true') && startsWith(runner.os, 'Windows') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
       shell: bash
       run: |
         BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
-        COMPRESSED_NAME="${{ steps.exe-names.outputs.compressed_name }}"
-        
-        echo "📦 Decompressing cached executable..."
-        
-        # Check if compressed file exists
-        if [ ! -f "$COMPRESSED_NAME" ]; then
-          echo "ERROR: Compressed file not found: $COMPRESSED_NAME"
-          exit 1
-        fi
-        
-        # Decompress
-        gunzip -c "$COMPRESSED_NAME" > "$BINARY_NAME"
-        
-        # Verify decompressed file
         if [ ! -f "$BINARY_NAME" ]; then
-          echo "ERROR: Failed to decompress executable"
+          echo "ERROR: Cached executable not found: $BINARY_NAME"
           exit 1
         fi
-        
         FILE_SIZE=$(stat -c%s "$BINARY_NAME")
-        echo "✅ Decompressed executable size: $FILE_SIZE bytes"
-        echo "✅ Executable ready at: $BINARY_NAME"
+        echo "✅ Executable restored from cache: $FILE_SIZE bytes"
 
     # ============================================================================
     # VALIDATE EXECUTABLE INTEGRITY
@@ -821,13 +789,8 @@ jobs:
         /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin -l ${{ inputs.params }}
         ${{ inputs.postrun }}
         # cat /home/runner/work/PKScreener/PKScreener/results/Data/pkscreener-logs.txt
-        BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
-        COMPRESSED_NAME="${{ steps.exe-names.outputs.compressed_name }}"
-        # Compress to save storage (700+ MB -> ~200 MB)
-        echo "🗜️ Compressing executable..."
-        gzip -c "$BINARY_NAME" > "$COMPRESSED_NAME"
-        pwd
-        ls -l
+        # No gzip step here: it took ~24s per run on an ~850MB binary and
+        # actions/cache already compresses what it stores.
 
     - name: Run Scan on Ubuntu from source with TensorFlow (if required)
       shell: bash

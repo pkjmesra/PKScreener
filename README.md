@@ -420,6 +420,16 @@ If you are having issues running the program, you can just launch a command line
 
 After you have finished the run, go to that copied path, zip the contents of the file `pkscreener-logs.txt` and create an issue at https://github.com/pkjmesra/PKScreener/issues. Please do not forget to attach the log files in the issue.
 
+## Performance diagnostics:
+Run with `-l` to write debug logs. Each major phase of a scan logs one line like
+`PHASE_TIMING loadStockData took 6.10s (t+18.40s)` (`t+` is seconds since start). Phases currently
+logged: `loadStockData`, `loadLargeDeals`, `waitForLargeDeals`, `scan`. In a GitHub workflow log run
+`grep PHASE_TIMING` to get a timeline. Large-deals data is fetched in a background thread while the
+scan workers start, and the scan waits (max 20s) for it before dispatching tasks.
+
+The generic scan workflow (`w8-workflow-alert-scan_generic.yml`) caches the raw executable keyed by
+release version (no gzip layer, no stale `restore-keys` fallback), so a cache hit skips the ~850MB download.
+
 ## Contributing:
 Please open an issue for bugs or proposed changes and follow the [contribution guidelines](https://github.com/pkjmesra/PKScreener/blob/main/CONTRIBUTING.md) before opening a pull request.
 
