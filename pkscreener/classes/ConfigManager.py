@@ -66,7 +66,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.barometerwindowwidth = 1920
         self.barometerwindowheight = 1080
 
-        self.volumeRatio = 2.5
+        self.volumeRatio = 25
         self.minLTP = 20.0
         self.maxLTP = 50000
         self.period = "1y"
