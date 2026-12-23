@@ -436,6 +436,14 @@ cache (about 3s per step on a 2,600-stock cache, plus a cache re-download per st
 reloaded when a step needs a different candle config (e.g. a `i 5m` intraday step) or a stock that is not loaded.
 Consequence: all steps of one chain see the same data snapshot, taken when the chain started.
 
+Monitor mode (`-m`): the stock data loaded by the first cycle is kept in memory and reused by every later cycle
+(keyed by candle config and trading date), so a cycle no longer re-downloads, re-reads and re-merges the cache.
+During market hours live ticks are re-applied at most every 2 minutes (`MONITOR_TICK_REFRESH_SECONDS` in
+`globals.py`); after hours the data loaded at the start is used as is. Scan workers are forked once and cannot see
+data assigned to them later, so they are recreated only when the kept data actually changed (ticks changed a
+candle, or a monitor option needed stocks not loaded yet); otherwise they are reused. A new trading day or a
+different candle config triggers a normal load.
+
 The generic scan workflow (`w8-workflow-alert-scan_generic.yml`) caches the raw executable keyed by
 release version (no gzip layer, no stale `restore-keys` fallback), so a cache hit skips the ~850MB download.
 

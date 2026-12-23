@@ -195,6 +195,13 @@ loadedStockData = False
 # in-memory data when (and only when) a piped chain is in progress.
 pipedDataReuse = False
 loadedDataSignature = None
+# Monitor mode (-m) re-enters main() once per monitor option, indefinitely. The stock data
+# is kept here between those cycles, keyed by the candle configuration + trading date, so a
+# cycle only re-applies ticks (at most every MONITOR_TICK_REFRESH_SECONDS, and only while the
+# market is open) instead of re-downloading, unpickling and merging the whole cache.
+MONITOR_TICK_REFRESH_SECONDS = 120
+monitorDataStore = {}
+monitorWorkersKey = None  # (signature, data version) the live scan workers were forked with
 m0 = menus()
 m1 = menus()
 m2 = menus()
@@ -1061,7 +1068,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     #     startMarketMonitor(mkt_monitor_dict,keyboardInterruptEvent)
         
     keyboardInterruptEventFired = False
-    if (stockDictPrimary is None or isinstance(stockDictPrimary,dict)) and not _canKeepDataForPipedStep():
+    if (stockDictPrimary is None or isinstance(stockDictPrimary,dict)) and not _canKeepDataForPipedStep() and not _canKeepDataForMonitorCycle():
         stockDictPrimary = mp_manager.dict()
         stockDictSecondary = mp_manager.dict()
         loadCount = 0
@@ -1537,6 +1544,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         loadedStockData = loadedStockData and stockDictPrimary is not None and len(stockDictPrimary) > 0
         if pipedDataReuse:
             _reuseOrDiscardDataForPipedStep(menuOption, listStockCodes)
+        elif _isMonitorRun():
+            _reuseOrDiscardDataForMonitorCycle(menuOption, listStockCodes)
         if (menuOption in ["X", "B", "G", "S", "F"] and not loadedStockData) or (
             # not downloadOnly
             # and not PKDateUtilities.isTradingTime()
@@ -1627,8 +1636,9 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         if not keyboardInterruptEventFired:
             if not downloadOnly:
                 global tasks_queue, results_queue, consumers, logging_queue
+                scanDictPrimary, scanDictSecondary = _syncWorkersWithMonitorData(stockDictPrimary, stockDictSecondary)
                 with phase_timer("scan"):
-                  screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,stockDictPrimary,stockDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
+                  screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,scanDictPrimary,scanDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
                 if userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
                     tasks_queue = None
                     results_queue = None
@@ -2154,6 +2164,121 @@ def _reuseOrDiscardDataForPipedStep(menuOption, requestedStocks):
         stockDictSecondary = {}
         loadedStockData = False
 
+def _isMonitorRun():
+    """True while running in monitor mode (-m)."""
+    return userPassedArgs is not None and userPassedArgs.monitor is not None
+
+def _isMarketLive():
+    """Same notion of "trading" the cache loader uses to decide whether ticks apply."""
+    return bool(PKDateUtilities.isTradingTime() and
+                (PKDateUtilities.wasTradedOn() or not PKDateUtilities.isTodayHoliday()[0]))
+
+def _monitorSignature(secondaryLoaded):
+    """Candle configuration + trading date the kept monitor data is valid for."""
+    return _currentDataSignature(secondaryLoaded) + (str(PKDateUtilities.currentDateTime().date()),)
+
+def _dataFingerprint(*stockDicts):
+    """Order-independent digest of the last candle of every stock; changes only when data does."""
+    digest = 0
+    for stockDict in stockDicts:
+        for code, stockData in stockDict.items():
+            try:
+                index, rows = stockData["index"], stockData["data"]
+                digest ^= hash((code, len(index), str(index[-1]) if index else None,
+                                tuple(rows[-1]) if rows else None))
+            except Exception:
+                digest ^= hash(code)
+    return digest
+
+def _canKeepDataForMonitorCycle():
+    """True when main() should not wipe the in-memory dicts because a monitor cycle may reuse them."""
+    return _isMonitorRun() and bool(monitorDataStore)
+
+def _rememberDataForMonitor(requestedStocks, secondaryLoaded):
+    """
+    Remember what a (re)load just fetched so later monitor cycles can skip the load.
+    Also remembers which stocks were requested: one with no data in the cache must not
+    make every later cycle look like a miss.
+    """
+    if not _isMonitorRun() or not stockDictPrimary:
+        return
+    entry = monitorDataStore.setdefault(_monitorSignature(secondaryLoaded), {
+        "primary": {}, "secondary": {}, "requested": set(), "tickAt": time.monotonic(), "version": 0})
+    entry["primary"].update(stockDictPrimary)
+    if secondaryLoaded and stockDictSecondary:
+        entry["secondary"].update(stockDictSecondary)
+    entry["requested"].update(requestedStocks or [])
+    entry["version"] += 1
+
+def _refreshMonitorTicksIfDue(entry):
+    """
+    Re-apply live ticks to the kept data, at most once per MONITOR_TICK_REFRESH_SECONDS
+    and only while the market is open. After hours the data loaded earlier is used as is.
+    The data version moves only if a tick really changed something.
+    """
+    if not _isMarketLive() or time.monotonic() - entry["tickAt"] < MONITOR_TICK_REFRESH_SECONDS:
+        return
+    before = _dataFingerprint(entry["primary"], entry["secondary"])
+    PKAssetsManager._apply_fresh_ticks_to_data(entry["primary"])
+    if entry["secondary"]:
+        PKAssetsManager._apply_fresh_ticks_to_data(entry["secondary"])
+    entry["tickAt"] = time.monotonic()
+    if _dataFingerprint(entry["primary"], entry["secondary"]) != before:
+        entry["version"] += 1
+
+def _reuseOrDiscardDataForMonitorCycle(menuOption, requestedStocks):
+    """
+    Give this monitor cycle the data kept from earlier cycles when it covers every stock
+    the cycle must screen, refreshing ticks first if they are due. Otherwise discard what is
+    in memory so the normal loader starts from empty dicts, exactly as a non-monitor scan does.
+    """
+    global stockDictPrimary, stockDictSecondary, loadedStockData
+    needsSecondary = _requiresSecondaryData(menuOption)
+    entry = monitorDataStore.get(_monitorSignature(needsSecondary))
+    reusable = (
+        str(menuOption).upper() == "X"
+        and bool(requestedStocks)
+        and entry is not None
+        and entry["requested"].issuperset(requestedStocks)
+        and (not needsSecondary or bool(entry["secondary"]))
+    )
+    if not reusable:
+        stockDictPrimary = {}
+        stockDictSecondary = {}
+        loadedStockData = False
+        return
+    _refreshMonitorTicksIfDue(entry)
+    stockDictPrimary = {code: entry["primary"][code] for code in requestedStocks if code in entry["primary"]}
+    stockDictSecondary = ({code: entry["secondary"][code] for code in requestedStocks if code in entry["secondary"]}
+                          if needsSecondary else {})
+    loadedStockData = len(stockDictPrimary) > 0
+    default_logger().debug(f"Reusing in-memory data of {len(stockDictPrimary)} stocks for the next monitor cycle")
+
+def _syncWorkersWithMonitorData(primary, secondary):
+    """
+    Scan workers are forked once and keep the data they were forked with: assigning new
+    dicts to a started worker in this process never reaches the worker. So whenever the kept
+    monitor data changed (ticks applied, new stocks added) the workers are recreated, which
+    is cheap compared to what every cycle cost before. Returns the dicts to fork them with:
+    the whole kept data set, so one set of workers serves every monitor option.
+    """
+    global tasks_queue, results_queue, consumers, monitorWorkersKey
+    if not _isMonitorRun():
+        return primary, secondary
+    signature = _monitorSignature(_requiresSecondaryData("X"))
+    entry = monitorDataStore.get(signature)
+    if entry is None:
+        return primary, secondary
+    key = (signature, entry["version"])
+    if consumers is not None and monitorWorkersKey != key:
+        PKScanRunner.cleanup()
+        tasks_queue = None
+        results_queue = None
+        consumers = None
+    if consumers is None:
+        monitorWorkersKey = key
+    return entry["primary"], entry["secondary"]
+
 def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
     """
     Load stock data from cache or fetch from source.
@@ -2212,6 +2337,7 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
         configManager.setConfig(ConfigManager.parser,default=True,showFileCreatedText=False)
     loadedStockData = True
     loadedDataSignature = _currentDataSignature(secondaryLoaded=needsSecondaryData)
+    _rememberDataForMonitor(listStockCodes, needsSecondaryData)
     # Keep this synchronous: a background thread holding file locks while the
     # scan workers are forked makes newer filelock versions refuse the fork
     # ("os.fork is unsafe while filelock is changing descriptor ownership").
