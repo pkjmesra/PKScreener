@@ -271,12 +271,14 @@ def finishScreening(downloadOnly, testing, stockDictPrimary, configManager, load
         # This scan must have been triggered by github workflow by a user or scheduled job
         saveDownloadedData(download_job, testing, stockDictPrimary, configManager, loadCount)
     if not testBuild and not downloadOnly and not testing and ((userPassedArgs is not None and "|" not in userPassedArgs.options) or userPassedArgs is None):
-        saveNotifyResultsFile(
-            screenResults, saveResults, defaultAnswer, menuChoiceHierarchy, user=user
-        )
+        with phase_timer("saveNotifyResultsFile"):
+            saveNotifyResultsFile(
+                screenResults, saveResults, defaultAnswer, menuChoiceHierarchy, user=user
+            )
     if ("RUNNER" in os.environ.keys() and not downloadOnly) or userPassedArgs.log:
         media_group_dict.pop("NEWS", None)
-        sendMessageToTelegramChannel(mediagroup=True,user=userPassedArgs.user)
+        with phase_timer("sendTelegramMediaGroup"):
+            sendMessageToTelegramChannel(mediagroup=True,user=userPassedArgs.user)
 
 def getDownloadChoices(defaultAnswer=None):
     """
@@ -3441,13 +3443,14 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         and not screenResults.empty
     ):
         try:
-            _, _, news_outlooks = (
-                _buildNewsOutlookSummaries(
-                    saveResults,
-                    is_news_scan=True,
-                    return_outlooks=True,
+            with phase_timer("newsOutlook"):
+                _, _, news_outlooks = (
+                    _buildNewsOutlookSummaries(
+                        saveResults,
+                        is_news_scan=True,
+                        return_outlooks=True,
+                    )
                 )
-            )
         except ImportError as exc:
             default_logger().warning(
                 f"Recent-news outlook is unavailable because its dependency is missing: {exc}"

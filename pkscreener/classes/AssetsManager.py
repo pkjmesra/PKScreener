@@ -23,6 +23,7 @@
     SOFTWARE.
 
 """
+from pkscreener.classes.PhaseTimer import phase_timer
 import glob
 import os
 import pickle
@@ -2188,8 +2189,9 @@ class PKAssetsManager:
         srcFilePath = os.path.join(Archiver.get_user_data_dir(), cache_file)
 
         try:
-            with open(srcFilePath, "rb") as f:
-                stockData = pickle.load(f)
+            with phase_timer("pickleLoad"):
+                with open(srcFilePath, "rb") as f:
+                    stockData = pickle.load(f)
             if not stockData or len(stockData) == 0:
                 return stockDict, stockDataLoaded
             if not downloadOnly:
@@ -2217,6 +2219,8 @@ class PKAssetsManager:
             #     listStockCodes = listStockCodes_v3
             #     default_logger().debug(f"Filtered local pickle to {len(listStockCodes)} requested stocks")
             
+            _mergeTimer = phase_timer("mergeLocalPickle")
+            _mergeTimer.__enter__()
             for stock in listStockCodes:
                 df_or_dict = stockData.get(stock)
                 # Handle DataFrame with duplicate lowercase/uppercase columns
@@ -2253,6 +2257,7 @@ class PKAssetsManager:
                         stockDict[stock] = {**existingPreLoadedData, **df_or_dict}
                 else: #if not isTrading:
                     stockDict[stock] = df_or_dict
+            _mergeTimer.__exit__(None, None, None)
             stockDataLoaded = len(stockDict) > 0
             
             # Always try to apply fresh real-time data or update timestamps
