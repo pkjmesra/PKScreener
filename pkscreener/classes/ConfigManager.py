@@ -55,6 +55,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.alwaysHiddenDisplayColumns = ",52Wk-L,RSI,22-Pd,Consol.,Pattern,CCI"
         self.consolidationPercentage = 10
         self.otpInterval = 120
+        self.prodScansTriggerTime = "27"  # HH:MM IST at which the bot triggers the prod scans workflow
         self.telegramImageFormat = "JPEG"
         self.telegramImageCompressionRatio = 0.6
         self.telegramImageQualityPercentage = 10
@@ -139,6 +140,24 @@ class tools(SingletonMixin, metaclass=SingletonType):
             self.periods.extend(self.maxBacktestWindow)
         MarketHours().setMarketOpenHourMinute(self.marketOpen)
         MarketHours().setMarketCloseHourMinute(self.marketClose)
+
+    @staticmethod
+    def parseTriggerTime(value, default="09:27"):
+        """Validate an HH:MM string; return it normalised as HH:MM, or default if invalid."""
+        try:
+            hour, minute = str(value).strip().split(":")
+            hour, minute = int(hour), int(minute)
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return f"{hour:02d}:{minute:02d}"
+        except (ValueError, AttributeError):
+            pass
+        return default
+
+    @property
+    def prodScansTriggerHourMinute(self):
+        """(hour, minute) tuple in IST for the prod scans workflow trigger."""
+        hour, minute = self.parseTriggerTime(self.prodScansTriggerTime).split(":")
+        return int(hour), int(minute)
 
     @property
     def candleDurationInt(self):
@@ -285,6 +304,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "onlyStageTwoStocks", "y" if self.stageTwo else "n")
             parser.set("config", "otp", str(self.otp) if self.otp is not None and len(self.otp) >=1 else "")
             parser.set("config", "otpInterval", str(self.otpInterval))
+            parser.set("config", "prodScansTriggerTime", str(self.prodScansTriggerTime))
             parser.set("config", "period", self.period)
             parser.set("config", "pinnedMonitorSleepIntervalSeconds", str(self.pinnedMonitorSleepIntervalSeconds))
             parser.set("config", "showPastStrategyData", "y" if self.showPastStrategyData else "n")
@@ -613,6 +633,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("config", "onlyStageTwoStocks", str(self.stageTwoPrompt))
                 parser.set("config", "otp", str(self.otp) if self.otp is not None and len(self.otp) >=1 else "")
                 parser.set("config", "otpInterval", str(self.otpInterval))
+                parser.set("config", "prodScansTriggerTime", str(self.prodScansTriggerTime))
                 if self.period:
                     endPeriod = str(self.period)[-1].lower()
                     endPeriod = "d" if endPeriod not in ["d","o","y","x"] else ""
@@ -776,6 +797,10 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 )
                 self.atrTrailingStopEMAPeriod = int(parser.get("config", "atrtrailingstopemaperiod"))
                 self.otpInterval = int(parser.get("config", "otpInterval"))
+                # Optional key: use a fallback so older ini files are not reset to defaults
+                self.prodScansTriggerTime = self.parseTriggerTime(
+                    parser.get("config", "prodScansTriggerTime", fallback="09:27")
+                )
                 self.atrTrailingStopPeriod = int(parser.get("config", "atrtrailingstopperiod"))
                 self.atrTrailingStopSensitivity = float(parser.get("config", "atrtrailingstopsensitivity"))
                 self.atrTrailingStopConsecutiveConfirmationBars = int(parser.get("config", "atrtrailingstopconsecutiveconfirmationbars"))

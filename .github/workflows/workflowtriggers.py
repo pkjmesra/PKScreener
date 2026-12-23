@@ -596,7 +596,7 @@ def triggerScanWorkflowActions(launchLocal=False, scanDaysInPast=0):
     commitFrequency = [21,34,55,89,144,200]
     branch = "main"
 
-    # If the job got triggered before, let's wait until alert time (3 min for job setup, so effectively it will be 9:40am)
+    # If the job got triggered before, let's wait until alert time (2 min for job setup, so effectively it will be 9:29am)
     while (PKDateUtilities.currentDateTime() < PKDateUtilities.currentDateTime(simulate=True,hour=MORNING_ALERT_HOUR,minute=MORNING_ALERT_MINUTE)):
         sleep(60) # Wait for alert time
     # Trigger intraday pre-defined piped scanners

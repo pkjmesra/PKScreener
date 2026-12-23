@@ -813,3 +813,21 @@ class TestStartStopWorkflow(unittest.TestCase):
 # if __name__ == '__main__':
 #     success = run_all_tests()
 #     sys.exit(0 if success else 1)
+
+class TestProdScansTriggerTimeConfig(unittest.TestCase):
+    """Prod scans trigger time is configurable via ConfigManager (no network)."""
+
+    def test_parse_trigger_time(self):
+        from pkscreener.classes.ConfigManager import tools
+        self.assertEqual(tools.parseTriggerTime("9:05"), "09:05")
+        self.assertEqual(tools.parseTriggerTime("25:00"), "09:27")
+        self.assertEqual(tools.parseTriggerTime("abc"), "09:27")
+        self.assertEqual(tools.parseTriggerTime(None), "09:27")
+
+    def test_triggers_use_configured_time(self):
+        import pkscreener.pkscreenerbot as bot
+        with patch.object(bot.configManager, "getConfig"), \
+             patch.object(bot.configManager, "prodScansTriggerTime", "10:15"):
+            triggers = bot.get_workflow_triggers()
+        self.assertEqual(triggers[0][:2], (10, 15))
+        self.assertEqual(triggers[0][3], "w7-workflow-prod-scans-trigger.yml")

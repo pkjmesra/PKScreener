@@ -1518,15 +1518,25 @@ def scheduled_workflow_trigger(triggers: List[Tuple[int, int, str, str]]):
     logger.info("🛑 Scheduled workflow thread stopped")
 
 
+def get_workflow_triggers():
+    """Return default (hour, minute, repo, workflow) triggers; the prod scans time comes from the ini file."""
+    try:
+        configManager.getConfig(ConfigManager.parser)
+    except Exception as e:  # pragma: no cover
+        logger.warning(f"Could not load config, using default trigger time: {e}")
+    hour, minute = configManager.prodScansTriggerHourMinute
+    return [
+        (hour, minute, "PKScreener", "w7-workflow-prod-scans-trigger.yml"),
+        (15, 30, "PKBrokers", "w1-workflow-history-data-parent.yml")
+    ]
+
+
 def start_scheduled_workflow(triggers=None):
     """Start background thread for daily workflow triggers."""
     global _trigger_thread, _trigger_stop_event
     
     if triggers is None:
-        triggers = [
-            (9, 43, "PKScreener", "w7-workflow-prod-scans-trigger.yml"),
-            (15, 30, "PKBrokers", "w1-workflow-history-data-parent.yml")
-        ]
+        triggers = get_workflow_triggers()
     
     stop_scheduled_workflow()   # ensure clean stop
     
@@ -1582,10 +1592,7 @@ def manual_trigger(update: Update, context: CallbackContext) -> None:
         return
     
     update.message.reply_text("🔄 Manually triggering production scans workflow...")
-    triggers = [
-            (9, 43, "PKScreener", "w7-workflow-prod-scans-trigger.yml"),
-            (15, 30, "PKBrokers", "w1-workflow-history-data-parent.yml")
-        ]
+    triggers = get_workflow_triggers()
     for hour, minute, repo, wf_name in triggers:
         logger.info(f"🕐 Trigger time {hour:02d}:{minute:02d} IST. Manually triggering – firing workflow {repo}/{wf_name}")
         success, response = trigger_prod_scans_workflow(repo=repo, workflow_name=wf_name)
