@@ -26,6 +26,7 @@ import os
 import pickle
 import unittest
 import pytest
+import tempfile
 from unittest.mock import patch, mock_open, MagicMock
 
 from PKDevTools.classes import Archiver
@@ -973,3 +974,29 @@ class TestDataFreshness(unittest.TestCase):
         self.assertFalse(is_fresh)
         self.assertEqual(missing_days, 5)
         mock_trigger.assert_called_once_with(5)
+
+def _series():
+    return {"index": ["2026-12-23"], "columns": ["open", "high", "low", "close", "volume"],
+            "data": [[1, 2, 0.5, 1.5, 100]]}
+            
+class TestLocalPickleIndexFilter(unittest.TestCase):
+    def _load(self, stock_codes):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = "stock_data_test.pkl"
+            with open(os.path.join(tmp, cache_file), "wb") as f:
+                pickle.dump({s: _series() for s in ["AAA", "BBB", "CCC", "12345"]}, f)
+            with patch("pkscreener.classes.AssetsManager.Archiver.get_user_data_dir", return_value=tmp), \
+                patch.object(PKAssetsManager, "_apply_fresh_ticks_to_data", side_effect=lambda d, stockCodes=None: d), \
+                patch.object(PKAssetsManager, "validate_data_freshness", return_value=(0, 0, None)):
+                result, loaded = PKAssetsManager.loadDataFromLocalPickle(
+                    {}, MagicMock(), False, "Y", ".NS", cache_file, False, stock_codes)
+        return result, loaded
+
+    def test_only_requested_symbols_are_loaded(self):
+        result, loaded = self._load(["AAA", "CCC", "MISSING"])
+        self.assertTrue(loaded)
+        self.assertEqual(sorted(result.keys()), ["AAA", "CCC"])
+
+    def test_no_filter_loads_everything_except_numeric_tokens(self):
+        result, _ = self._load(None)
+        self.assertEqual(sorted(result.keys()), ["AAA", "BBB", "CCC"])

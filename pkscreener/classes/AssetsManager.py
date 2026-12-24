@@ -2009,7 +2009,7 @@ class PKAssetsManager:
                 if code in stockDict:
                     filtered_stockDict[code] = stockDict[code]
             stockDict = filtered_stockDict
-            default_logger().debug(f"Filtered to {len(stockDict)} requested stocks")
+            default_logger().debug(f"Pre-loaded data narrowed to {len(stockDict)} requested stocks")
         
         # if downloadOnly or isTrading:
         #     # We don't want to download from local stale pkl file or stale file at server
@@ -2186,6 +2186,13 @@ class PKAssetsManager:
         # See if we need to save stock data
         stockDataLoaded = stockDataLoaded or (len(stockDict) > 0 and (len(stockDict) != initialLoadCount))
         leftOutStocks = list(set(stockCodes)-set(list(stockDict.keys())))
+        if leftOutStocks:
+            # Symbols that the index list (e.g. NSE F&O) asked for but the data source
+            # (pkbrokers pickle) does not contain. They can't be screened.
+            default_logger().warning(
+                f"{len(leftOutStocks)} of {len(stockCodes)} requested stocks have no data in the loaded cache "
+                f"and will be skipped: {sorted(leftOutStocks)}"
+            )
         # if len(leftOutStocks) > int(len(stockCodes)*0.05) and not PKAssetsManager.had_rate_limit_errors():
         #     # More than 5 % of stocks are still remaining
         #     stockDict, _ = PKAssetsManager.downloadLatestData(stockDict,configManager,leftOutStocks,exchangeSuffix=exchangeSuffix,downloadOnly=downloadOnly,numStocksPerIteration=len(leftOutStocks) if leftOutStocks is not None else 0)
@@ -2261,10 +2268,10 @@ class PKAssetsManager:
             listStockCodes_v2 = [code for code in listStockCodes if not str(code).isdigit()]
             listStockCodes = listStockCodes_v2
             # Apply stockCodes filter if provided
-            # if stockCodes and len(stockCodes) > 0:
-            #     listStockCodes_v3 = [code for code in listStockCodes if code in stockCodes]
-            #     listStockCodes = listStockCodes_v3
-            #     default_logger().debug(f"Filtered local pickle to {len(listStockCodes)} requested stocks")
+            if stockCodes and len(stockCodes) > 0:
+                requested = set(stockCodes)
+                listStockCodes = [code for code in listStockCodes if code in requested]
+                default_logger().debug(f"Filtered local pickle to {len(listStockCodes)} requested stocks")
             
             _mergeTimer = phase_timer("mergeLocalPickle")
             _mergeTimer.__enter__()
