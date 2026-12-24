@@ -1,94 +1,57 @@
+<div align="center">
+
 ![Title](https://raw.githubusercontent.com/pkjmesra/PKScreener/main/screenshots/logos/Logo8_1.png)
 
-# PKScreener (# 1 Stock screener/scanner for NSE India)
+# 📈 PKScreener
+
+### The open-source NSE stock screener — 40+ scanners, a Telegram bot, live alerts.
+
+**[⚡ Quick start](#-quick-start)** · **[🤖 Try the bot](https://t.me/nse_pkscreener_bot)** · **[📣 Alerts channel](https://t.me/PKScreener)** · **[💎 Plans](#-plans--access)** · **[📚 Docs](https://pkscreener.readthedocs.io/en/latest/)**
+
+</div>
+
 | [![MADE-IN-INDIA][MADE-IN-INDIA-badge]][MADE-IN-INDIA] | [![GitHub release (latest by date)][GitHub release (latest by date)-badge]][GitHub release (latest by date)] | [![Downloads][Downloads-badge]][Downloads] | ![latest download][Latest-Downloads-badge]  | [![Docker Pulls][Docker Pulls-badge]][Docker Status] |
 | :-------------: | :-----------------: | :-----------------: | :-----------------: | :-----------------: |
-| Platforms | [![Windows][Windows-badge]][Windows] | [![Linux(x64)][Linux-badge_x64]][Linux_x64] [![Linux(arm64)][Linux-badge_arm64]][Linux_arm64] | [![Mac OS(x64)][Mac OS-badge_x64]][Mac OS_x64] [![Mac OS(arm64)][Mac OS-badge_arm64]][Mac OS_arm64] | [![Docker Status][Docker Status-badge]][Docker Status] |
+| Platforms | [![Windows][Windows-badge]][Windows] | [![Linux(x64)][Linux-badge_x64]][Linux_x64] [![Linux(arm64)][Linux-badge_arm64]][Linux_arm64] | [![macOS][macOS-badge]][pypi] `pip install pkscreener` | [![Docker Status][Docker Status-badge]][Docker Status] |
 | Package / Docs | [![Documentation][Documentation-badge]][Documentation] [![OpenSSF Best Practices][OpenSSF-Badge]][OpenSSF-pkscreener]  | [![PyPI][pypi-badge]][pypi] | [![is wheel][wheel-badge]][pypi] | ![github license][github-license] |
 | Tests/Code-Quality | [![CodeFactor][Codefactor-badge]][Codefactor] | [![Coverage](https://coveralls.io/repos/github/pkjmesra/PKScreener/badge.svg?branch=main)](https://coveralls.io/github/pkjmesra/PKScreener?branch=main) | [![codecov][codecov-badge]][codecov] | [![After Market][After Market-badge]][After Market] |
 
-## 🚀 What is PKScreener?
 
-**PKScreener is India's #1 open-source stock screening and analysis platform for NSE traders and investors.**
+## 🚀 Why PKScreener?
 
-### ✨ Key Features at a Glance
+| 🎯 Scan | 📊 Analyse | 🤖 Predict | 📱 Get alerted |
+|:--|:--|:--|:--|
+| 40+ built-in scanners | RSI, MACD, CCI, ATR, TTM Squeeze | Next-day Nifty prediction | Telegram channel + on-demand bot |
+| VCP (Minervini), breakouts, reversals | Candle & chart patterns | ML signals (Lorentzian) | Scheduled and per-scan alerts |
+| Chain scanners with piped `>\|` steps | Volume, fair value, MF/FII data | Quick backtest, Growth of 10k | Morning-vs-close outcome analysis |
 
-| 🎯 **Smart Scanning** | 📊 **Technical Analysis** | 🤖 **AI-Powered** | 📱 **Telegram Integration** |
-|:------------------:|:---------------------:|:---------------:|:------------------------:|
-| 40+ built-in scanners | RSI, MACD, CCI, ATR | Nifty prediction | Real-time alerts |
-| VCP (Mark Minervini) | Chart pattern detection | ML-based signals | On-demand bot |
-| Custom piped scanners | Volume analysis | Trend forecasting | Scheduled scans |
+**Universes:** Nifty 50 → 500 · Midcap · Smallcap · Nifty All 2000 · F&O · IPOs (last 2 yrs) · selected NASDAQ indices.
 
-### 💹 Trading Signals & Analysis
+🆓 **Free & open source** · 🇮🇳 **Made in India** · 💻 **Windows · macOS · Linux · Docker** · 🔧 **Fully configurable**
 
-| **Buy Signals** | **Sell Signals** | **Momentum** | **Patterns** |
-|:---------------:|:----------------:|:------------:|:------------:|
-| Bullish crossovers | Bearish divergence | High RSI/MFI/CCI | Head & Shoulders |
-| Breakout detection | Death crossover | Volume breakouts | Double Top/Bottom |
-| Support bounces | 52-week lows | Momentum gainers | Cup & Handle |
-| Golden cross | Trend reversal | ATR expansion | Inside Bar |
+## ⚡ Quick start
 
-### 📈 Comprehensive Market Coverage
-
-| Telegram Alerts | Nifty AI Prediction | Scheduling Cron Jobs | On-Demand Telegram Bot | Backtesting / Growth of 10k|
-| :-------------: | :-----------------: | :------------------: | :--------------------: | :-----------: |
-| Nifty screening | Volume scanners | Breakout detection | Consolidating stocks | Reversal Signals |
-| Chart Patterns | CCI scanners | 2% scanners | Short-term bulls | NR4 / NR7 | Daily Releases |
-| Fair Value | Mutual funds, FII data | TTM Squeeze | Golden Crossover | Death Crossover|
-| RSI screening | MACD scanners | IPO Stocks | Momentum Gainers | Watchlist screening |
-| Stock Performance | 52Wk-H/L Breakouts | 10 days low breakouts | Aroon Crossover | Next Day Bullish Stocks|
-| Today's Breakouts | Breaking out now | Popular stocks by Mutual Funds / FIIs | Higher Highs | Lower Lows|
-| F&O Stocks screening | Live 5-EMA Index Scan | Logging | Telegram Channel | Early Breakouts |
-| ATR Cross | ATR Trailing Stops | Intraday Bid/Ask Build-up | Quick Backtest | Morning vs Day-close profit analysis |
-| Multiple period/duration support | Daily OHLCV | Intraday OHLCV | Auomated Software Updates| NASDAQ Index Support |
-| Nifty 50 | Nifty Next 50 | Nifty 100 | Nifty 200| Nifty 500 |
-| Nifty Smallcap 50 | Nifty Smallcap 250 | Nifty Midcap 50 | Nifty Midcap 100| Nifty Midcap 150 |
-| Nifty All 2000 | Nifty Newly Listed (IPOs in last 2 Year) | Nifty F&O Stocks | View Stock Performance| High Momentum(RSI,MFI,CCI) |
-| Intraday Monitor | Scanner pinning | Stock list Pinning | VCP (Volatility Contraction Pattern)| VCP  (Mark Minervini) |
-| Moving Average Signals | Candle-stick Patterns | Trendline Support Stocks | Bullish/Bearish Inside Bar | Volume Spread Analysis |
-| Narrow Range (NRx) Reversal | Lorentzian Classifier | PSAR and RSI reversal | Rising RSI | RSI MA Reversal |
-| Upcoming CA stocks | High Dividend Stocks | Fair Value Buy Opportunities | Shareholding by number of Mutual Funds/FIIs | Bullish for next day |
-
-### 🏆 Why Choose PKScreener?
-
-- **🆓 100% Free & Open Source** - No subscription fees for free tier, no hidden costs. High value in subscription tiers and real-time alerts for strong buy-sell signals.
-- **🇮🇳 Made in India** - Focused on NSE/BSE workflows, with selected NASDAQ index support
-- **⚡ Real-time Analysis** - Get live market data and instant alerts
-- **📱 Multi-platform** - Works on Windows, macOS, Linux, and Docker
-- **🤖 Telegram Bot** - Get alerts on your phone anytime, anywhere
-- **📈 Backtesting** - Validate strategies with historical data
-- **🔧 Highly Customizable** - Configure everything to match your trading style
-
-### A Python-based stock screener for NSE, India.
-
-**pkscreener** is an advanced stock screener to find potential breakout stocks from NSE and tell it's possible breakout values. It also helps to find the stocks which are consolidating and may breakout, or the particular chart patterns that you're looking specifically to make your decisions.
-pkscreener is totally customizable and it can screen stocks with the settings that you have provided.
-
-### How the projects fit together
-
-PKScreener is the user-facing application in a set of separately published Python projects:
-
-```text
-Trader / Telegram command
-          |
-          v
-PKScreener: CLI menus, scanners, results, backtests and bot handlers
-   |                  |                       |
-   v                  v                       v
-PKDevTools        PKNSETools               PKBrokers
-shared runtime    NSE/NASDAQ data tools    Kite Connect, ticks and candles
-and data provider                         (also integrated by PKDevTools)
+```bash
+pip install pkscreener   # TA-Lib is optional (falls back to pandas_ta_classic)
+pkscreener               # launch the menu
 ```
 
-| Project | Role in the application |
-|---|---|
-| [PKDevTools](https://github.com/pkjmesra/pkdevtools) | Shared logging, configuration/environment access, date and market-hours utilities, HTTP/cache helpers, Telegram/GitHub integration, and the `PKDataProvider` used by the screener. Its provider can read broker real-time candles when PKBrokers is available, then use local or remote cached data. |
-| [PKNSETools](https://github.com/pkjmesra/pknsetools) | NSE index constituents and market/data helpers, the direct NSE API wrapper, company and intraday data modules, Morningstar-derived data, and selected NASDAQ index support. PKScreener calls these modules for data and market features. |
-| [PKBrokers](https://github.com/pkjmesra/PKBrokers) | Zerodha Kite authentication, instruments, WebSocket ticks, candle aggregation/storage, and historical data. It also provides the standalone `pkkite` command and optional real-time data used through PKDevTools. |
+Docker: `docker run -it pkjmesra/pkscreener:latest` · Prebuilt binaries: badges above · More: [local install](#how-to-use-on-your-own-local-windowslinuxmacbook-laptop).
 
-These are separate repositories and PyPI packages, not Git submodules. A normal PKScreener install gets the published dependencies from `requirements.txt`; developers can check out the sibling repositories to work on their integration.
+## 🧩 How the projects fit
 
-You can get daily scan results/alerts at scheduled times by subscribing to the following Telegram channel:
+```text
+Telegram / CLI  →  PKScreener  →  PKDevTools (runtime, DB, data provider)
+                               →  PKNSETools (NSE/NASDAQ data)
+                               →  PKBrokers  (Kite ticks & candles)
+```
+
+Separate repos and PyPI packages (not submodules): [PKDevTools](https://github.com/pkjmesra/pkdevtools) · [PKNSETools](https://github.com/pkjmesra/pknsetools) · [PKBrokers](https://github.com/pkjmesra/PKBrokers). `pip install` pulls them in.
+
+## 📣 Join the community
+
+Daily scan results and alerts at scheduled times, plus discussion:
+
 |    Purpose     |                                                                                                                   Description/link                                                                                                                    | QR Code                                                                                                                                          |
 | :------------: | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Alerts Channel | https://t.me/PKScreener > You wil receive all the major alerts on this telegram channel. These alerts are sent for all major strategy scans daily around 9:30am-10:15am and then around 4pm. You will also receive the next day's market predictions. | <img src="https://raw.githubusercontent.com/pkjmesra/PKScreener/main/screenshots/Telegram_Channel_Prod.jpg" alt="Telegram Channel" width="500"/> |
@@ -96,26 +59,64 @@ You can get daily scan results/alerts at scheduled times by subscribing to the f
 
 ![telegram](https://raw.githubusercontent.com/pkjmesra/PKScreener/main/screenshots/telegram.png)
 
-## Receiving Scheduled Scan results
-If you would like to receive the scan results, please join the telegram channel and group above. 
-You may receive the following scan results:
-1. [![1. Next day Nifty/Market AI prediction](https://github.com/pkjmesra/PKScreener/actions/workflows/w4-workflow-prod-scans_1.yml/badge.svg)](https://github.com/pkjmesra/PKScreener/actions/workflows/w4-workflow-prod-scans_1.yml) by 4pm IST, Monday - Friday
-2. For all Nifty stocks at/by 9:45-10:15am and by 4pm IST, Monday - Friday
+## 🔔 Scheduled & on-demand results
 
-   * Certain selected but configurable alerts for specific scan types
-
-### Subscribed scan alerts (bot)
-- While the market is open the bot keeps a separate alert-monitor process running for every scan someone subscribed to. A watchdog checks it every minute, restarts it if it died and stops it after the close, so a subscription made before the open starts alerting at the open even if the bot was started much earlier. Its output goes to `subscription_monitor.log` in the user data directory, not the bot console.
-- The first alert of the day lists the stocks that match; after that only stocks that newly appear are sent. The already-alerted stocks are kept in `alerted_stocks_<date>.json` (user data directory), so a restarted monitor does not repeat them. That file is local: if the whole bot moves to a new machine mid-day, the first alert there can repeat the list.
-- At the open every subscribed user gets one message listing the alerts they have today (once per user per day, also across bot restarts; tracked in the `opennotices` table with a local file as fallback). Users who subscribe during market hours are not sent it.
-- A manual scan of a scan you already get alerts for says so instead of offering the plans again.
-
-## Receiving On-Demand Scan results
-Open [@nse_pkscreener_bot](https://t.me/nse_pkscreener_bot) in Telegram and send `/start` to open the interactive menu. Choose a scan category, index/universe, and scan option; send `/help` to see the commands currently available to the bot. Hosted bot availability and scan access can depend on the service and its configured subscriptions.
-
-You can also run `pkscreenerbot` locally or use the `pkbot` console entry point after installing the package. A self-hosted bot needs your own Telegram bot token and chat configuration; see [Creating your own Telegram channel](#creating-your-own-telegram-channel-to-receive-your-own-alerts) for the local environment-file setup.
+- **Channel:** join [t.me/PKScreener](https://t.me/PKScreener). Nifty AI prediction by 4pm IST, and scans for all Nifty stocks around 9:45-10:15am and 4pm, Mon-Fri. Discussion: [t.me/PKScreeners](https://t.me/PKScreeners).
+- **Bot:** open [@nse_pkscreener_bot](https://t.me/nse_pkscreener_bot), send `/start`, pick a category, universe and scan; `/help` lists commands. Self-host with `pkscreenerbot` / `pkbot` and your own Telegram token (see [your own channel](#creating-your-own-telegram-channel-to-receive-your-own-alerts)).
+- A manual scan of something you already get alerts for says so instead of re-offering plans.
 
 ![bot](https://raw.githubusercontent.com/pkjmesra/PKScreener/main/screenshots/bot.gif)
+
+## 💎 Plans & Access
+
+Log in the same way everywhere: **Telegram userID + OTP** (`/otp` on [@nse_pkscreener_bot](https://t.me/nse_pkscreener_bot)).
+
+| Plan | Price | Console (your laptop) | Bot |
+|---|---:|---|---|
+| **Free** | ₹ 0 | Basic scans | Basic scans |
+| One_Reg_Scan_Alerts_1_Day | ₹ 31 | All scans | Alerts + requests for **one** regular scan |
+| One_Piped_Scan_Alerts_1_Day | ₹ 40 | All scans | Alerts + requests for **one** piped scan |
+| All_Scans_1_Day | ₹ 130 | All scans | Any scans, any number |
+| All_Scans_1_Week | ₹ 600 | All scans | same, 7 days |
+| All_Scans_1_Month | ₹ 2000 | All scans | same, 30 days |
+| All_Scans_6_Months | ₹ 11000 | All scans | same, 182 days |
+| All_Scans_1_Year | ₹ 22000 | All scans | same, 365 days |
+
+Basic scans (`X_0`, `X_N`, `X_1_`) are always free. Single-scan plans hold exactly one scan; a second one needs an All_Scans plan. Auto-renew: one scan at ₹ 31 / ₹ 40 a day while your balance lasts, or any All_Scans plan.
+
+<details>
+<summary><b>🔒 How access is enforced</b></summary>
+
+- **Bot** ([`ScanEntitlements.py`](pkscreener/classes/ScanEntitlements.py)): every scan request is checked against *that* scan before it launches. A DB failure denies paid scans; basic scans still run. Uses only `DBManager`, so it behaves the same on Turso and local SQLite.
+- **Console:** the OTP opens a password-protected PDF (published hourly and after each purchase by workflow `w18` on the `SubData` branch). The PDF carries an **Ed25519-signed plan claim** (user, plan, expiry). The console rejects a missing, forged, other-user's or expired claim. A signature, not "encrypted details + key": anything the console can decrypt it could also forge.
+- **Setup:** `python -m PKDevTools.classes.PlanClaim keygen` → private key to the `PK_PLAN_SIGNING_KEY` secret, public key to `PK_PLAN_PUBLIC_KEY` (or `PUBLIC_KEY_B64`). Without a public key claims are not enforced.
+- **Fails closed:** a wrong OTP is rejected; the `USER_ID` env var no longer bypasses login; once enforced, `RUNNER` also needs `GITHUB_ACTIONS=true`.
+- **Honest limits:** an open-source console can be patched, so local checks deter rather than guarantee; the bot is the real gate. The PDF password is a 6-digit OTP in a public branch, so offline brute force is possible; longer OTPs are the next step.
+- Alert-balance purchases grant the matching subscription model (never a balance top-up, never a downgrade) so they also unlock the console; it lapses with the plan.
+
+</details>
+
+<details>
+<summary><b>🔔 Alerts, auto-renew and refunds</b></summary>
+
+- **Atomic:** charge + subscribe + plan record are one DB transaction: no charge without a subscription, no overdraft, no double charge.
+- **Monitor:** while the market is open one headless `-m` monitor runs per subscribed scan (a watchdog restarts it every minute and stops it after the close). The first alert lists all matches, later ones only newly appearing stocks. All_Scans runs the scans in `allScansCatalog` (`pkscreener.ini`; empty = every predefined piped scan on index 12).
+- **Open notice:** each subscriber gets one message at the open listing their alerts for the day.
+- **Auto-renew:** at the first open after a plan ends the same price is deducted from your alerts balance and the plan extends; if the balance is short it stops and you are told. Turn it off from the Subscriptions view.
+- **Refunds (once per charge):** stop a plan before any alert was sent → charge returned. After the close, one-day charges are returned if you got no alert at all that day. Longer All_Scans plans are not reversed at the close; stopping never refunds unused days. You are messaged with the reason and your balance.
+- **Intraday Monitor** button: owner anytime; others during NSE hours with an active alert plan.
+- **Test mode:** with `subscriptionsOwnerOnly = y` (default, `pkscreener.ini`) the plan UI is shown to `OWNER_USER` only; set `n` to open it to everyone.
+
+</details>
+
+<details>
+<summary><b>🗄️ Database: Turso or local SQLite</b></summary>
+
+- `dbProvider = turso` (default) → remote Turso DB. `dbProvider = sqlite` (or `PK_DB_PROVIDER=sqlite`, which wins) → your own SQLite file.
+- **SQLite file** (`PK_SQLITE_PATH`, default `results/Data/pkscreener_data.db`): downloaded from the `actions-data-download` branch if missing (stored zipped), created with the schema otherwise, re-uploaded zipped (debounced, after commits, on shutdown) when `GITHUB_TOKEN` is set. Zips over 50 MB (`PK_SQLITE_MAX_PART_MB`) are split into `.zip.001`… parts with a SHA-256 manifest. A local file always wins.
+- Tick/instrument/stock-data (`DB_TICKS`, `DB_TYPE`) belong to PKBrokers and are untouched.
+
+</details>
 
 ## Scanners
 
@@ -463,36 +464,6 @@ data assigned to them later, so they are recreated only when the kept data actua
 candle, or a monitor option needed stocks not loaded yet); otherwise they are reused. A new trading day or a
 different candle config triggers a normal load.
 
-Bot alert subscriptions (`SUBSCRIPTION_ENABLED=1`): users subscribe to a scan (single scans such as `X_12_9_2.5` or
-`X_12_23`, and piped scans such as `P_1_1_12`) from the bot. The charge (31, or 40 for piped scans) and the
-registration (and the plan record) are one atomic DB transaction, so a user without enough balance is never subscribed or charged and a double
-tap never charges twice. Subscriptions live in the remote DB (`alertsubscriptions`, `scannerjobs`, `alertssummary`),
-so they survive a bot restart. Packages (bot buttons; prices in `AlertSubscriptions.py`):
-
-| Package | Price | Covers |
-|---|---|---|
-| One_Regular_Scan_Alerts_1_Day | ₹ 31 | one regular scan, today |
-| One_Piped_Scan_Alerts_1_Day | ₹ 40 | one piped scan, today |
-| Auto-renew (credits) | ₹ 31 / ₹ 40 per day | one scan; one day's price is taken from the balance at each market open for as long as the balance lasts, then it stops and the user is told |
-| All_Scans_1_Day | ₹ 130 | every alert, 1 day |
-| All_Scans_1_Week | ₹ 600 | every alert, 7 days |
-| All_Scans_1_Month | ₹ 2000 | every alert, 30 days |
-| All_Scans_6_Months | ₹ 11000 | every alert, 182 days |
-| All_Scans_1_Year | ₹ 22000 | every alert, 365 days |
-
-**What each plan may do on the bot** ([ScanEntitlements.py](pkscreener/classes/ScanEntitlements.py)): basic scans (`X_0`, `X_N`, `X_1_`) are free for everyone, on the console and on the bot. For every other scan the bot checks the plan against *that* scan before launching it: `One_Reg_Scan_Alerts_1_Day` (₹ 31) and `One_Piped_Scan_Alerts_1_Day` (₹ 40) cover only the single scan subscribed to for the day, and a second scan (regular or piped) is refused until the user buys an All_Scans package; `All_Scans_*` (a package in `alertsubscriptions`, or a PKDevTools subscription model of ₹ 130 or more that has not expired) covers any number of regular and piped scans. A DB failure denies paid scans (basic ones still run). The checks use only `DBManager` methods, so they behave the same with Turso and with the local SQLite file (`dbProvider = sqlite`). Login stays the Telegram userID + OTP. Running scans locally on the console is gated by that login, not by the plan's scan.
-
-**Console login and the signed plan claim.** Console users still log in with the Telegram userID + OTP; the OTP opens the password-protected PDF the Sub Data workflow (`w18`, hourly and after every alert purchase) publishes on the `SubData` branch. That PDF now carries a *signed plan claim* (userid, plan value, valid-until, subscribed scans) in its document info (PKDevTools `PlanClaim`, Ed25519). The console verifies the signature with a public key, checks the userid and the expiry date, and refuses an edited, forged, missing, other-user's or expired claim (`ValidationResult.PlanInvalid`). It is a signature rather than "encrypted details plus the key" because anything the console can decrypt it could also forge; only the private key (CI secret `PK_PLAN_SIGNING_KEY`) can create a claim. One-time setup: run `python -m PKDevTools.classes.PlanClaim keygen`, store the private line as the `PK_PLAN_SIGNING_KEY` repository secret and put the public line in `PK_PLAN_PUBLIC_KEY` (or `PUBLIC_KEY_B64` in PKDevTools). Until a public key is configured, claims are not enforced (an openable PDF is enough, as before). Users who paid through the alerts balance (one scan, or an All_Scans package) get the matching subscription model from the alert tables when the workflow runs, so they get a PDF and can run any scan locally; the PDF disappears when the plan lapses. Needs a PKDevTools release containing `PlanClaim`. A user can still patch the open-source console, so local enforcement is a deterrent; the bot-side checks above are the real enforcement.
-
-**Intraday Monitor button**: shown (and usable) to `OWNER_USER` at any time, and to other users only during NSE trading hours while they hold an alert subscription valid today (one scan or an All_Scans package; the check is cached for a minute).
-
-**Auto-renew works with any package**: the package list shows one button per package; tapping an All_Scans package asks a follow-up, "Just this once" or "Renew automatically" (one scan + auto-renew is the credits plan above). At the first market open after the validity ends, the same price is deducted from the alerts balance and the package is extended by another term; if the balance is short it stops and the user is told. It can be turned off from the Subscriptions view (the package then runs to its end). The OTP reply's plan list (with the auto-renew explanation) is sent to `OWNER_USER` only while `subscriptionsOwnerOnly = y`. **Charges that bought no alert are reversed, once.** (1) If a user stops a subscription before any alert was sent to them since the charge, and it was their only subscription, the charge is returned. (2) After the close, a one-day charge (a one-scan day pass, an auto-renew day, All_Scans_1_Day) is returned if the user was sent no alert at all that day; a single alert on the day, for any of their subscriptions, keeps all of their charges for it. Longer All_Scans packages are not reversed at the close. A charge is reversed at most once: the DB guards it, so a settlement followed by the user stopping the plan (or the reverse) returns the money only the first time. Either way the user is messaged with the reason, their current alerts balance and the scans they remain subscribed to. The bot settles a couple of minutes after the close (`settleRefundsAndNotify`), and the daily reset settles first as well, so no reversal is lost if the bot is down (but users are only messaged when the bot does it). One-scan day passes are cleared by the daily reset; the All_Scans packages (stored under the scan id `ALL`) are kept by it until their last day, and an active package means single scans are never charged again. Stopping from the Subscriptions button never refunds unused days. "All scans" means the scans the alert monitor runs for package holders: every scan someone subscribed to individually, plus the catalog in `allScansCatalog` in `pkscreener.ini` (comma separated scan ids; empty = every predefined piped scan on index 12). Plans are stored in the PKDevTools `standingsubscriptions` table (needs a PKDevTools release with `DBManager.subscribeToScan`; older versions only offer the one-day single-scan pass). At
-market open (and at bot start during market hours) the bot starts one headless `-m` monitor for every scan that has
-a subscriber, read from the DB, and restarts it when a new scan is subscribed. When new stocks appear in a scan, every
-subscriber of that scan is sent the new stocks (grid and pinned monitor mode alike). The user's Telegram username
-and name are stored and kept up to date; `/otp` still produces the PDF-password OTP for users who have no paid
-subscription PDF. **Test mode:** while `subscriptionsOwnerOnly = y` (the default, in `pkscreener.ini`), the Subscriptions button, plan buttons, subscribe/stop and standing-plan listing are offered only to the bot's `OWNER_USER`; set `subscriptionsOwnerOnly = n` to open them to everyone (OTP/PDF login is unaffected). **Database:** `dbProvider = turso` (default) keeps users and subscriptions in the remote Turso DB; `dbProvider = sqlite` (or `PK_DB_PROVIDER=sqlite`, which wins) uses our own SQLite file instead. With `sqlite`, the file (`PK_SQLITE_PATH`, default `results/Data/pkscreener_data.db`) is downloaded from the `actions-data-download` branch if missing (stored there zipped as `pkscreener_data.db.zip` and unzipped after download), created with the schema if not there either, and re-uploaded there zipped (debounced, after committed transactions, and on shutdown) when `GITHUB_TOKEN` is set. A zip over 50MB (`PK_SQLITE_MAX_PART_MB`; GitHub rejects 100MB+ files) is split into `.zip.001`, `.002`... parts plus a `.zip.parts.json` manifest with a SHA-256, written last; downloads recombine and verify them. The local file wins whenever it exists. None of this touches the tick/instrument/stock-data path (`DB_TICKS`, `DB_TYPE` belong to PKBrokers).
-
 The generic scan workflow (`w8-workflow-alert-scan_generic.yml`) caches the raw executable keyed by
 release version (no gzip layer, no stale `restore-keys` fallback), so a cache hit skips the ~850MB download.
 
@@ -509,6 +480,8 @@ ruff check pkscreener test
 The main code is under `pkscreener/`, automated tests under `test/`, and user/developer documentation is in [`docs/`](docs/). Useful starting points are the [developer guide](docs/DEVELOPER_GUIDE.md), [architecture](docs/ARCHITECTURE.md), [scan workflows](docs/SCAN_WORKFLOWS.md), and [testing guide](docs/docs/book/src/TESTING.md).
 
 ### GitHub Actions
+
+**Release version sync:** `w1-workflow-build-matrix.yml` runs [`syncReleaseVersion.py`](.github/workflows/syncReleaseVersion.py), which writes the new version into this README and `pkscreener/release.md` and fails if a download link has another version or names an asset the build matrix does not produce (currently `pkscreenercli.exe`, `_x64.bin`, `_arm64.bin`; macOS = `pip install`). Run `python3 .github/workflows/syncReleaseVersion.py --check` locally. Re-enable the macOS matrix entries and you can link their `.run` files again.
 
 The workflows in [`.github/workflows/`](.github/workflows/) cover distinct hosted tasks: CI/lint and menu validation; cross-platform executable and PyPI builds; Docker and documentation deployment; scheduled or manually triggered scan/Telegram jobs; and market-data download, warm-up, publishing, and worker-pool jobs. The hosted data, alert, and bot workflows rely on repository secrets and are not required to run an ordinary local scan. Check the workflow's inputs and secrets before dispatching one.
 

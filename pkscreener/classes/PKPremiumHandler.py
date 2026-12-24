@@ -51,7 +51,7 @@ class PKPremiumHandler:
         #             findingPremium = False
         #     else:
         #         isPremium = True
-        return (PKPremiumHandler.showPremiumDemoOptions(mnu) == ValidationResult.Success) or ("RUNNER" in os.environ.keys()) if isPremium else (not isPremium)
+        return (PKPremiumHandler.showPremiumDemoOptions(mnu) == ValidationResult.Success) or PKUserRegistration.isTrustedRunner() if isPremium else (not isPremium)
     
     @classmethod
     def showPremiumDemoOptions(self,mnu):

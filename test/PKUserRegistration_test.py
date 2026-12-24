@@ -41,8 +41,9 @@ class TestPKUserRegistration(unittest.TestCase):
         self.mock_user_registration = PKUserRegistration()
         self.mock_user_registration.userID = self.mock_userID
         self.mock_user_registration.otp = self.mock_otp
+        PKUserRegistration._session = {"userID": None, "until": None}
 
-    @patch("os.environ", {"RUNNER": "True"})
+    @patch("os.environ", {"RUNNER": "True", "GITHUB_ACTIONS": "true"})
     def test_validateToken_runner_mode(self):
         """Test validateToken in RUNNER mode."""
         result, reason = PKUserRegistration.validateToken()
@@ -55,7 +56,8 @@ class TestPKUserRegistration(unittest.TestCase):
     @patch("time.sleep")
     def test_validateToken_success(self,mock_sleep, mock_tryFetchFromServer, mock_openFile, mock_removeSavedFile):
         """Test validateToken when the user has a valid token."""
-        result, reason = PKUserRegistration.validateToken()
+        with patch.object(PKUserRegistration, "verifyPlanClaim", return_value=None):
+            result, reason = PKUserRegistration.validateToken()
         self.assertTrue(result)
         self.assertEqual(reason, ValidationResult.Success)
 
@@ -143,7 +145,8 @@ class TestValidateTokenExtended(unittest.TestCase):
             mock_archiver.return_value = '/tmp'
             mock_pikey_open.return_value = True
             
-            result, reason = PKUserRegistration.validateToken()
+            with patch.object(PKUserRegistration, "verifyPlanClaim", return_value=None):
+                result, reason = PKUserRegistration.validateToken()
             
             self.assertTrue(result)
             self.assertEqual(reason, ValidationResult.Success)
@@ -319,3 +322,56 @@ class TestPlanClaimVerification:
 def PC_issue(private, uid, until):
     from PKDevTools.classes import PlanClaim as PC
     return PC.issue(uid, 130, until, ["ALL"], privateKey=private)
+
+
+class TestLoginLoopholes(unittest.TestCase):
+    """Console login cannot be bypassed with a wrong OTP or a hand-set environment variable."""
+
+    def setUp(self):
+        PKUserRegistration._session = {"userID": None, "until": None}
+        reg = PKUserRegistration()
+        reg.userID, reg.otp, reg.plan = 4242, "111111", None
+
+    def tearDown(self):
+        PKUserRegistration._session = {"userID": None, "until": None}
+
+    @patch("PKDevTools.classes.Pikey.PKPikey.removeSavedFile")
+    @patch("pkscreener.classes.Utility.tools.tryFetchFromServer", return_value=MagicMock(status_code=200, content=b"pdf"))
+    @patch("PKDevTools.classes.Pikey.PKPikey.openFile", return_value=False)
+    @patch("builtins.open", create=True)
+    @patch("PKDevTools.classes.Archiver.get_user_data_dir", return_value="/tmp")
+    def test_wrong_otp_is_rejected(self, *_):
+        with patch.dict("os.environ", {}, clear=False):
+            os_env = __import__("os").environ
+            os_env.pop("RUNNER", None)
+            result, reason = PKUserRegistration.validateToken()
+        self.assertFalse(result)
+        self.assertEqual(reason, ValidationResult.BadOTP)
+
+    def test_hand_set_user_id_env_var_no_longer_grants_access(self):
+        with patch.dict("os.environ", {"USER_ID": "4242"}, clear=False), \
+             patch("PKDevTools.classes.Pikey.PKPikey.removeSavedFile"), \
+             patch("pkscreener.classes.Utility.tools.tryFetchFromServer", return_value=MagicMock(status_code=404)), \
+             patch("pkscreener.classes.PKUserRegistration.sleep"):
+            __import__("os").environ.pop("RUNNER", None)
+            result, _ = PKUserRegistration.validateToken()
+        self.assertFalse(result)
+
+    def test_session_cache_is_per_user_and_expires(self):
+        PKUserRegistration._session = {"userID": "4242", "until": "2999-01-01"}
+        self.assertTrue(PKUserRegistration.sessionValidated())
+        PKUserRegistration._session = {"userID": "4242", "until": "2000-01-01"}
+        self.assertFalse(PKUserRegistration.sessionValidated())
+        PKUserRegistration._session = {"userID": "1", "until": None}
+        self.assertFalse(PKUserRegistration.sessionValidated())
+
+    def test_bare_runner_needs_github_actions_once_claims_are_enforced(self):
+        pc = pytest.importorskip("PKDevTools.classes.PlanClaim")
+        with patch.object(pc, "publicKey", return_value="somekey"):
+            with patch.dict("os.environ", {"RUNNER": "1"}, clear=False):
+                __import__("os").environ.pop("GITHUB_ACTIONS", None)
+                self.assertFalse(PKUserRegistration.isTrustedRunner())
+            with patch.dict("os.environ", {"RUNNER": "1", "GITHUB_ACTIONS": "true"}, clear=False):
+                self.assertTrue(PKUserRegistration.isTrustedRunner())
+        with patch.object(pc, "publicKey", return_value=""), patch.dict("os.environ", {"RUNNER": "1"}, clear=False):
+            self.assertTrue(PKUserRegistration.isTrustedRunner())  # not enforced yet: legacy behaviour
