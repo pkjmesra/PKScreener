@@ -258,8 +258,8 @@ jobs:
         Tel_Phone_Number='$Tel_Phone_Number'
         TEL_SESSION_DATA='$TEL_SESSION_DATA'
         SUBSCRIPTION_ENABLED='$SUBSCRIPTION_ENABLED'
-        PK_PLAN_PUBLIC_KEY= '$PK_PLAN_PUBLIC_KEY'
-        PK_PLAN_SIGNING_KEY= '$PK_PLAN_SIGNING_KEY'
+        PK_PLAN_PUBLIC_KEY='$PK_PLAN_PUBLIC_KEY'
+        PK_PLAN_SIGNING_KEY='$PK_PLAN_SIGNING_KEY'
         EOF
         
         echo "Created .env.dev file with secrets (values quoted)"
