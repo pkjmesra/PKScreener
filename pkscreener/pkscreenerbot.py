@@ -1454,6 +1454,7 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
         menuText = f"You have been added to receive the alerts for <b>{what}</b> ({AlertSubs.PLAN_LABELS[plan]}). ₹ {requiredBalance} was deducted; your balance is now <b>₹ {balance}</b>. {validity} Thank you for trusting PKScreener!"
         if autoRenew and plan != AlertSubs.CREDITS:
             menuText = f"{menuText}\n<b>Auto-renew is on</b>: when this validity ends, ₹ {requiredBalance} will be deducted from your alerts balance at the next market open and the package continues. If your balance is short it stops and you will be told. You can turn it off from the Subscriptions button."
+        markNotifiedIfMarketOpen(user.id)
         ensureSubscriptionMonitor(scanId, user)
     elif status == AlertSubs.ALREADY_SUBSCRIBED:
         menuText = f"You are already subscribed to <b>{what}</b> (or a package that covers it) ! Alerts will be delivered as and when they are raised during market hours on a market-open day. <b>You need to subscribe every morning for any specific alert.</b>"
@@ -1572,6 +1573,77 @@ def inSubscriptionWindow():
     return (not PKDateUtilities.isTodayHoliday()[0]) and opens <= now <= closes
 
 
+def _spawnSubscriptionMonitor(options):
+    """
+    Start the alert monitor as its own process, in its own session, with its output going to a
+    log file (``subscription_monitor.log`` in the user data dir) instead of the bot's console.
+    """
+    from subprocess import Popen, DEVNULL
+    from PKDevTools.classes import Archiver
+    logFile = open(os.path.join(Archiver.get_user_data_dir(), "subscription_monitor.log"), "ab")
+    try:
+        return Popen(subscriptionMonitorArgs(options), stdin=DEVNULL, stdout=logFile, stderr=logFile,
+                     start_new_session=(os.name != "nt"))
+    finally:
+        logFile.close()  # the child keeps its own copy of the descriptor
+
+
+def _openNoticeLedger(dbManager=None):
+    from PKDevTools.classes import Archiver
+    return AlertSubs.OpenNoticeLedger(dbManager or DBManager(), PKDateUtilities.currentDateTime().strftime("%Y-%m-%d"),
+                                      localDir=Archiver.get_user_data_dir())
+
+
+def markNotifiedIfMarketOpen(userId):
+    """Someone who subscribes while the market is open was just told what they get: no open-of-day notice."""
+    try:
+        if isInMarketHours():
+            _openNoticeLedger().mark(userId)
+    except Exception as e: # pragma: no cover
+        logger.error(e)
+
+
+def sendMarketOpenNoticesOncePerDay(dbManager):
+    """At the open, tell each subscribed user which alerts they have today. Once per user per day, restart-safe."""
+    try:
+        if isInMarketHours():
+            AlertSubs.sendMarketOpenNotices(dbManager, _openNoticeLedger(dbManager))
+    except Exception as e: # pragma: no cover
+        logger.error(e)
+
+
+watchdog_started = False
+WATCHDOG_INTERVAL_SECONDS = 60
+
+
+def subscriptionMonitorWatchdog(stop_event=None, interval=WATCHDOG_INTERVAL_SECONDS):
+    """
+    Keep the alert monitor alive for the whole bot life: every ``interval`` seconds start it if the
+    market is open and it is not running (it also restarts one that crashed), and stop it after the
+    close. The one-shot timer this replaces never armed if the bot was started before ~7:45 IST.
+    """
+    stop_event = stop_event or threading.Event()
+    while not stop_event.is_set():
+        try:
+            launchSubscriptionMonitor()
+        except Exception as e: # pragma: no cover
+            logger.error(e)
+        stop_event.wait(interval)
+
+
+def startSubscriptionWatchdog():
+    """Start the watchdog thread once (daemon: it ends with the bot); the monitor is terminated at exit."""
+    global watchdog_started
+    if watchdog_started or not AlertSubs.isSubscriptionEnabled():
+        return False
+    watchdog_started = True
+    import atexit
+    atexit.register(lambda: subscription_monitor_proc is not None and subscription_monitor_proc.poll() is None
+                    and subscription_monitor_proc.terminate())
+    threading.Thread(target=subscriptionMonitorWatchdog, name="subscription-monitor-watchdog", daemon=True).start()
+    return True
+
+
 def launchSubscriptionMonitor(force=False):
     """
     (Re)start the monitor that watches every scan that has a subscriber, as read from the DB
@@ -1588,6 +1660,7 @@ def launchSubscriptionMonitor(force=False):
             return False
         dbManager = DBManager()
         activateStandingPlansOncePerDay(dbManager)
+        sendMarketOpenNoticesOncePerDay(dbManager)
         options = sorted(set(AlertSubs.activeScanOptions(dbManager).values()))
         if len(options) == 0:
             return False
@@ -1596,8 +1669,7 @@ def launchSubscriptionMonitor(force=False):
             return True
         if running:
             subscription_monitor_proc.terminate()
-        from subprocess import Popen
-        subscription_monitor_proc = Popen(subscriptionMonitorArgs(options))
+        subscription_monitor_proc = _spawnSubscriptionMonitor(options)
         subscription_monitor_options = options
         logger.info(f"Subscription monitor launched for {len(options)} scan(s)")
         return True
@@ -2794,6 +2866,10 @@ def sendSubscriptionOption(update: Update, context: CallbackContext, scanId):
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
     reply_markup = {"inline_keyboard": AlertSubs.planButtons(scanId)}
     if is_subscription_enabled and alertSubscriptionsAvailable(user):
+        if len(str(scanId).strip()) > 0 and not str(scanId).startswith("B") \
+                and AlertSubs.isUserSubscribedToScan(DBManager(), user.id, scanId):
+            context.bot.send_message(chat_id=user.id, text=AlertSubs.alreadySubscribedText(scanId), parse_mode="HTML")
+            return
         message = f"🔴 <b>Please check your current alerts, balance and subscriptions using /OTP before subscribing for alerts</b>.🔴 Would you like automated alerts for <b>{scanId}</b> during market hours (NSE - IST timezone)? Pick a package below: this one scan for a day, auto-renew daily from your alerts balance for as long as it lasts (no need to subscribe afresh every morning), or one of the All_Scans packages (every alert for a day, week, month, 6 months or a year). 🔴 The charge is deducted from your alerts balance when you pick a plan!🔴"
         if len(str(scanId).strip()) > 0 and not str(scanId).startswith("B"):
             context.bot.send_message(
@@ -3633,6 +3709,7 @@ def runpkscreenerbot(availability=True) -> None:
     if bot_available:
         # Run the intraday monitor
         initializeIntradayTimer()
+        startSubscriptionWatchdog()
         scheduleEndOfDaySettlement()
         loadRegisteredUsers()
         start_scheduled_workflow()

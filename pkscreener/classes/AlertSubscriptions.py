@@ -522,3 +522,130 @@ def notifySubscribers(dbManager, scanId, message, sender=None):
         except Exception as e:  # pragma: no cover
             default_logger().debug(e, exc_info=True)
     return sent
+
+
+def isUserSubscribedToScan(dbManager, userId, scanId):
+    """
+    True if this user already gets alerts for the scan today: subscribed to it directly, or holding
+    an all-scans package. A DB failure answers False (the user is then simply offered the plans).
+    """
+    try:
+        uid = str(int(userId))
+        scanId = canonicalScanId(scanId)
+        for candidate in (scanId, ALL_SCANS_ID):
+            if uid in {str(u).strip() for u in (dbManager.usersForScannerJobId(candidate) or [])}:
+                return True
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
+    return False
+
+
+def alreadySubscribedText(scanId):
+    return (f"✅ You are already subscribed to alerts for <b>{canonicalScanId(scanId)}</b> today, so there is "
+            "nothing more to buy. New stocks matching this scan are sent to you here as they appear during market hours. "
+            "The list above is the current result.")
+
+
+def subscriptionsByUser(dbManager):
+    """{userId: [scanId, ...]} of everyone with an active subscription; "ALL" means an all-scans package."""
+    byUser = {}
+    for job in dbManager.scannerJobsWithActiveUsers() or []:
+        scanId = canonicalScanId(job.scannerId)
+        for u in job.userIds:
+            u = str(u).strip()
+            if u.lstrip("-").isdigit() and scanId:
+                byUser.setdefault(u, [])
+                if scanId not in byUser[u]:
+                    byUser[u].append(scanId)
+    return byUser
+
+
+def marketOpenNoticeText(scanIds):
+    names = ", ".join(f"<b>{_scanName(x)}</b>" for x in scanIds)
+    return (f"🔔 The market is open. Today you will receive alerts for: {names}.\n"
+            "New stocks matching these scans are sent to you here as they appear during market hours.")
+
+
+class OpenNoticeLedger:
+    """
+    Remembers which users were told at today's open which alerts they have, so a bot restart (or a
+    second bot instance) does not tell them twice. Kept in the DB (table ``opennotices``) so it
+    survives a restart on a new runner; a local file is the fallback if the DB is unreachable.
+    A user who subscribes while the market is already open is marked too: they were just told.
+    """
+    TABLE = "opennotices"
+
+    def __init__(self, dbManager, day, localDir=None):
+        self.db, self.day, self.localDir = dbManager, str(day), localDir
+        self._tableReady = False
+
+    def _localFile(self):
+        import os
+        return os.path.join(self.localDir, f"open_notices_{self.day}.txt") if self.localDir else None
+
+    def _ensureTable(self):
+        if not self._tableReady:
+            self.db.execute_query(
+                f"CREATE TABLE IF NOT EXISTS {self.TABLE} (userId INTEGER, day TEXT, PRIMARY KEY (userId, day))",
+                commit=True)
+            self._tableReady = True
+
+    def _localIds(self):
+        path = self._localFile()
+        try:
+            with open(path) as f:
+                return {x.strip() for x in f if x.strip()}
+        except Exception:
+            return set()
+
+    def notified(self):
+        """Set of user id strings already told today."""
+        ids = self._localIds() if self._localFile() else set()
+        try:
+            self._ensureTable()
+            result = self.db.execute_query(f"SELECT userId FROM {self.TABLE} WHERE day = ?", (self.day,))
+            ids |= {str(r[0]) for r in (result.fetchall() if result else [])}
+        except Exception as e:
+            default_logger().debug(e, exc_info=True)
+        return ids
+
+    def mark(self, userId):
+        """Record the user as told; returns True if this call recorded it (False if it already was)."""
+        uid = str(int(userId))
+        if uid in self.notified():
+            return False
+        try:
+            self._ensureTable()
+            self.db.execute_query(f"INSERT OR IGNORE INTO {self.TABLE} (userId, day) VALUES (?, ?)",
+                                  (int(uid), self.day), commit=True)
+        except Exception as e:
+            default_logger().debug(e, exc_info=True)
+        path = self._localFile()
+        if path:
+            try:
+                with open(path, "a") as f:
+                    f.write(uid + "\n")
+            except Exception as e:  # pragma: no cover
+                default_logger().debug(e, exc_info=True)
+        return True
+
+
+def sendMarketOpenNotices(dbManager, ledger, sender=None):
+    """
+    Tell every subscribed user, once today, which alerts they have. Each user is marked BEFORE the
+    message is sent: if the process dies in between they miss one notice rather than get two.
+    Returns the user ids notified.
+    """
+    if sender is None:
+        from PKDevTools.classes.Telegram import send_message as sender
+    sent = []
+    done = ledger.notified()
+    for userId, scanIds in sorted(subscriptionsByUser(dbManager).items()):
+        if userId in done or not ledger.mark(userId):
+            continue
+        try:
+            sender(message=marketOpenNoticeText(scanIds), userID=int(userId), parse_type="HTML")
+            sent.append(userId)
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+    return sent

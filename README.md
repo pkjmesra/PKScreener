@@ -104,6 +104,12 @@ You may receive the following scan results:
 
    * Certain selected but configurable alerts for specific scan types
 
+### Subscribed scan alerts (bot)
+- While the market is open the bot keeps a separate alert-monitor process running for every scan someone subscribed to. A watchdog checks it every minute, restarts it if it died and stops it after the close, so a subscription made before the open starts alerting at the open even if the bot was started much earlier. Its output goes to `subscription_monitor.log` in the user data directory, not the bot console.
+- The first alert of the day lists the stocks that match; after that only stocks that newly appear are sent. The already-alerted stocks are kept in `alerted_stocks_<date>.json` (user data directory), so a restarted monitor does not repeat them. That file is local: if the whole bot moves to a new machine mid-day, the first alert there can repeat the list.
+- At the open every subscribed user gets one message listing the alerts they have today (once per user per day, also across bot restarts; tracked in the `opennotices` table with a local file as fallback). Users who subscribe during market hours are not sent it.
+- A manual scan of a scan you already get alerts for says so instead of offering the plans again.
+
 ## Receiving On-Demand Scan results
 Open [@nse_pkscreener_bot](https://t.me/nse_pkscreener_bot) in Telegram and send `/start` to open the interactive menu. Choose a scan category, index/universe, and scan option; send `/help` to see the commands currently available to the bot. Hosted bot availability and scan access can depend on the service and its configured subscriptions.
 

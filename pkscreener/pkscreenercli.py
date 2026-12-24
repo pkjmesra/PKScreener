@@ -1015,7 +1015,7 @@ class ApplicationRunner:
             self.result_stocks = self.plain_results.index
         
         if self.args.monitor is not None:
-            MarketMonitor().saveMonitorResultStocks(self.plain_results)
+            MarketMonitor().saveMonitorResultStocks(self.plain_results, screenOptions=monitor_option_org)
             if self.results is not None and len(monitor_option_org) > 0:
                 chosen_menu = self.args.pipedtitle if self.args.pipedtitle is not None else update_menu_hierarchy()
                 if self.db_timestamp is None:

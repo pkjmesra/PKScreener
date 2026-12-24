@@ -182,7 +182,45 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
     # Result Management
     # ========================================================================
     
-    def saveMonitorResultStocks(self, results_df):
+    @staticmethod
+    def _alertedStocksFile():
+        """Today's file of already-alerted stocks (one per day, so yesterday's never suppresses today's)."""
+        from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+        day = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
+        return os.path.join(Archiver.get_user_data_dir(), f"alerted_stocks_{day}.json")
+
+    def _loadAlertedStocks(self, key):
+        """Stocks already alerted today for this scan, read back after a monitor restart."""
+        try:
+            import json
+            with open(self._alertedStocksFile(), "r") as f:
+                return [str(x) for x in json.load(f).get(key, [])]
+        except Exception:
+            return []
+
+    def _persistAlertedStocks(self, key):
+        """Write this scan's alerted stocks to disk so a restarted monitor does not alert them again."""
+        try:
+            import glob
+            import json
+            path = self._alertedStocksFile()
+            try:
+                with open(path, "r") as f:
+                    data = json.load(f)
+            except Exception:
+                data = {}
+            data[key] = list(self.alertedStocks.get(key, []))
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, path)
+            for old in glob.glob(os.path.join(os.path.dirname(path), "alerted_stocks_*.json")):
+                if os.path.abspath(old) != os.path.abspath(path):
+                    os.remove(old)
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+
+    def saveMonitorResultStocks(self, results_df, screenOptions=None):
         """
         Save and track stock results for alert detection.
         
@@ -191,14 +229,20 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         
         Args:
             results_df: DataFrame of screening results
+            screenOptions: the scan these results belong to. When given, the stocks
+                already alerted today are kept per scan (not per rotating slot, which
+                ``currentMonitorOption`` has already advanced by now) and persisted,
+                so a monitor restart does not repeat the same list.
         """
+        persist = screenOptions is not None
+        key = str(screenOptions) if persist else str(self.monitorIndex)
         try:
             # Ensure alert storage exists for current monitor
-            if len(self.alertedStocks.keys()) < self.monitorIndex + 1:
-                self.alertedStocks[str(self.monitorIndex)] = []
+            if key not in self.alertedStocks:
+                self.alertedStocks[key] = self._loadAlertedStocks(key) if persist else []
             
             self.alertStocks = []
-            lastSavedResults = self.monitorResultStocks.get(str(self.monitorIndex), "")
+            lastSavedResults = self.monitorResultStocks.get(key, "")
             lastSavedResults = lastSavedResults.split(",") if lastSavedResults else []
         except:
             lastSavedResults = []
@@ -211,11 +255,10 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
             prevOutput_results = ",".join(prevOutput_results.index)
         
         # Preserve previous results if current is empty
-        if (len(self.monitorResultStocks.keys()) > self.monitorIndex and
-            str(self.monitorIndex) in self.monitorResultStocks.keys() and
-            len(self.monitorResultStocks[str(self.monitorIndex)]) > 0 and
+        if (key in self.monitorResultStocks.keys() and
+            len(self.monitorResultStocks[key]) > 0 and
             prevOutput_results == "NONE"):
-            prevOutput_results = self.monitorResultStocks[str(self.monitorIndex)]
+            prevOutput_results = self.monitorResultStocks[key]
         
         # Detect newly added stocks
         addedStocks = list(set(prevOutput_results.split(',')) - set(lastSavedResults))
@@ -223,16 +266,18 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
             self.alertStocks = addedStocks
         
         # Filter out already alerted stocks
-        diffAlerts = list(set(self.alertStocks) - set(self.alertedStocks[str(self.monitorIndex)]))
+        diffAlerts = list(set(self.alertStocks) - set(self.alertedStocks[key]))
         if len(diffAlerts) > 0:
             self.alertStocks = diffAlerts
-            self.alertedStocks[str(self.monitorIndex)].extend(diffAlerts)
+            self.alertedStocks[key].extend(diffAlerts)
+            if persist:
+                self._persistAlertedStocks(key)
         else:
             self.alertStocks = []
         
         # Update saved results
         if len(addedStocks) > 0:
-            self.monitorResultStocks[str(self.monitorIndex)] = prevOutput_results
+            self.monitorResultStocks[key] = prevOutput_results
     
     # ========================================================================
     # Display Refresh
