@@ -382,13 +382,14 @@ def test_callback_pattern_matches_every_button():
 def test_plan_buttons_fit_telegram_limit_roundtrip_and_show_prices():
     for scan in ("X_12_23", "X_12_9_2.5", "P_1_2_14", "P_1_20_4"):
         rows = A.planButtons(scan)
-        assert len(rows) == len(A.PLANS) == 7
+        assert len(rows) == len(A.PLANS) + len(A.ALL_SCANS_PLANS) == 12  # each package also with auto-renew
         for row in rows:
             data = row[0]["callback_data"]
             assert len(data.encode()) <= 64
             assert A.parseSubscribeCallback(data) is not None
     texts = [r[0]["text"] for r in A.planButtons("X_12_23")]
     assert "₹ 31/day" in texts[1] and any("All_Scans_1_Year - ₹ 22000" in t for t in texts)
+    assert sum(r[0]["callback_data"].startswith("SUBR") for r in A.planButtons("X_12_23")) == 5
     assert "₹ 40" in A.planButtons("P_1_2_14")[0][0]["text"]
 
 
@@ -417,7 +418,7 @@ def test_end_of_subscription_notices():
 
 
 def test_activate_without_plan_support_is_a_noop():
-    assert A.activateStandingSubscriptions(object()) == {"restored": [], "expired": [], "lapsed": []}
+    assert A.activateStandingSubscriptions(object()) == {"restored": [], "expired": [], "lapsed": [], "renewed": []}
 
 
 def test_activate_delegates_with_charge():
@@ -583,3 +584,66 @@ def test_config_manager_defaults():
     from pkscreener.classes import ConfigManager
     cm = ConfigManager.tools()
     assert cm.subscriptionsOwnerOnly in (True, False) and cm.dbProvider in ("turso", "sqlite")
+
+
+# ---------- auto-renew with any package ----------
+
+@pytest.mark.parametrize("data,expected", [
+    ("SUBRA1D_ALL", (A.ALL_1D, "ALL", True)),
+    ("SUBRA1M_ALL", (A.ALL_1M, "ALL", True)),
+    ("SUBRA1Y_ALL", (A.ALL_1Y, "ALL", True)),
+    ("SUBA1M_ALL", (A.ALL_1M, "ALL", False)),
+    ("SUB_X_12_23", (A.DAILY, "X_12_23", False)),
+    ("SUBC_X_12_23", (A.CREDITS, "X_12_23", True)),  # one scan + auto-renew is the credits plan
+    ("NAR_ALL", None),
+])
+def test_parse_subscribe_request_with_auto_renew(data, expected):
+    assert A.parseSubscribeRequest(data) == expected
+
+
+def test_auto_renew_buttons_match_the_handler_pattern_and_price():
+    import re
+    rows = A.planButtons("X_12_23")
+    renew = [r[0] for r in rows if r[0]["callback_data"].startswith("SUBR")]
+    assert len(renew) == 5
+    for b in renew:
+        assert re.match(A.CALLBACK_PATTERN, b["callback_data"]) and len(b["callback_data"].encode()) <= 64
+        plan, scan, auto = A.parseSubscribeRequest(b["callback_data"])
+        assert auto and scan == "ALL" and f"₹ {A.priceForScan('x', plan)}" in b["text"]
+    assert not re.match(A.CALLBACK_PATTERN, "NAR_ALL")
+
+
+def test_otp_reply_text_mentions_auto_renew():
+    text = A.autoRenewText()
+    assert "Auto-renew" in text and "All_Scans" in text and "₹ 31" in text
+
+
+def test_describe_and_notices_for_auto_renew():
+    line = A.describePlan({"scannerId": "ALL", "plan": A.ALL_1M, "validUntil": "2027-01-23", "price": 2000, "autoRenew": True})
+    assert "renews itself for ₹ 2000" in line
+    assert "renews" not in A.describePlan({"scannerId": "ALL", "plan": A.ALL_1M, "validUntil": "2027-01-23", "price": 2000})
+    (uid, text), = A.endOfSubscriptionNotices({"renewed": [(5, "ALL", 2000.0)]})
+    assert uid == 5 and "renewed" in text and "2000" in text
+
+
+def test_auto_renew_refused_on_old_pkdevtools():
+    class Old:
+        pass
+    assert A.subscribeUser(Old(), 1, "X_12_23", plan=A.DAILY, autoRenew=True) == (A.ERROR, 0)
+
+
+@needs_plans
+def test_auto_renew_package_renews_when_validity_ends_and_stops_when_balance_is_short(db, fresh_plan_schema):
+    if "autoRenew" not in DBManager.subscribeToScan.__code__.co_varnames:
+        pytest.skip("installed PKDevTools predates auto-renew")
+    from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+    fund(db, 3, 5000)
+    assert A.subscribeUser(db, 3, "x", plan=A.ALL_1W, autoRenew=True) == (A.SUBSCRIBED, 4400)
+    assert db.standingSubscriptions(3)[0]["autoRenew"] is True
+    db.resetScannerJobs()
+    day_after = PKDateUtilities.YmdStringFromDate(n=7)
+    out = db.restoreStandingSubscriptions(today=day_after)
+    assert out["renewed"] == [(3, "ALL", 600)] and balance_of(db, 3) == 3800
+    db.execute_query("UPDATE alertsubscriptions SET balance = 100 WHERE userId = 3", commit=True)
+    out = db.restoreStandingSubscriptions(today=PKDateUtilities.YmdStringFromDate(n=14))
+    assert out["lapsed"] == [(3, "ALL")] and balance_of(db, 3) == 100

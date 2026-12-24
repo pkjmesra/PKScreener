@@ -1141,6 +1141,29 @@ def addNewButtonsToReplyMarkup(reply_markup, buttonKeyTextDict={}):
     return InlineKeyboardMarkup(keyboard)
 
 
+def stopAutoRenew(update: Update, context: CallbackContext):
+    """Turn auto-renew off for a package; it then simply runs to the end of its validity."""
+    query = update.callback_query
+    if query is None:
+        return START_ROUTES
+    user = query.from_user
+    try:
+        query.answer(text="Processing your request...", show_alert=False)
+    except Exception as e:
+        logger.error(f"Error answering callback query: {e}")
+    if not alertSubscriptionsAvailable(user):
+        start(update, context)
+        return START_ROUTES
+    scanId = str(query.data).upper().replace(AlertSubs.STOP_AUTO_RENEW_PREFIX, "", 1)
+    done = bool(DBManager().setAutoRenew(user.id, scanId, False)) if hasattr(DBManager, "setAutoRenew") else False
+    menuText = (f"Auto-renew is now off for <b>{'all scans' if scanId == AlertSubs.ALL_SCANS_ID else scanId}</b>. "
+                "Your alerts continue until the end of the current validity and nothing more will be charged."
+                if done else "We could not change auto-renew for that plan. Please try again later.")
+    editMessageText(query=query, editedText=sanitiseTexts(f"{menuText}\nClick /start if you want to restart the session."),
+                    reply_markup=default_markup(user=user))
+    return START_ROUTES
+
+
 def cancelAlertSubscription(update: Update, context: CallbackContext):
     """
     Cancel a user's alert subscription for a specific scanner.
@@ -1283,13 +1306,16 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
         userText = f"<b>UserID</b> : <code>{user.id}</code>"
         try:
             if is_subscription_enabled:
-                subscriptionModelNames = "\n<pre>Following basic and premium subscription models are available. Premium subscription allows for unlimited premium scans:\n"
-                for name, value in PKUserSusbscriptions().subscriptionKeyValuePairs.items():
-                    if name == PKSubscriptionModel.No_Subscription.name:
-                        subscriptionModelNames = f"{subscriptionModelNames}\n₹ {str(value).ljust(6)}: {name} (Only Basic Scans are free)\n"
-                    else:
-                        subscriptionModelNames = f"{subscriptionModelNames}\n₹ {str(value).ljust(6)}: {name}"
-                subscriptionModelNames = f"{subscriptionModelNames}</pre>\nPlease pay to subscribe:\n1. Using UPI(India) to <a href='https://tinyurl.com/v7h3t233'>PKScreener@APL</a> or\n2. Proudly <a href='https://github.com/sponsors/pkjmesra?frequency=recurring&sponsor=pkjmesra&cache={int(time() / 86400)}'><b>sponsor</b></a>\nPlease send\n/check UPI_UTR_HERE_After_Making_Payment to share transaction reference number to automatically enable subscription after making payment via UPI\n. If it is not auto-enabled, please drop a message to @ItsOnlyPK on Telegram after paying to enable subscription manually."
+                # Test mode: the package/plan details are sent to OWNER_USER only.
+                if alertSubscriptionsAvailable(user):
+                    subscriptionModelNames = "\n<pre>Following basic and premium subscription models are available. Premium subscription allows for unlimited premium scans:\n"
+                    for name, value in PKUserSusbscriptions().subscriptionKeyValuePairs.items():
+                        if name == PKSubscriptionModel.No_Subscription.name:
+                            subscriptionModelNames = f"{subscriptionModelNames}\n₹ {str(value).ljust(6)}: {name} (Only Basic Scans are free)\n"
+                        else:
+                            subscriptionModelNames = f"{subscriptionModelNames}\n₹ {str(value).ljust(6)}: {name}"
+                    subscriptionModelNames = f"{subscriptionModelNames}{AlertSubs.autoRenewText()}"
+                    subscriptionModelNames = f"{subscriptionModelNames}</pre>\nPlease pay to subscribe:\n1. Using UPI(India) to <a href='https://tinyurl.com/v7h3t233'>PKScreener@APL</a> or\n2. Proudly <a href='https://github.com/sponsors/pkjmesra?frequency=recurring&sponsor=pkjmesra&cache={int(time() / 86400)}'><b>sponsor</b></a>\nPlease send\n/check UPI_UTR_HERE_After_Making_Payment to share transaction reference number to automatically enable subscription after making payment via UPI\n. If it is not auto-enabled, please drop a message to @ItsOnlyPK on Telegram after paying to enable subscription manually."
 
                 subscriptionModelName = PKUserSusbscriptions().subscriptionValueKeyPairs[subsModel]
                 if subscriptionModelName != PKSubscriptionModel.No_Subscription.name:
@@ -1318,6 +1344,10 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
             for scannerJob in dict.fromkeys(stoppable):
                 if len(scannerJob) > 0:
                     buttonDict[f"CAN_{scannerJob}"] = f"Stop {scannerJob} 🔔"
+            if hasattr(dbManager, "standingSubscriptions"):
+                for p in dbManager.standingSubscriptions(user.id):
+                    if p.get("autoRenew") and p.get("plan") != AlertSubs.CREDITS:
+                        buttonDict[f"{AlertSubs.STOP_AUTO_RENEW_PREFIX}{p['scannerId']}"] = f"Stop auto-renew {AlertSubs.describePlan(p).split(' - ')[0]}"
             if buttonDict:
                 reply_markup = addNewButtonsToReplyMarkup(reply_markup, buttonDict)
 
@@ -1363,11 +1393,11 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
             query.answer(text="Processing your request...", show_alert=False)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
-    parsed = AlertSubs.parseSubscribeCallback(query.data)
+    parsed = AlertSubs.parseSubscribeRequest(query.data)
     if parsed is None:
         start(update, context)
         return START_ROUTES
-    plan, scanId = parsed
+    plan, scanId, autoRenew = parsed
     sendAnalytics(str(query.data).upper(),user.id)
     global bot_available
     if not bot_available:
@@ -1400,7 +1430,8 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
     # Charge and register atomically: never subscribes without enough balance.
     status, balance = AlertSubs.subscribeUser(
         dbManager, user.id, scanId, requiredBalance, plan=plan,
-        chargedFor=AlertSubs.firstChargeDay() if plan == AlertSubs.CREDITS else None)
+        chargedFor=AlertSubs.firstChargeDay() if plan == AlertSubs.CREDITS else None,
+        autoRenew=autoRenew)
     if status == AlertSubs.SUBSCRIBED:
         validity = {
             AlertSubs.DAILY: "It is valid only for today during Market Hours and resets right after that. <b>You will need to re-subscribe if you need it on the next market open day</b>.",
@@ -1412,6 +1443,8 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
             AlertSubs.CREDITS: f"It renews automatically: ₹ {requiredBalance} is taken from your alerts balance on each market day, for as long as the balance lasts. You will be told when it stops. Stop it any time from the Subscriptions button.",
         }[plan]
         menuText = f"You have been added to receive the alerts for <b>{what}</b> ({AlertSubs.PLAN_LABELS[plan]}). ₹ {requiredBalance} was deducted; your balance is now <b>₹ {balance}</b>. {validity} Thank you for trusting PKScreener!"
+        if autoRenew and plan != AlertSubs.CREDITS:
+            menuText = f"{menuText}\n<b>Auto-renew is on</b>: when this validity ends, ₹ {requiredBalance} will be deducted from your alerts balance at the next market open and the package continues. If your balance is short it stops and you will be told. You can turn it off from the Subscriptions button."
         ensureSubscriptionMonitor(scanId, user)
     elif status == AlertSubs.ALREADY_SUBSCRIBED:
         menuText = f"You are already subscribed to <b>{what}</b> (or a package that covers it) ! Alerts will be delivered as and when they are raised during market hours on a market-open day. <b>You need to subscribe every morning for any specific alert.</b>"
@@ -3503,6 +3536,7 @@ def runpkscreenerbot(availability=True) -> None:
                 CallbackQueryHandler(subscribeToScannerAlerts, pattern=AlertSubs.CALLBACK_PATTERN),
                 CallbackQueryHandler(viewSubscriptionOptions, pattern="^" + str("VS_")),
                 CallbackQueryHandler(cancelAlertSubscription, pattern="^" + str("CAN_")),
+                CallbackQueryHandler(stopAutoRenew, pattern="^" + AlertSubs.STOP_AUTO_RENEW_PREFIX),
                 CallbackQueryHandler(handleHousekeeping, pattern="^" + str("CHSK_")),
                 # CallbackQueryHandler(Level2, pattern="^" + str("CG_")),
                 CallbackQueryHandler(end, pattern="^" + str("CZ") + "$"),

@@ -68,7 +68,17 @@ PLAN_CALLBACK_PREFIX = (
     ("SUBA1D_", ALL_1D), ("SUBA1W_", ALL_1W), ("SUBA1M_", ALL_1M), ("SUBA6M_", ALL_6M), ("SUBA1Y_", ALL_1Y),
     ("SUBC_", CREDITS), ("SUB_", DAILY),
 )
-CALLBACK_PATTERN = "^SUB(C|A1D|A1W|A1M|A6M|A1Y)?_"
+# The same buttons with auto-renew: "SUBR" + the package code (SUBRA1M_ALL). One scan + auto-renew is CREDITS.
+AUTO_RENEW_CALLBACK_PREFIX = tuple((f"SUBR{prefix[3:]}", plan) for prefix, plan in PLAN_CALLBACK_PREFIX[:5])
+STOP_AUTO_RENEW_PREFIX = "NAR_"
+CALLBACK_PATTERN = "^SUB(C|R?A1D|R?A1W|R?A1M|R?A6M|R?A1Y)?_"
+
+
+def autoRenewText():
+    """Lines for the plans list in the bot's OTP reply explaining auto-renew."""
+    return ("\n\nAuto-renew : one scan renewed daily (₹ 31 / ₹ 40 a day) for as long as your alerts balance lasts."
+            "\nAny All_Scans package can also be bought with auto-renew: when its validity ends, the same price is "
+            "deducted from your alerts balance and the package continues; if the balance is short it stops and you are told.\n")
 
 
 def isAllScansPlan(plan):
@@ -168,13 +178,21 @@ def priceForScan(scanId, plan=DAILY):
     return PRICE_PIPED_SCAN if isPipedScan(scanId) else PRICE_SINGLE_SCAN
 
 
-def parseSubscribeCallback(data):
-    """(plan, scanId) from a button's callback_data such as ``SUBM_X_12_23``; None if it is not one."""
+def parseSubscribeRequest(data):
+    """(plan, scanId, autoRenew) from a button's callback_data such as ``SUBRA1M_ALL``; None if not one."""
     text = str(data or "").strip().upper()
-    for prefix, plan in PLAN_CALLBACK_PREFIX:
-        if text.startswith(prefix):
-            return plan, (ALL_SCANS_ID if plan in ALL_SCANS_PLANS else canonicalScanId(text[len(prefix):]))
+    for autoRenew, prefixes in ((True, AUTO_RENEW_CALLBACK_PREFIX), (False, PLAN_CALLBACK_PREFIX)):
+        for prefix, plan in prefixes:
+            if text.startswith(prefix):
+                scanId = ALL_SCANS_ID if plan in ALL_SCANS_PLANS else canonicalScanId(text[len(prefix):])
+                return plan, scanId, autoRenew or plan == CREDITS
     return None
+
+
+def parseSubscribeCallback(data):
+    """(plan, scanId) from a button's callback_data such as ``SUBA1M_ALL``; None if it is not one."""
+    request = parseSubscribeRequest(data)
+    return None if request is None else request[:2]
 
 
 def planButtons(scanId):
@@ -188,6 +206,8 @@ def planButtons(scanId):
         suffix = "/day" if plan == CREDITS else ""
         callback = f"{prefixes[plan]}{ALL_SCANS_ID if plan in ALL_SCANS_PLANS else scanId}"
         rows.append([{"text": f"{label} - ₹ {price}{suffix}", "callback_data": callback}])
+        if plan in ALL_SCANS_PLANS:  # the same package that renews itself when its validity ends
+            rows.append([{"text": f"{label} + auto-renew - ₹ {price}", "callback_data": f"SUBR{callback[3:]}"}])
     return rows
 
 
@@ -213,10 +233,10 @@ def describePlan(sub):
     name = "All scans" if plan in ALL_SCANS_PLANS else scanId
     if plan == CREDITS:
         detail = f"auto-renews daily at ₹ {sub.get('price') or 0:g} while your balance lasts"
-    elif plan == DAILY or (plan == ALL_1D):
-        detail = "today only"
     else:
-        detail = f"{PLAN_LABELS[plan]}, until {sub.get('validUntil')}"
+        detail = "today only" if plan in (DAILY, ALL_1D) else f"{PLAN_LABELS[plan]}, until {sub.get('validUntil')}"
+        if sub.get("autoRenew"):
+            detail = f"{detail}; renews itself for ₹ {sub.get('price') or 0:g} while your balance lasts"
     return f"{name} - {detail}"
 
 
@@ -226,7 +246,7 @@ def activateStandingSubscriptions(dbManager):
     credits), charging each credits subscription its one day. Idempotent within a day.
     Returns {"restored": [...], "expired": [...], "lapsed": [...]} of (userId, scanId).
     """
-    empty = {"restored": [], "expired": [], "lapsed": []}
+    empty = {"restored": [], "expired": [], "lapsed": [], "renewed": []}
     if not hasattr(dbManager, "restoreStandingSubscriptions"):
         return empty  # PKDevTools older than the plans feature: daily subscriptions only
     try:
@@ -243,6 +263,9 @@ def endOfSubscriptionNotices(outcome):
         scanId = "all scans" if scanId == ALL_SCANS_ID else scanId
         notices.append((userId, f"Your auto-renewing alert for <b>{scanId}</b> has stopped because your alerts balance "
                                 f"is too low to pay for today. Top up (/OTP shows your balance) and subscribe again to resume."))
+    for userId, scanId, price in outcome.get("renewed", []):
+        scanId = "all scans" if scanId == ALL_SCANS_ID else scanId
+        notices.append((userId, f"Your alert plan for <b>{scanId}</b> has renewed: ₹ {price:g} was deducted from your alerts balance."))
     for userId, scanId in outcome.get("expired", []):
         scanId = "all scans" if scanId == ALL_SCANS_ID else scanId
         notices.append((userId, f"Your alert plan for <b>{scanId}</b> has ended. Subscribe again to keep receiving alerts."))
@@ -329,7 +352,7 @@ def syncUserProfile(dbManager, user):
         return False
 
 
-def subscribeUser(dbManager, userId, scanId, price=None, plan=DAILY, chargedFor=None):
+def subscribeUser(dbManager, userId, scanId, price=None, plan=DAILY, chargedFor=None, autoRenew=False):
     """
     Subscribe a user to a scan under a plan and charge for it.
 
@@ -347,12 +370,13 @@ def subscribeUser(dbManager, userId, scanId, price=None, plan=DAILY, chargedFor=
         return ERROR, 0
     if hasattr(dbManager, "subscribeToScan"):
         try:
-            return dbManager.subscribeToScan(int(userId), scanId, price, plan, chargedFor=chargedFor)
+            extra = {"autoRenew": True} if autoRenew else {}  # older PKDevTools has no auto-renew
+            return dbManager.subscribeToScan(int(userId), scanId, price, plan, chargedFor=chargedFor, **extra)
         except Exception as e:  # pragma: no cover
             default_logger().debug(e, exc_info=True)
             return ERROR, 0
-    if plan != DAILY:
-        return ERROR, 0  # multi-day plans need the newer PKDevTools
+    if plan != DAILY or autoRenew:
+        return ERROR, 0  # packages and auto-renew need the newer PKDevTools
     return _subscribeDailyLegacy(dbManager, userId, scanId, price)
 
 
