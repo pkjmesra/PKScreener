@@ -375,3 +375,35 @@ class TestLoginLoopholes(unittest.TestCase):
                 self.assertTrue(PKUserRegistration.isTrustedRunner())
         with patch.object(pc, "publicKey", return_value=""), patch.dict("os.environ", {"RUNNER": "1"}, clear=False):
             self.assertTrue(PKUserRegistration.isTrustedRunner())  # not enforced yet: legacy behaviour
+
+
+class TestFreeLoginIsNotPremium(unittest.TestCase):
+    def setUp(self):
+        self.reg = PKUserRegistration()
+
+    def test_has_paid_plan(self):
+        self.reg.plan = None  # claims not enforced: legacy, a valid login means premium
+        self.assertTrue(PKUserRegistration.hasPaidPlan())
+        self.reg.plan = {"m": 0}  # free user's claim: identity only
+        self.assertFalse(PKUserRegistration.hasPaidPlan())
+        self.reg.plan = {"m": 31}
+        self.assertTrue(PKUserRegistration.hasPaidPlan())
+        self.reg.plan = None
+
+    def test_free_login_does_not_unlock_premium_menu(self):
+        from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+        self.reg.plan = {"m": 0}
+        with patch("pkscreener.classes.PKUserRegistration.PKUserRegistration.validateToken", return_value=(True, ValidationResult.Success)), \
+             patch("pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen"), \
+             patch("pkscreener.classes.PKPremiumHandler.PKEnvironment") as env, \
+             patch("pkscreener.classes.PKPremiumHandler.OutputControls"), \
+             patch("pkscreener.classes.PKPremiumHandler.menus"), \
+             patch("builtins.input", return_value=""), \
+             patch("pkscreener.classes.PKPremiumHandler.PKDemoHandler.demoForMenu"), \
+             patch("pkscreener.classes.PKPremiumHandler.sys.exit", side_effect=SystemExit):
+            env.return_value.SUBSCRIPTION_ENABLED = "1"
+            with patch("pkscreener.classes.PKPremiumHandler.OutputControls") as oc:
+                oc.return_value.takeUserInput.return_value = "1"
+                with self.assertRaises(SystemExit):
+                    PKPremiumHandler.showPremiumDemoOptions(MagicMock(menuText="x"))
+        self.reg.plan = None

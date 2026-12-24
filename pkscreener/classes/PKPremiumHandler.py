@@ -58,7 +58,7 @@ class PKPremiumHandler:
         from pkscreener.classes import Utility, ConsoleUtility
         result, reason = PKUserRegistration.validateToken()
         ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
-        if result and reason == ValidationResult.Success:
+        if result and reason == ValidationResult.Success and PKUserRegistration.hasPaidPlan():
             return reason
         elif not result and reason == ValidationResult.BadOTP:
             return PKUserRegistration.login(trialCount=1)

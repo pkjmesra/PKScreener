@@ -507,8 +507,9 @@ def registerUser(user, forceFetch=False, query=None):
             username=user.username,
             validityIntervalInSeconds=otpInterval,
         )
-        if not is_subscription_enabled or str(pdfOtp).strip() not in ("", "0"):
-            otpValue = pdfOtp
+        # The OTP is the PDF's password: if the PDF could not be published, an OTP taken from the DB
+        # can never open it, so do not hand one out (the user is told to retry instead).
+        otpValue = pdfOtp
         # Let's try and download the PDF ourselves for upto 30 seconds
         trial_attempt = 0
         max_trial = 3

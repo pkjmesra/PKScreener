@@ -191,6 +191,16 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         return True
 
     @classmethod
+    def hasPaidPlan(self):
+        """
+        Logged in is not the same as paid. With claims enforced, premium needs a verified claim of
+        a paid plan (value > 0): a free user's claim (0) only proves who they are. Without claim
+        enforcement (no public key / older PKDevTools) a validated login keeps meaning premium.
+        """
+        plan = PKUserRegistration().plan
+        return plan is None or int(plan.get("m", 0) or 0) > 0
+
+    @classmethod
     def verifyPlanClaim(self):
         """
         Check the signed plan claim inside the (already opened) user PDF. Returns None when the
