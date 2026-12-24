@@ -335,13 +335,6 @@ class PKLocalCache(SingletonMixin, metaclass=SingletonType):
         super(PKLocalCache, self).__init__()
         self.registeredIDs = []
 
-# Enable logging
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
-)
-# set higher logging level for httpx to avoid all GET and POST requests being logged
-logging.getLogger("httpx").setLevel(logging.WARNING)
-
 logger = default_logger()
 
 # # State definitions for top level conversation
@@ -370,6 +363,8 @@ QR_CODE_PAYMENT_LINK = "upi://pay?pa=PKSCREENER@APL&pn=PKSCREENER&tn=undefined&a
 
 # Menu configuration constants
 TOP_LEVEL_SCANNER_MENUS = ["X", "B","DV", "P"]
+# Main-screen buttons: the scanners plus the Intraday Monitor ("MI_<index>")
+TOP_LEVEL_BUTTON_MENUS = TOP_LEVEL_SCANNER_MENUS + ["MI"]
 TOP_LEVEL_SCANNER_SKIP_MENUS = ["M", "MI", "S", "F", "G", "C", "T", "D", "I", "E", "U", "L", "Z", "P"]
 TOP_LEVEL_MARKUP_SKIP_MENUS = TOP_LEVEL_SCANNER_SKIP_MENUS[:len(TOP_LEVEL_SCANNER_SKIP_MENUS)-1]
 TOP_LEVEL_MARKUP_SKIP_MENUS.extend(["X","P","B"])
@@ -432,9 +427,18 @@ class PKLocalCache(SingletonMixin, metaclass=SingletonType):
 
 
 # Enable logging
+class _SkipHandledPKLogs(logging.Filter):
+    """The "pkscreener" logger has its own handlers; skip its records on the root handler
+    so that bot messages are not printed twice."""
+    def filter(self, record):
+        return not (record.name.startswith("pkscreener") and logging.getLogger("pkscreener").handlers)
+
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
+for _rootHandler in logging.getLogger().handlers:
+    _rootHandler.addFilter(_SkipHandledPKLogs())
 # set higher logging level for httpx to avoid all GET and POST requests being logged
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -890,10 +894,26 @@ def removeMonitorFile():
     while index < configManager.maxDashboardWidgetsPerRow * configManager.maxNumResultRowsInMonitor:
         try:
             os.remove(f"{filePath}_{index}.txt")
+        except FileNotFoundError:
+            pass  # nothing to clean up, e.g. on the first launch of the day
         except Exception as e: # pragma: no cover
             logger.error(e)
-            pass
         index += 1
+
+
+def _spawnLoggedProcess(args, logFileName):
+    """
+    Start a child process whose stdout/stderr go to ``logFileName`` in the user data dir,
+    so that its logs and progress bars never mix with the bot's console output.
+    """
+    from subprocess import Popen, DEVNULL
+    from PKDevTools.classes import Archiver
+    logFile = open(os.path.join(Archiver.get_user_data_dir(), logFileName), "ab")
+    try:
+        return Popen(args, stdin=DEVNULL, stdout=logFile, stderr=logFile,
+                     start_new_session=(os.name != "nt"))
+    finally:
+        logFile.close()  # the child keeps its own copy of the descriptor
 
 
 def launchIntradayMonitor():
@@ -946,7 +966,7 @@ def launchIntradayMonitor():
                 appArgs.append("-l")
             else:
                 appArgs.append("-p")
-            monitor_proc = Popen(appArgs)
+            monitor_proc = _spawnLoggedProcess(appArgs, "intraday_monitor.log")
             logger.info(f"{launcher} -a Y -m 'X' -p --telegram launched")
         else:
             result_outputs = "Intraday Monitor is already running/launching, but the results are being prepared. Try again in the next few seconds."
@@ -1402,6 +1422,12 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
             query.answer(text="Processing your request...", show_alert=False)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
+    choice = AlertSubs.parseRenewChoiceRequest(query.data)
+    if choice is not None:
+        # An All_Scans package was tapped: ask once whether it should renew itself
+        editMessageText(query=query, editedText=AlertSubs.renewChoiceText(*choice),
+                        reply_markup={"inline_keyboard": AlertSubs.renewChoiceButtons(*choice)})
+        return START_ROUTES
     parsed = AlertSubs.parseSubscribeRequest(query.data)
     if parsed is None:
         start(update, context)
@@ -1979,7 +2005,7 @@ def XScanners(update: Update, context: CallbackContext) -> str:
             logger.error(f"Error answering callback query: {e}")
     data = str(query.data).upper().replace("C", "")
     sendAnalytics(str(query.data).upper(),user.id)
-    if data[0:2] not in TOP_LEVEL_SCANNER_MENUS:
+    if data[0:2] not in TOP_LEVEL_BUTTON_MENUS:
         # Someone is trying to send commands we do not support
         return start(update, context)
     global bot_available
@@ -1995,6 +2021,8 @@ def XScanners(update: Update, context: CallbackContext) -> str:
         return START_ROUTES
     ########################### Intraday Monitor ##############################
     if data.startswith("MI"): # Intraday monitor
+        if not canUseIntradayMonitor(user):
+            return start(update, context)
         monitorIndex = int(data.split("_")[1])
         result_outputs, filePath = launchIntradayMonitor()
         if filePath is not None:
@@ -2590,6 +2618,24 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     return START_ROUTES
 
 
+def canUseIntradayMonitor(user):
+    """
+    The Intraday Monitor is for OWNER_USER at any time, and for a user holding an alert
+    subscription valid today, during NSE trading hours.
+    """
+    if user is None:
+        return False
+    if getattr(user, "username", None) == OWNER_USER:
+        return True
+    try:
+        if not (PKDateUtilities.isTradingTime() and not PKDateUtilities.isTodayHoliday()[0]):
+            return False
+        return alertSubscriptionsAvailable(user) and AlertSubs.hasActiveSubscription(DBManager(), user.id)
+    except Exception as e: # pragma: no cover
+        logger.debug(e)
+        return False
+
+
 def default_markup(user=None, monitorIndex=0):
     """
     Generate the default inline keyboard markup for the bot.
@@ -2606,7 +2652,7 @@ def default_markup(user=None, monitorIndex=0):
             asList=True,
             renderStyle=MenuRenderStyle.STANDALONE,
         )
-    if (PKDateUtilities.isTradingTime() and not PKDateUtilities.isTodayHoliday()[0]) or ("PKDevTools_Default_Log_Level" in os.environ.keys()) or sys.argv[0].endswith(".py"):
+    if canUseIntradayMonitor(user):
         mns.append(menu().create(f"MI_{monitorIndex}", "👩‍💻 🚀 Intraday Monitor", 2))
     hskMenus = []
     if user is not None and user.username == OWNER_USER:
@@ -2626,7 +2672,7 @@ def default_markup(user=None, monitorIndex=0):
     # https://emojidb.org/otp-emojis
     iconDict = {"X": "🕵️‍♂️ 🔍 ", "B": "📈 🎯 ", "P": "🧨 💥 ", "MI": "", "DV": "", "VS": "🔔 📣 ", "start": "🟢 🏁 ", "HS": "🕵️‍♂️ ", "otp": "🔐 "}
     for mnu in mns:
-        if mnu.menuKey[0:2] in TOP_LEVEL_SCANNER_MENUS:
+        if mnu.menuKey[0:2] in TOP_LEVEL_BUTTON_MENUS:
             rowIndex += 1
             inlineMenus.append(
                 InlineKeyboardButton(

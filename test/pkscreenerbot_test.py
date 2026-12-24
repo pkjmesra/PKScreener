@@ -482,3 +482,85 @@ class TestProdScansTriggerTimeConfig(unittest.TestCase):
             triggers = bot.get_workflow_triggers()
         self.assertEqual(triggers[0][:2], (10, 15))
         self.assertEqual(triggers[0][3], "w7-workflow-prod-scans-trigger.yml")
+
+
+class TestSpawnLoggedProcess(unittest.TestCase):
+    """Child monitors must not write to the bot's console."""
+
+    def test_output_goes_to_log_file_not_console(self):
+        import tempfile
+        import pkscreener.pkscreenerbot as bot
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("PKDevTools.classes.Archiver.get_user_data_dir", return_value=tmp):
+            proc = bot._spawnLoggedProcess(
+                [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
+                "child.log")
+            proc.wait(timeout=20)
+            with open(os.path.join(tmp, "child.log")) as f:
+                content = f.read()
+        self.assertIn("out", content)
+        self.assertIn("err", content)
+
+
+class TestRemoveMonitorFile(unittest.TestCase):
+    def test_missing_files_are_not_logged_as_errors(self):
+        import tempfile
+        import pkscreener.pkscreenerbot as bot
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("PKDevTools.classes.Archiver.get_user_data_dir", return_value=tmp), \
+             patch.object(bot.configManager, "getConfig"), \
+             patch.object(bot.logger, "error") as err:
+            bot.removeMonitorFile()
+        err.assert_not_called()
+
+    def test_existing_file_is_removed(self):
+        import tempfile
+        import pkscreener.pkscreenerbot as bot
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("PKDevTools.classes.Archiver.get_user_data_dir", return_value=tmp), \
+             patch.object(bot.configManager, "getConfig"):
+            f = os.path.join(tmp, "monitor_outputs_0.txt")
+            open(f, "w").close()
+            bot.removeMonitorFile()
+            self.assertFalse(os.path.exists(f))
+
+
+class TestIntradayMonitorButton(unittest.TestCase):
+    def _can_use(self, username, trading=True, subscribed=True, available=True):
+        import pkscreener.pkscreenerbot as bot
+        user = MagicMock()
+        user.username = username
+        user.id = 42
+        with patch.object(bot, "alertSubscriptionsAvailable", return_value=available), \
+             patch.object(bot, "DBManager", MagicMock()), \
+             patch.object(bot.PKDateUtilities, "isTradingTime", return_value=trading), \
+             patch.object(bot.PKDateUtilities, "isTodayHoliday", return_value=(False, "")), \
+             patch.object(bot.AlertSubs, "hasActiveSubscription", return_value=subscribed):
+            return bot.canUseIntradayMonitor(user)
+
+    def test_owner_always(self):
+        import pkscreener.pkscreenerbot as bot
+        self.assertTrue(self._can_use(bot.OWNER_USER, trading=False, subscribed=False))
+
+    def test_subscriber_during_market_hours(self):
+        self.assertTrue(self._can_use("someone"))
+
+    def test_subscriber_outside_market_hours_is_denied(self):
+        self.assertFalse(self._can_use("someone", trading=False))
+
+    def test_user_without_valid_subscription_is_denied(self):
+        self.assertFalse(self._can_use("someone", subscribed=False))
+
+    def test_subscriptions_unavailable_is_denied(self):
+        self.assertFalse(self._can_use("someone", available=False))
+
+    def test_button_shown_to_owner_only_when_allowed(self):
+        import pkscreener.pkscreenerbot as bot
+        user = MagicMock()
+        user.username = "someone"
+        for allowed in (True, False):
+            with patch.object(bot, "canUseIntradayMonitor", return_value=allowed), \
+                 patch.object(bot, "alertSubscriptionsAvailable", return_value=False):
+                markup = bot.default_markup(user=user)
+            keys = [b.callback_data for row in markup.inline_keyboard for b in row]
+            self.assertEqual("CMI_0" in keys, allowed)

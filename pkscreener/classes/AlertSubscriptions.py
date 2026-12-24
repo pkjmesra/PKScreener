@@ -71,7 +71,8 @@ PLAN_CALLBACK_PREFIX = (
 # The same buttons with auto-renew: "SUBR" + the package code (SUBRA1M_ALL). One scan + auto-renew is CREDITS.
 AUTO_RENEW_CALLBACK_PREFIX = tuple((f"SUBR{prefix[3:]}", plan) for prefix, plan in PLAN_CALLBACK_PREFIX[:5])
 STOP_AUTO_RENEW_PREFIX = "NAR_"
-CALLBACK_PATTERN = "^SUB(C|R?A1D|R?A1W|R?A1M|R?A6M|R?A1Y)?_"
+# SUBQ + package code (SUBQA1M_ALL) asks "one-time or auto-renew?" for that All_Scans package
+CALLBACK_PATTERN = "^SUB(C|[RQ]?A1D|[RQ]?A1W|[RQ]?A1M|[RQ]?A6M|[RQ]?A1Y)?_"
 
 
 def autoRenewText():
@@ -208,8 +209,19 @@ def parseSubscribeCallback(data):
     return None if request is None else request[:2]
 
 
+def parseRenewChoiceRequest(data):
+    """(plan, scanId) from ``SUBQA1M_ALL`` (an All_Scans package was tapped, renewal not chosen yet); else None."""
+    text = str(data or "").strip().upper()
+    if not text.startswith("SUBQ"):
+        return None
+    return parseSubscribeCallback(f"SUB{text[4:]}")
+
+
 def planButtons(scanId):
-    """Inline keyboard rows offering every package, with its price (one-scan prices follow the scan)."""
+    """
+    Inline keyboard rows offering every package, with its price (one-scan prices follow the scan).
+    An All_Scans package opens a short follow-up (``renewChoiceButtons``) instead of a second row.
+    """
     prefixes = {plan: prefix for prefix, plan in PLAN_CALLBACK_PREFIX}
     scanId = canonicalScanId(scanId)
     rows = []
@@ -218,10 +230,29 @@ def planButtons(scanId):
         label = PACKAGE_NAMES.get(plan) or PLAN_LABELS[plan]
         suffix = "/day" if plan == CREDITS else ""
         callback = f"{prefixes[plan]}{ALL_SCANS_ID if plan in ALL_SCANS_PLANS else scanId}"
+        if plan in ALL_SCANS_PLANS:
+            callback = f"SUBQ{callback[3:]}"
         rows.append([{"text": f"{label} - ₹ {price}{suffix}", "callback_data": callback}])
-        if plan in ALL_SCANS_PLANS:  # the same package that renews itself when its validity ends
-            rows.append([{"text": f"{label} + auto-renew - ₹ {price}", "callback_data": f"SUBR{callback[3:]}"}])
     return rows
+
+
+def renewChoiceButtons(plan, scanId):
+    """The follow-up rows for an All_Scans package: buy it once, or let it renew itself."""
+    prefixes = {p: prefix for prefix, p in PLAN_CALLBACK_PREFIX}
+    price = priceForScan(scanId, plan)
+    code = f"{prefixes[plan]}{ALL_SCANS_ID}"
+    return [
+        [{"text": f"Just this once - ₹ {price}", "callback_data": code}],
+        [{"text": f"Renew automatically - ₹ {price}", "callback_data": f"SUBR{code[3:]}"}],
+    ]
+
+
+def renewChoiceText(plan, scanId):
+    price = priceForScan(scanId, plan)
+    name = PACKAGE_NAMES.get(plan) or PLAN_LABELS[plan]
+    return (f"<b>{name}</b> - ₹ {price}\nDo you want it to renew automatically? If yes, when its validity ends the same "
+            f"₹ {price} is deducted from your alerts balance at the next market open, for as long as your balance lasts. "
+            "You can turn it off any time from the Subscriptions button.")
 
 
 def firstChargeDay():
@@ -538,6 +569,28 @@ def isUserSubscribedToScan(dbManager, userId, scanId):
     except Exception as e:  # pragma: no cover
         default_logger().debug(e, exc_info=True)
     return False
+
+
+_ACTIVE_USERS_TTL_SECONDS = 60
+_activeUsersCache = {"at": 0.0, "users": set()}
+
+
+def hasActiveSubscription(dbManager, userId, now=None):
+    """
+    True if this user has an alert subscription valid today (one scan or an all-scans package).
+    The DB is asked at most once a minute for everyone, since the bot's main menu is drawn on
+    every tap. A DB failure answers False.
+    """
+    import time as _time
+    now = _time.time() if now is None else now
+    try:
+        if now - _activeUsersCache["at"] >= _ACTIVE_USERS_TTL_SECONDS:
+            _activeUsersCache["users"] = set(subscriptionsByUser(dbManager).keys())
+            _activeUsersCache["at"] = now
+        return str(int(userId)) in _activeUsersCache["users"]
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
+        return False
 
 
 def alreadySubscribedText(scanId):

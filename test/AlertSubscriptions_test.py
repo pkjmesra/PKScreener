@@ -388,14 +388,15 @@ def test_callback_pattern_matches_every_button():
 def test_plan_buttons_fit_telegram_limit_roundtrip_and_show_prices():
     for scan in ("X_12_23", "X_12_9_2.5", "P_1_2_14", "P_1_20_4"):
         rows = A.planButtons(scan)
-        assert len(rows) == len(A.PLANS) + len(A.ALL_SCANS_PLANS) == 12  # each package also with auto-renew
+        assert len(rows) == len(A.PLANS) == 7  # one row per package; auto-renew is a follow-up question
         for row in rows:
             data = row[0]["callback_data"]
             assert len(data.encode()) <= 64
-            assert A.parseSubscribeCallback(data) is not None
+            assert A.parseSubscribeCallback(data) is not None or A.parseRenewChoiceRequest(data) is not None
     texts = [r[0]["text"] for r in A.planButtons("X_12_23")]
     assert "₹ 31/day" in texts[1] and any("All_Scans_1_Year - ₹ 22000" in t for t in texts)
-    assert sum(r[0]["callback_data"].startswith("SUBR") for r in A.planButtons("X_12_23")) == 5
+    assert not any(r[0]["callback_data"].startswith("SUBR") for r in A.planButtons("X_12_23"))
+    assert sum(r[0]["callback_data"].startswith("SUBQ") for r in A.planButtons("X_12_23")) == 5
     assert "₹ 40" in A.planButtons("P_1_2_14")[0][0]["text"]
 
 
@@ -609,15 +610,22 @@ def test_parse_subscribe_request_with_auto_renew(data, expected):
     assert A.parseSubscribeRequest(data) == expected
 
 
-def test_auto_renew_buttons_match_the_handler_pattern_and_price():
+def test_all_scans_package_asks_about_renewal_in_a_follow_up():
     import re
-    rows = A.planButtons("X_12_23")
-    renew = [r[0] for r in rows if r[0]["callback_data"].startswith("SUBR")]
-    assert len(renew) == 5
-    for b in renew:
-        assert re.match(A.CALLBACK_PATTERN, b["callback_data"]) and len(b["callback_data"].encode()) <= 64
-        plan, scan, auto = A.parseSubscribeRequest(b["callback_data"])
-        assert auto and scan == "ALL" and f"₹ {A.priceForScan('x', plan)}" in b["text"]
+    asks = [r[0]["callback_data"] for r in A.planButtons("X_12_23") if r[0]["callback_data"].startswith("SUBQ")]
+    assert len(asks) == 5
+    for data in asks:
+        assert re.match(A.CALLBACK_PATTERN, data)
+        plan, scan = A.parseRenewChoiceRequest(data)
+        assert scan == "ALL" and plan in A.ALL_SCANS_PLANS
+        once, renew = [r[0] for r in A.renewChoiceButtons(plan, scan)]
+        assert A.parseSubscribeRequest(once["callback_data"]) == (plan, "ALL", False)
+        assert A.parseSubscribeRequest(renew["callback_data"]) == (plan, "ALL", True)
+        for b in (once, renew):
+            assert re.match(A.CALLBACK_PATTERN, b["callback_data"]) and len(b["callback_data"].encode()) <= 64
+            assert f"₹ {A.priceForScan('x', plan)}" in b["text"]
+        assert "renew automatically" in A.renewChoiceText(plan, scan)
+    assert A.parseRenewChoiceRequest("SUBA1M_ALL") is None
     assert not re.match(A.CALLBACK_PATTERN, "NAR_ALL")
 
 
@@ -763,3 +771,18 @@ def test_otp_plan_details_open_to_all_when_the_switch_is_off(enabled):
 def test_otp_plan_details_are_never_sent_when_subscriptions_are_disabled(monkeypatch):
     monkeypatch.setattr(A, "isSubscriptionEnabled", lambda: False)
     assert _otp(_user("Itsonlypk")) == "" and _otp(_user("Itsonlypk"), ownerOnly=False) == ""
+
+
+def test_has_active_subscription_uses_db_once_per_minute():
+    from unittest.mock import MagicMock
+    A._activeUsersCache.update(at=0.0, users=set())
+    db = MagicMock()
+    job = MagicMock(scannerId="X_12_23", userIds=["42", "7"])
+    db.scannerJobsWithActiveUsers.return_value = [job]
+    assert A.hasActiveSubscription(db, 42, now=1000.0)
+    assert not A.hasActiveSubscription(db, 99, now=1010.0)
+    assert db.scannerJobsWithActiveUsers.call_count == 1
+    A.hasActiveSubscription(db, 42, now=1100.0)
+    assert db.scannerJobsWithActiveUsers.call_count == 2
+    db.scannerJobsWithActiveUsers.side_effect = RuntimeError("db down")
+    assert A.hasActiveSubscription(db, 42, now=2000.0) is False

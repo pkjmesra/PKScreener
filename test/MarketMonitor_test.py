@@ -227,3 +227,19 @@ class TestMarketMonitor3(unittest.TestCase):
             self.monitor.saveMonitorResultStocks(dfNewStocks)
             self.assertTrue('NewStock' not in self.monitor.alertStocks)
             self.assertTrue(len(self.monitor.alertStocks) == 0)
+
+def test_save_telegram_output_is_atomic(tmp_path):
+    from unittest.mock import MagicMock, patch
+    from pkscreener.classes.MarketMonitor import MarketMonitor
+    mm = MagicMock()
+    mm.monitorIndex = 3
+    target = tmp_path / "monitor_outputs_3.txt"
+    target.write_text("old")
+    with patch("pkscreener.classes.MarketMonitor.Archiver.get_user_data_dir", return_value=str(tmp_path)):
+        MarketMonitor._saveTelegramOutput(mm, "new")
+        assert target.read_text() == "new"
+        # a failing replace leaves the old content and no temp file behind
+        with patch("pkscreener.classes.MarketMonitor.os.replace", side_effect=OSError):
+            MarketMonitor._saveTelegramOutput(mm, "newer")
+    assert target.read_text() == "new"
+    assert [p.name for p in tmp_path.iterdir()] == ["monitor_outputs_3.txt"]

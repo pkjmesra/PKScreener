@@ -804,9 +804,17 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
                 Archiver.get_user_data_dir(),
                 f"monitor_outputs_{self.monitorIndex}.txt"
             )
-            with open(filePath, "w") as f:
-                f.write(result_output)
-        except:
+            # Write to a temp file and swap it in, so that a reader (the bot) never sees
+            # a half-written file.
+            tmpPath = f"{filePath}.{os.getpid()}.tmp"
+            try:
+                with open(tmpPath, "w") as f:
+                    f.write(result_output)
+                os.replace(tmpPath, filePath)
+            finally:
+                if os.path.exists(tmpPath):
+                    os.remove(tmpPath)
+        except Exception:
             pass
     
     # ========================================================================
