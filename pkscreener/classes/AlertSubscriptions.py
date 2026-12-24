@@ -1,0 +1,413 @@
+"""
+    The MIT License (MIT)
+
+    Copyright (c) 2023 pkjmesra
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+"""
+"""
+Alert subscriptions for bot users: which scans a user subscribes to, how a subscription is
+charged, which monitor options the subscribed scans map to, and the fan-out of an alert
+to every subscriber.
+
+All state lives in the remote DB (tables ``alertsubscriptions``, ``scannerjobs`` and
+``alertssummary`` managed by PKDevTools' ``DBManager``), so it survives a bot restart.
+Every function takes the ``dbManager`` so it can be mocked; nothing here touches the
+tick/instrument/stock-data path (``DB_TICKS`` / ``DB_TYPE`` belong to PKBrokers).
+"""
+import re
+
+from PKDevTools.classes.Environment import PKEnvironment
+from PKDevTools.classes.log import default_logger
+
+PRICE_SINGLE_SCAN = 31
+PRICE_PIPED_SCAN = 40
+
+# Packages. DAILY = one scan for today; CREDITS = one scan with no end date, one day's price is
+# taken from the balance on every trading day until it runs out. ALL_* = every alert the monitor
+# sends, for 1 day / 1 week (7) / 1 month (30) / 6 months (182) / 1 year (365 days), at a fixed price.
+DAILY, CREDITS = "DAILY", "CREDITS"
+ALL_1D, ALL_1W, ALL_1M, ALL_6M, ALL_1Y = "ALL_1D", "ALL_1W", "ALL_1M", "ALL_6M", "ALL_1Y"
+ALL_SCANS_PLANS = (ALL_1D, ALL_1W, ALL_1M, ALL_6M, ALL_1Y)
+PLANS = (DAILY, CREDITS) + ALL_SCANS_PLANS
+ALL_SCANS_ID = "ALL"  # the scan id all-scans packages are stored under in the DB
+PRICE_ALL_SCANS = {ALL_1D: 130, ALL_1W: 600, ALL_1M: 2000, ALL_6M: 11000, ALL_1Y: 22000}
+PLAN_LABELS = {
+    DAILY: "One scan - 1 day",
+    CREDITS: "One scan - auto-renew daily while balance lasts",
+    ALL_1D: "All scans - 1 day",
+    ALL_1W: "All scans - 1 week",
+    ALL_1M: "All scans - 1 month",
+    ALL_6M: "All scans - 6 months",
+    ALL_1Y: "All scans - 1 year",
+}
+# The names the packages are sold under (shown in the bot and on payment confirmations).
+PACKAGE_NAMES = {
+    ALL_1D: "All_Scans_1_Day", ALL_1W: "All_Scans_1_Week", ALL_1M: "All_Scans_1_Month",
+    ALL_6M: "All_Scans_6_Months", ALL_1Y: "All_Scans_1_Year",
+}
+# Telegram callback_data prefixes. "SUB_" must stay the daily plan: existing buttons still work.
+PLAN_CALLBACK_PREFIX = (
+    ("SUBA1D_", ALL_1D), ("SUBA1W_", ALL_1W), ("SUBA1M_", ALL_1M), ("SUBA6M_", ALL_6M), ("SUBA1Y_", ALL_1Y),
+    ("SUBC_", CREDITS), ("SUB_", DAILY),
+)
+CALLBACK_PATTERN = "^SUB(C|A1D|A1W|A1M|A6M|A1Y)?_"
+
+
+def isAllScansPlan(plan):
+    return normalizePlan(plan) in ALL_SCANS_PLANS
+
+
+def allScansCatalog():
+    """
+    The scans the alert monitor runs for all-scans subscribers (in addition to every scan someone
+    subscribed to individually). ``allScansCatalog`` in pkscreener.ini lists scan ids separated by
+    commas; empty means every predefined piped scan on index 12 (``P_1_<n>_12``).
+    """
+    configured = ""
+    try:
+        from pkscreener.classes.ConfigManager import tools
+        configured = str(tools().allScansCatalog or "")
+    except Exception:  # pragma: no cover
+        pass
+    ids = [canonicalScanId(x) for x in configured.split(",") if x.strip()]
+    if not ids:
+        from pkscreener.classes.MenuOptions import PREDEFINED_SCAN_MENU_VALUES
+        ids = [f"P_1_{n}_12" for n in range(1, len(PREDEFINED_SCAN_MENU_VALUES) + 1)]
+    return ids
+
+
+SUBSCRIBED = "SUBSCRIBED"
+ALREADY_SUBSCRIBED = "ALREADY_SUBSCRIBED"
+INSUFFICIENT_BALANCE = "INSUFFICIENT_BALANCE"
+ERROR = "ERROR"
+
+
+def isSubscriptionEnabled():
+    """SUBSCRIPTION_ENABLED is a '0'/'1' flag; anything unparsable means disabled."""
+    try:
+        return bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
+    except (TypeError, ValueError):
+        return False
+
+
+def subscriptionsOwnerOnly():
+    """
+    True while alert subscriptions are in test mode (only the bot owner sees them).
+    Controlled by ``subscriptionsOwnerOnly`` in pkscreener.ini (ConfigManager); default y.
+    """
+    try:
+        from pkscreener.classes.ConfigManager import tools
+        return bool(tools().subscriptionsOwnerOnly)
+    except Exception:  # pragma: no cover
+        return True  # fail closed: stay owner-only if the config cannot be read
+
+
+def subscriptionsAvailableTo(user, ownerUser, ownerOnly=None):
+    """
+    Whether the bot's alert-subscription features (plans, subscribe/stop buttons, standing
+    plans) are offered to this Telegram user: SUBSCRIPTION_ENABLED, and - while in test mode -
+    the user must be the owner (case-insensitive username match).
+    """
+    if not isSubscriptionEnabled():
+        return False
+    ownerOnly = subscriptionsOwnerOnly() if ownerOnly is None else ownerOnly
+    if not ownerOnly:
+        return True
+    username = str(getattr(user, "username", "") or "").strip().lower()
+    return len(username) > 0 and username == str(ownerUser or "").strip().lower()
+
+
+def canonicalScanId(scanId):
+    """
+    One spelling for a scan in the DB, whether it came from a bot button (``X_12_9_2.5``),
+    a monitor option (``X:12:9:2.5:D:D``) or a piped scan: upper case, ``_`` separated,
+    no trailing ``D`` placeholders or separators.
+    """
+    text = str(scanId or "").strip().upper().replace(":", "_")
+    text = re.sub(r"_+", "_", text)
+    text = re.sub(r"(_D)+$", "", text)
+    return text.strip("_")
+
+
+def isPipedScan(scanId):
+    text = canonicalScanId(scanId)
+    return text.startswith("P_") or ">|" in text
+
+
+def normalizePlan(plan):
+    plan = str(plan or DAILY).strip().upper()
+    return plan if plan in PLANS else DAILY
+
+
+def priceForScan(scanId, plan=DAILY):
+    """
+    What a plan costs up front. One scan (DAILY, and the first day of CREDITS, which renews at the
+    same price per day): 31, or 40 for a piped scan. All-scans packages: a fixed price.
+    """
+    plan = normalizePlan(plan)
+    if plan in PRICE_ALL_SCANS:
+        return PRICE_ALL_SCANS[plan]
+    return PRICE_PIPED_SCAN if isPipedScan(scanId) else PRICE_SINGLE_SCAN
+
+
+def parseSubscribeCallback(data):
+    """(plan, scanId) from a button's callback_data such as ``SUBM_X_12_23``; None if it is not one."""
+    text = str(data or "").strip().upper()
+    for prefix, plan in PLAN_CALLBACK_PREFIX:
+        if text.startswith(prefix):
+            return plan, (ALL_SCANS_ID if plan in ALL_SCANS_PLANS else canonicalScanId(text[len(prefix):]))
+    return None
+
+
+def planButtons(scanId):
+    """Inline keyboard rows offering every package, with its price (one-scan prices follow the scan)."""
+    prefixes = {plan: prefix for prefix, plan in PLAN_CALLBACK_PREFIX}
+    scanId = canonicalScanId(scanId)
+    rows = []
+    for plan in PLANS:
+        price = priceForScan(scanId, plan)
+        label = PACKAGE_NAMES.get(plan) or PLAN_LABELS[plan]
+        suffix = "/day" if plan == CREDITS else ""
+        callback = f"{prefixes[plan]}{ALL_SCANS_ID if plan in ALL_SCANS_PLANS else scanId}"
+        rows.append([{"text": f"{label} - ₹ {price}{suffix}", "callback_data": callback}])
+    return rows
+
+
+def firstChargeDay():
+    """
+    YYYY-MM-DD of the trading day a CREDITS subscription's first charge pays for: today while
+    the market can still trade today, otherwise the next trading day (so a Saturday purchase
+    is not charged again on Monday morning for the same first day).
+    """
+    from PKDevTools.classes.MarketHours import MarketHours
+    from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+    now = PKDateUtilities.currentDateTime()
+    close = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().closeHour, minute=MarketHours().closeMinute)
+    if not PKDateUtilities.isTodayHoliday()[0] and PKDateUtilities.isTradingWeekday() and now <= close:
+        return PKDateUtilities.YmdStringFromDate(now)
+    return PKDateUtilities.YmdStringFromDate(PKDateUtilities.nextTradingDate())
+
+
+def describePlan(sub):
+    """One line for a standing subscription dict: ``All scans - until 2027-01-23``."""
+    plan = normalizePlan(sub.get("plan"))
+    scanId = sub.get("scannerId")
+    name = "All scans" if plan in ALL_SCANS_PLANS else scanId
+    if plan == CREDITS:
+        detail = f"auto-renews daily at ₹ {sub.get('price') or 0:g} while your balance lasts"
+    elif plan == DAILY or (plan == ALL_1D):
+        detail = "today only"
+    else:
+        detail = f"{PLAN_LABELS[plan]}, until {sub.get('validUntil')}"
+    return f"{name} - {detail}"
+
+
+def activateStandingSubscriptions(dbManager):
+    """
+    At market open: rebuild today's subscribed scans from the multi-day plans (weekly, monthly,
+    credits), charging each credits subscription its one day. Idempotent within a day.
+    Returns {"restored": [...], "expired": [...], "lapsed": [...]} of (userId, scanId).
+    """
+    empty = {"restored": [], "expired": [], "lapsed": []}
+    if not hasattr(dbManager, "restoreStandingSubscriptions"):
+        return empty  # PKDevTools older than the plans feature: daily subscriptions only
+    try:
+        return dbManager.restoreStandingSubscriptions(charge=True)
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
+        return empty
+
+
+def endOfSubscriptionNotices(outcome):
+    """(userId, text) for every user whose multi-day subscription just ended."""
+    notices = []
+    for userId, scanId in outcome.get("lapsed", []):
+        scanId = "all scans" if scanId == ALL_SCANS_ID else scanId
+        notices.append((userId, f"Your auto-renewing alert for <b>{scanId}</b> has stopped because your alerts balance "
+                                f"is too low to pay for today. Top up (/OTP shows your balance) and subscribe again to resume."))
+    for userId, scanId in outcome.get("expired", []):
+        scanId = "all scans" if scanId == ALL_SCANS_ID else scanId
+        notices.append((userId, f"Your alert plan for <b>{scanId}</b> has ended. Subscribe again to keep receiving alerts."))
+    return notices
+
+
+def monitorOptionForScanId(scanId):
+    """
+    The ``-m`` monitor option that produces the results of a subscribed scan, or None.
+
+    ``X_12_9_2.5`` -> ``X:12:9:2.5``; the predefined piped scan ``P_1_<n>_<index>`` -> its
+    ``X:<index>:...:>|X:0:...`` pipeline; a custom pipeline keeps its ``>|`` steps.
+    """
+    text = canonicalScanId(scanId)
+    if not text:
+        return None
+    predefined = re.fullmatch(r"P_1_(\d+)_(\d+)", text)
+    if predefined:
+        from pkscreener.classes.MenuOptions import PREDEFINED_SCAN_MENU_VALUES
+        position, index = int(predefined.group(1)), predefined.group(2)
+        if not 1 <= position <= len(PREDEFINED_SCAN_MENU_VALUES):
+            return None
+        quoted = re.search(r"'([^']+)'", PREDEFINED_SCAN_MENU_VALUES[position - 1])
+        if quoted is None:
+            return None
+        return quoted.group(1).replace("X:12:", f"X:{index}:", 1)
+    if not re.match(r"^[XCFBG]_", text):
+        return None
+    return text.replace("_", ":")
+
+
+def activeScanOptions(dbManager):
+    """
+    {scanId: monitor option} for every scan the alert monitor must run right now: each scan with an
+    individual subscriber, plus the whole all-scans catalog while anyone holds an all-scans package.
+    """
+    options = {}
+    allScansWanted = False
+    for job in dbManager.scannerJobsWithActiveUsers() or []:
+        subscribers = [u for u in job.userIds if str(u).strip()]
+        scanId = canonicalScanId(job.scannerId)
+        if scanId == ALL_SCANS_ID:
+            allScansWanted = allScansWanted or bool(subscribers)
+            continue
+        option = monitorOptionForScanId(scanId) if subscribers else None
+        if option is not None:
+            options[scanId] = option
+    if allScansWanted:
+        for scanId in allScansCatalog():
+            option = monitorOptionForScanId(scanId)
+            if option is not None:
+                options.setdefault(scanId, option)
+    return options
+
+
+def telegramProfile(user):
+    """(username, full name) from a Telegram user, without the literal 'None' of a missing field."""
+    username = str(getattr(user, "username", "") or "").strip()
+    name = " ".join(part.strip() for part in (getattr(user, "first_name", None), getattr(user, "last_name", None))
+                    if part and str(part).strip())
+    return username, name
+
+
+def syncUserProfile(dbManager, user):
+    """
+    Keep the stored username/name in step with Telegram. ``getOTP`` only writes them when it
+    first creates the user, so a later change (or a missing last name) would never be captured.
+    Returns True when a row was updated.
+    """
+    username, name = telegramProfile(user)
+    try:
+        rows = dbManager.getUserByID(int(user.id))
+        if not rows:
+            return False
+        stored = rows[0]
+        if (str(stored.username or "").lower() == username.lower()
+                and str(stored.name or "") == name):
+            return False
+        stored.username = username
+        stored.name = name
+        return bool(dbManager.updateUser(stored))
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
+        return False
+
+
+def subscribeUser(dbManager, userId, scanId, price=None, plan=DAILY, chargedFor=None):
+    """
+    Subscribe a user to a scan under a plan and charge for it.
+
+    With a current PKDevTools the balance check, charge, registration and the record of the
+    plan are one DB transaction (``DBManager.subscribeToScan``): a user is never charged
+    without being subscribed, never overdrawn, never charged twice. With an older PKDevTools
+    only the DAILY plan is available, done as a single conditional UPDATE.
+    Returns (status, balance); status is SUBSCRIBED, ALREADY_SUBSCRIBED,
+    INSUFFICIENT_BALANCE or ERROR.
+    """
+    plan = normalizePlan(plan)
+    scanId = ALL_SCANS_ID if plan in ALL_SCANS_PLANS else canonicalScanId(scanId)
+    price = priceForScan(scanId, plan) if price is None else price
+    if not scanId:
+        return ERROR, 0
+    if hasattr(dbManager, "subscribeToScan"):
+        try:
+            return dbManager.subscribeToScan(int(userId), scanId, price, plan, chargedFor=chargedFor)
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+            return ERROR, 0
+    if plan != DAILY:
+        return ERROR, 0  # multi-day plans need the newer PKDevTools
+    return _subscribeDailyLegacy(dbManager, userId, scanId, price)
+
+
+def _subscribeDailyLegacy(dbManager, userId, scanId, price):
+    """DAILY subscription for a PKDevTools without ``subscribeToScan``."""
+    alertUser = dbManager.alertsForUser(int(userId))
+    balance = (alertUser.balance or 0) if alertUser is not None else 0
+    if alertUser is not None and scanId in alertUser.scannerJobs:
+        return ALREADY_SUBSCRIBED, balance
+    if alertUser is None or balance < price:
+        return INSUFFICIENT_BALANCE, balance
+    try:
+        charged = dbManager.execute_query(
+            """
+            UPDATE alertsubscriptions
+            SET balance = balance - ?,
+                scannerJobs = CASE WHEN scannerJobs IS NULL OR scannerJobs = '' THEN ?
+                                   ELSE scannerJobs || ';' || ? END
+            WHERE userId = ? AND balance >= ?
+              AND instr(';' || COALESCE(scannerJobs, '') || ';', ';' || ? || ';') = 0
+            """,
+            (price, scanId, scanId, int(userId), price, scanId), commit=True)
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
+        return ERROR, balance
+    if charged is None or charged.rowcount != 1:
+        latest = dbManager.alertsForUser(int(userId))
+        if latest is not None and scanId in latest.scannerJobs:
+            return ALREADY_SUBSCRIBED, latest.balance
+        return INSUFFICIENT_BALANCE, (latest.balance if latest is not None else balance)
+    if not dbManager.topUpScannerJobs(scanId, userId):
+        dbManager.removeScannerJob(userId, scanId)
+        dbManager.topUpAlertSubscriptionBalance(userId, price)
+        return ERROR, balance
+    return SUBSCRIBED, balance - price
+
+
+def notifySubscribers(dbManager, scanId, message, sender=None):
+    """
+    Send an alert to every subscriber of a scan and record it in the alerts summary.
+    Returns the list of user ids it was sent to.
+    """
+    scanId = canonicalScanId(scanId)
+    if sender is None:
+        from PKDevTools.classes.Telegram import send_message as sender
+    sent = []
+    recipients = {str(u).strip() for u in (dbManager.usersForScannerJobId(scanId) or [])}
+    recipients |= {str(u).strip() for u in (dbManager.usersForScannerJobId(ALL_SCANS_ID) or [])}  # all-scans packages
+    for userId in sorted(recipients):
+        if not userId.lstrip("-").isdigit():
+            continue  # blank / malformed entries left by the ';' separated column
+        try:
+            sender(message=message, userID=int(userId), parse_type="HTML")
+            dbManager.addAlertSummary(user_id=int(userId), scanner_id=scanId)
+            sent.append(userId)
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+    return sent

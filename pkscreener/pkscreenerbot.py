@@ -258,6 +258,25 @@ _trigger_stop_event: Optional[threading.Event] = None
 start_time = datetime.now()
 MINUTES_2_IN_SECONDS = 120
 OWNER_USER = "Itsonlypk"
+
+
+def applyDatabaseProvider():
+    """
+    Pick the database for users/subscriptions from the ``dbProvider`` ini setting
+    ("turso" or "sqlite"). An already-set PK_DB_PROVIDER environment variable wins.
+    Must run before the first DBManager() is created.
+    """
+    try:
+        configManager.getConfig(ConfigManager.parser)
+        os.environ.setdefault("PK_DB_PROVIDER", str(configManager.dbProvider))
+    except Exception as e:  # pragma: no cover
+        logger.error(e)
+    return os.environ.get("PK_DB_PROVIDER", "turso")
+
+
+def alertSubscriptionsAvailable(user):
+    """Alert subscriptions are offered only if enabled and (in test mode) the user is OWNER_USER."""
+    return AlertSubs.subscriptionsAvailableTo(user, OWNER_USER)
 APOLOGY_TEXT = "Apologies! The @nse_pkscreener_bot is NOT available for the time being! We are working with our host GitHub and other data source providers to sort out pending invoices and restore the services soon! Thanks for your patience and support! 🙏"
 
 from pkscreener.classes import VERSION
@@ -269,6 +288,7 @@ from PKDevTools.classes.UserSubscriptions import PKUserSusbscriptions, PKSubscri
 from PKDevTools.classes.GmailReader import PKGmailReader
 from pkscreener.classes.MenuOptions import MenuRenderStyle, menu, menus,MAX_MENU_OPTION
 from pkscreener.classes.WorkflowManager import run_workflow
+import pkscreener.classes.AlertSubscriptions as AlertSubs
 import pkscreener.classes.ConfigManager as ConfigManager
 from pkscreener.classes.PKAnalytics import PKAnalyticsService, AnalyticsCategory, AnalyticsAction, AnalyticsLabel
 from PKDevTools.classes.FunctionTimeouts import ping
@@ -448,10 +468,15 @@ def registerUser(user, forceFetch=False, query=None):
 
     if user is not None and (user.id not in PKLocalCache().registeredIDs or forceFetch):
         dbManager = DBManager()
+        # Never store the literal "None" for a missing username / last name.
+        username, fullName = AlertSubs.telegramProfile(user)
         otpValue, subsModel, subsValidity, alertUser = dbManager.getOTP(
-            user.id, user.username, f"{user.first_name} {user.last_name}",
+            user.id, username, fullName,
             validityIntervalInSeconds=otpInterval
         )
+        if AlertSubs.isSubscriptionEnabled():
+            # getOTP only writes username/name when it first creates the row.
+            AlertSubs.syncUserProfile(dbManager, user)
         if query is not None:
             try:
                 query.answer(text="Working. Please wait...", show_alert=False)
@@ -464,17 +489,24 @@ def registerUser(user, forceFetch=False, query=None):
     # network calls, with sleeps/retries). Only do that when the user explicitly
     # asked for an OTP (forceFetch=True). Doing it on every menu click blocked the
     # bot and also rotated the user's token each time.
-    if not is_subscription_enabled and forceFetch:
+    # The console app validates the OTP by opening <userid>.pdf from the SubData branch.
+    # With subscriptions on, the sub-data workflow only builds that PDF for users with a paid
+    # subscription model, so everyone else (free / alert-balance-only users) still needs the
+    # PDF-password path, exactly as when subscriptions are off.
+    hasPaidModel = str(subsModel).strip() not in ("", "0", "None", str(PKSubscriptionModel.No_Subscription.value))
+    if forceFetch and (not is_subscription_enabled or not hasPaidModel):
         from PKDevTools.classes.DBManager import LocalOTPCache
-        otpValue, _ = LocalOTPCache().generate_emergency_otp_with_pdf(
+        pdfOtp, _ = LocalOTPCache().generate_emergency_otp_with_pdf(
             userid=user.id,
             username=user.username,
             validityIntervalInSeconds=otpInterval,
         )
+        if not is_subscription_enabled or str(pdfOtp).strip() not in ("", "0"):
+            otpValue = pdfOtp
         # Let's try and download the PDF ourselves for upto 30 seconds
         trial_attempt = 0
         max_trial = 3
-        while trial_attempt <= max_trial and int(str(otpValue)) > 0:
+        while trial_attempt <= max_trial and int(str(pdfOtp)) > 0:
             if query is not None:
                 try:
                     query.answer(text="Still working. Please wait...", show_alert=False)
@@ -876,6 +908,9 @@ def launchIntradayMonitor():
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
     if not is_subscription_enabled:
         return None, None
+    # Scans users subscribed to (kept in the remote DB, so this also covers a bot restart)
+    # are watched from market open, independent of the dashboard monitor below.
+    launchSubscriptionMonitor()
     filePath = os.path.join(Archiver.get_user_data_dir(), "monitor_outputs")
     result_outputs = ""
     if (PKDateUtilities.isTradingTime() and not PKDateUtilities.isTodayHoliday()[0]) or ("PKDevTools_Default_Log_Level" in os.environ.keys() or sys.argv[0].endswith(".py")):
@@ -1141,6 +1176,9 @@ def cancelAlertSubscription(update: Update, context: CallbackContext):
             logger.error(f"Error answering callback query: {e}")
     scanId = str(updateCarrier.data).upper().replace("CAN_", "")
     logger.info("User %s started the conversation.", user.first_name)
+    if not alertSubscriptionsAvailable(user):
+        start(update, context)  # test mode: alert subscriptions are for the owner only
+        return START_ROUTES
     if not bot_available:
         # Sometimes, either the payment does not go through or 
         # it takes time to process the last month's payment if
@@ -1219,6 +1257,9 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
     subscriptionModelName = PKSubscriptionModel.No_Subscription.name
     subscriptionModelNames = ""
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
+    if not sendOTP and not alertSubscriptionsAvailable(user):
+        start(update, context)  # test mode: the Subscriptions view is for the owner only
+        return START_ROUTES
     if bot_available:
         try:
             otpValue = 0
@@ -1227,9 +1268,13 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
             otpValue, subsModel, subsValidity, alertUser = registerUser(user, forceFetch=True, query=query)
             if is_subscription_enabled:
                 if alertUser is not None and len(alertUser.scannerJobs) > 0:
-                    scannerJobsSubscribed = ", ".join(alertUser.scannerJobs)
+                    scannerJobsSubscribed = ", ".join(j for j in alertUser.scannerJobs if j)
                     if len(scannerJobsSubscribed) > 0:
                         scannerJobsSubscribed = f"Subscribed to [{scannerJobsSubscribed}]"
+                if alertSubscriptionsAvailable(user) and hasattr(dbManager, "standingSubscriptions"):
+                    plans = dbManager.standingSubscriptions(user.id)
+                    if plans:
+                        scannerJobsSubscribed = f"{scannerJobsSubscribed}\nYour plans:\n" + "\n".join(AlertSubs.describePlan(p) for p in plans) + "\n"
             else:
                 scannerJobsSubscribed = "Alert subscription is currently unavailable. Please check back later."
         except Exception as e: # pragma: no cover
@@ -1265,12 +1310,16 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
             updatedResults = f"Current subscription: <b>{subscriptionModelName}</b>.\nCurrent alerts balance: <b>₹ {alertUser.balance if alertUser is not None else 0}</b> {scannerJobsSubscribed}. {subscriptionModelNames}"
         
         #Add new buttons with alert subscription options to cancel
-        if is_subscription_enabled and alertUser is not None and len(alertUser.scannerJobs) > 0:
+        if alertSubscriptionsAvailable(user) and alertUser is not None:
+            stoppable = list(alertUser.scannerJobs)
+            if hasattr(dbManager, "standingSubscriptions"):
+                stoppable += [p["scannerId"] for p in dbManager.standingSubscriptions(user.id)]
             buttonDict = {}
-            for scannerJob in alertUser.scannerJobs:
+            for scannerJob in dict.fromkeys(stoppable):
                 if len(scannerJob) > 0:
                     buttonDict[f"CAN_{scannerJob}"] = f"Stop {scannerJob} 🔔"
-            reply_markup = addNewButtonsToReplyMarkup(reply_markup, buttonDict)
+            if buttonDict:
+                reply_markup = addNewButtonsToReplyMarkup(reply_markup, buttonDict)
 
     if hasattr(updateCarrier, "reply_text"):
         updateCarrier.reply_text(text=sanitiseTexts(updatedResults), reply_markup=reply_markup, parse_mode="HTML")
@@ -1314,7 +1363,11 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
             query.answer(text="Processing your request...", show_alert=False)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
-    scanId = str(query.data).upper().replace("SUB_", "").strip()
+    parsed = AlertSubs.parseSubscribeCallback(query.data)
+    if parsed is None:
+        start(update, context)
+        return START_ROUTES
+    plan, scanId = parsed
     sendAnalytics(str(query.data).upper(),user.id)
     global bot_available
     if not bot_available:
@@ -1327,77 +1380,146 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
         # unavailable mode instead until this gets fixed.
         start(update, context)
         return START_ROUTES
-    dbManager = DBManager()
-    alertUser = dbManager.alertsForUser(int(user.id))
     menuText = ""
-    is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
-    if not is_subscription_enabled:
+    if not alertSubscriptionsAvailable(user):
         menuText = "Alert subscription is currently unavailable. Please check back later."
         editMessageText(query=query, editedText=sanitiseTexts(menuText), reply_markup=default_markup(user=user))
         return START_ROUTES
 
-    requiredBalance = 40 if str(scanId).upper().startswith("P") else 31
+    scanId = AlertSubs.canonicalScanId(scanId)
+    requiredBalance = AlertSubs.priceForScan(scanId, plan)
+    allScans = AlertSubs.isAllScansPlan(plan)
+    what = AlertSubs.PACKAGE_NAMES[plan] if allScans else scanId
+    if not allScans and AlertSubs.monitorOptionForScanId(scanId) is None:
+        menuText = f"<b>{scanId}</b> cannot be subscribed to for automated alerts."
+        editMessageText(query=query, editedText=sanitiseTexts(menuText), reply_markup=default_markup(user=user))
+        return START_ROUTES
     # upi://pay?pa=PKScreener@APL&pn=PKScreener&cu=INR
     payWall = f"Please pay to subscribe:\n1. Using UPI(India) to <a href='https://tinyurl.com/v7h3t233'>PKScreener@APL</a> or\n2. Proudly <a href='https://github.com/sponsors/pkjmesra?frequency=recurring&sponsor=pkjmesra&cache={int(time() / 86400)}'>sponsor</a>\nPlease use\n/check UPI_UTR_HERE_After_Making_Payment to share transaction reference number to automatically update your balance after making payment via UPI.\nAfter that you can try re-subscribing!\nIf you still face any problem, please drop a message to @ItsOnlyPK along with UTR and Scan details on Telegram after paying to enable subscription manually."
-    if alertUser is not None and alertUser.balance >= 0:
-        # User has some balance
-        if len(alertUser.scannerJobs) > 0:
-            # User is already subscribed to some alerts
-            if str(scanId) in alertUser.scannerJobs:
-                menuText = f"You are already subscribed to {scanId} ! Alerts will be delivered as and when they are raised during market hours on a market-open day. <b>You need to subscribe every morning for any spcific alert.</b>"
-                kickOffScannerJobIfNotKickedOff(scanId, user, dbManager, requiredBalance, alertUser)
-            else:
-                if alertUser.balance < requiredBalance:
-                    # Insufficient balance
-                    menuText = f"You need at least <b>₹ {requiredBalance}</b> to subscribe to <b>{scanId} alerts for a day</b> ! Your current balance <b>₹ {alertUser.balance}</b> is <b>insufficient</b>. {payWall}"
-                else:
-                    menuText = kickOffScannerJobIfNotKickedOff(scanId, user, dbManager, requiredBalance, alertUser)
-    
-    elif alertUser is None or alertUser.balance == 0:
-        # Either user is not subscribed or has 0 balance
-        menuText = f"You need at least <b>₹ {requiredBalance}</b> to subscribe to <b>{scanId} alerts for a day</b> ! Your current balance <b>₹ 0</b> is <b>insufficient</b>. {payWall}"
+    dbManager = DBManager()
+    # Charge and register atomically: never subscribes without enough balance.
+    status, balance = AlertSubs.subscribeUser(
+        dbManager, user.id, scanId, requiredBalance, plan=plan,
+        chargedFor=AlertSubs.firstChargeDay() if plan == AlertSubs.CREDITS else None)
+    if status == AlertSubs.SUBSCRIBED:
+        validity = {
+            AlertSubs.DAILY: "It is valid only for today during Market Hours and resets right after that. <b>You will need to re-subscribe if you need it on the next market open day</b>.",
+            AlertSubs.ALL_1D: "You will receive every alert raised today during Market Hours. It ends right after the close.",
+            AlertSubs.ALL_1W: "You will receive every alert on each market day for the next 7 days (including today). Unused days are not refunded.",
+            AlertSubs.ALL_1M: "You will receive every alert on each market day for the next 30 days (including today). Unused days are not refunded.",
+            AlertSubs.ALL_6M: "You will receive every alert on each market day for the next 182 days (including today). Unused days are not refunded.",
+            AlertSubs.ALL_1Y: "You will receive every alert on each market day for the next 365 days (including today). Unused days are not refunded.",
+            AlertSubs.CREDITS: f"It renews automatically: ₹ {requiredBalance} is taken from your alerts balance on each market day, for as long as the balance lasts. You will be told when it stops. Stop it any time from the Subscriptions button.",
+        }[plan]
+        menuText = f"You have been added to receive the alerts for <b>{what}</b> ({AlertSubs.PLAN_LABELS[plan]}). ₹ {requiredBalance} was deducted; your balance is now <b>₹ {balance}</b>. {validity} Thank you for trusting PKScreener!"
+        ensureSubscriptionMonitor(scanId, user)
+    elif status == AlertSubs.ALREADY_SUBSCRIBED:
+        menuText = f"You are already subscribed to <b>{what}</b> (or a package that covers it) ! Alerts will be delivered as and when they are raised during market hours on a market-open day. <b>You need to subscribe every morning for any specific alert.</b>"
+        ensureSubscriptionMonitor(scanId, user)
+    elif status == AlertSubs.INSUFFICIENT_BALANCE:
+        menuText = f"You need at least <b>₹ {requiredBalance}</b> to subscribe to <b>{what} alerts ({AlertSubs.PLAN_LABELS[plan]})</b> ! Your current balance <b>₹ {balance}</b> is <b>insufficient</b>. {payWall}"
+    else:
+        menuText = "We encountered an error updating your subscription! You have not been charged. Please try again or reach out to @ItsOnlyPK on Telegram with your UTR and subscription scanner details."
 
     menuText = f"{menuText}\nClick /start if you want to restart the session."
     editMessageText(query=query, editedText=sanitiseTexts(menuText), reply_markup=default_markup(user=user))
     return START_ROUTES
 
 
-def kickOffScannerJobIfNotKickedOff(scanId, user, dbManager, requiredBalance, alertUser):
+subscription_monitor_proc = None
+subscription_monitor_options = None
+
+
+def subscriptionMonitorArgs(options):
+    """CLI arguments of the headless monitor that raises alerts for the subscribed scans."""
+    appLogsEnabled = ("PKDevTools_Default_Log_Level" in os.environ.keys() or sys.argv[0].endswith(".py"))
+    from PKDevTools.classes.System import PKSystem
+    _, _, _, _, sysArch = PKSystem.get_platform()
+    launcher = f"/home/runner/work/PKScreener/PKScreener/pkscreenercli_{sysArch}.bin" if "MONITORING_BOT_RUNNER" in os.environ.keys() else "pkscreener"
+    launcher = f"python3.12 {launcher}" if launcher.endswith(".py") else launcher
+    # No --telegram: that mode shares monitor_outputs_*.txt with the dashboard monitor and a
+    # second instance would exit. Alerts go to the subscribers straight from the monitor.
+    return launcher.split(" ") + ["-a", "Y", "-m", "~".join(options), "-l" if appLogsEnabled else "-p"]
+
+
+standing_plans_activated_on = None
+
+
+def activateStandingPlansOncePerDay(dbManager):
     """
-    Start a scanner job for a user if it hasn't been started already.
-    
-    Args:
-        scanId (str): Scanner identifier
-        user: User object
-        dbManager: Database manager instance
-        requiredBalance (float): Required balance for subscription
-        alertUser: User's alert subscription information
-        
-    Returns:
-        str: Status message for the user
+    First thing on a market day: bring back the weekly / monthly / credits subscriptions the
+    daily reset kept, charge each credits subscription its day, and tell users whose plan
+    ended or lapsed. Safe to call repeatedly (and after a bot restart): it acts once a day.
     """
-    # Sufficient balance to subscribe to scanId
-    needsNewJobKickedOff = False
-    menuText = ""
-    subscribed = False
-    subscribedUsers = dbManager.usersForScannerJobId(scannerJobId=scanId)
-    isMarketOpen = True
+    global standing_plans_activated_on
+    today = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
+    if standing_plans_activated_on == today:
+        return
+    outcome = AlertSubs.activateStandingSubscriptions(dbManager)
+    standing_plans_activated_on = today
+    from PKDevTools.classes.Telegram import send_message
+    for userId, text in AlertSubs.endOfSubscriptionNotices(outcome):
+        try:
+            send_message(message=text, userID=int(userId), parse_type="HTML")
+        except Exception as e: # pragma: no cover
+            logger.error(e)
+
+
+def inSubscriptionWindow():
+    """Market-open day, from a few minutes before the open (the timer fires at ~9:14) to the close."""
+    from datetime import timedelta
+    now = PKDateUtilities.currentDateTime()
+    opens = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().openHour, minute=MarketHours().openMinute) - timedelta(minutes=5)
+    closes = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().closeHour, minute=MarketHours().closeMinute)
+    return (not PKDateUtilities.isTodayHoliday()[0]) and opens <= now <= closes
+
+
+def launchSubscriptionMonitor(force=False):
+    """
+    (Re)start the monitor that watches every scan that has a subscriber, as read from the DB
+    (so it is correct after a bot restart). One process serves all subscribed scans; it is
+    restarted only when the set of subscribed scans changes. Returns True if one is running.
+    """
+    global subscription_monitor_proc, subscription_monitor_options
+    if not AlertSubs.isSubscriptionEnabled():
+        return False
     try:
-        isMarketOpen = isInMarketHours()
-    except:
-        pass
-    if subscribedUsers is None or len(subscribedUsers) == 0 and isMarketOpen:
-        # This is the first user who's requesting this scanner
-        needsNewJobKickedOff = True
-    if alertUser is None or str(scanId) not in alertUser.scannerJobs:
-        subscribed = dbManager.updateAlertSubscriptionModel(user.id, requiredBalance, scanId)
-    if subscribed:
-        menuText = f"You have been added to receive the alerts for <b>{scanId}</b>. Please note that it is valid only for today during Market Hours and resets right after that. <b>You will need to re-subscribe again if you need it on the next market open day</b>. Thank you for trusting PKScreener!"
-        if needsNewJobKickedOff:
-            run_workflow(f"{scanId}_{user.id}", str(user.id), f'--systemlaunched -a y -m {str(scanId).upper().replace("_", ":")}', workflowType="S")
-    else:
-        menuText = "We encountered an error updating your subscription! Please reach out to @ItsOnlyPK on Telegram with your UTR and subscription scanner details."
-    return menuText
+        if not inSubscriptionWindow():
+            if subscription_monitor_proc is not None and subscription_monitor_proc.poll() is None:
+                subscription_monitor_proc.terminate()  # market closed: today's subscriptions are over
+            return False
+        dbManager = DBManager()
+        activateStandingPlansOncePerDay(dbManager)
+        options = sorted(set(AlertSubs.activeScanOptions(dbManager).values()))
+        if len(options) == 0:
+            return False
+        running = subscription_monitor_proc is not None and subscription_monitor_proc.poll() is None
+        if running and options == subscription_monitor_options and not force:
+            return True
+        if running:
+            subscription_monitor_proc.terminate()
+        from subprocess import Popen
+        subscription_monitor_proc = Popen(subscriptionMonitorArgs(options))
+        subscription_monitor_options = options
+        logger.info(f"Subscription monitor launched for {len(options)} scan(s)")
+        return True
+    except Exception as e: # pragma: no cover
+        logger.error(e)
+        return False
+
+
+def ensureSubscriptionMonitor(scanId, user):
+    """After a subscription: make sure a monitor is watching this scan today."""
+    if launchSubscriptionMonitor():
+        return
+    if not inSubscriptionWindow():
+        # Subscribed before the open: the monitor is started at market open from the DB.
+        return
+    if AlertSubs.monitorOptionForScanId(scanId) is None:
+        return  # an All_Scans package has no single scan to fall back to
+    # Could not start it here: fall back to a dedicated alerts job for this scan.
+    run_workflow(f"{scanId}_{user.id}", str(user.id), f'--systemlaunched -a y -m {AlertSubs.monitorOptionForScanId(scanId)}', workflowType="S")
+
 
 def trigger_prod_scans_workflow(repo="PKScreener", owner="pkjmesra",workflow_name="w7-workflow-prod-scans-trigger.yml", github_token=None):
     """
@@ -2347,7 +2469,7 @@ def default_markup(user=None, monitorIndex=0):
                 inlineMenus = []
 
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
-    if is_subscription_enabled:
+    if is_subscription_enabled and alertSubscriptionsAvailable(user):
         lastRowMenus.append(
             InlineKeyboardButton(
                 iconDict.get("VS") + "Subscriptions",
@@ -2571,14 +2693,10 @@ def sendSubscriptionOption(update: Update, context: CallbackContext, scanId):
             return
     # Get user that sent /start and log his name
     user = updateCarrier.from_user
-    reply_markup = {
-        "inline_keyboard": [
-            [{"text": f"Yes! Subscribe", "callback_data": f"SUB_{scanId}"}]
-        ],
-    }
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
-    if is_subscription_enabled:
-        message = f"🔴 <b>Please check your current alerts, balance and subscriptions using /OTP before subscribing for alerts</b>.🔴 If you are not already subscribed to this alert, would you like to subscribe to this (<b>{scanId}</b>) automated scan alert for a day during market hours (NSE - IST timezone)? You will need to pay ₹ {'40' if str(scanId).upper().startswith('P') else '31'} (One time) for automated alerts to <b>{scanId}</b> all day on the day of subscription. 🔴 If you say <b>Yes</b>, the corresponding charges will be deducted from your alerts balance!🔴"
+    reply_markup = {"inline_keyboard": AlertSubs.planButtons(scanId)}
+    if is_subscription_enabled and alertSubscriptionsAvailable(user):
+        message = f"🔴 <b>Please check your current alerts, balance and subscriptions using /OTP before subscribing for alerts</b>.🔴 Would you like automated alerts for <b>{scanId}</b> during market hours (NSE - IST timezone)? Pick a package below: this one scan for a day, auto-renew daily from your alerts balance for as long as it lasts (no need to subscribe afresh every morning), or one of the All_Scans packages (every alert for a day, week, month, 6 months or a year). 🔴 The charge is deducted from your alerts balance when you pick a plan!🔴"
         if len(str(scanId).strip()) > 0 and not str(scanId).startswith("B"):
             context.bot.send_message(
                 chat_id=user.id, text=message, reply_markup=reply_markup, parse_mode="HTML"
@@ -3340,6 +3458,7 @@ def runpkscreenerbot(availability=True) -> None:
     Args:
         availability (bool): Whether the bot should be marked as available
     """
+    print(f"Database provider: {applyDatabaseProvider()}")
     print(f"Python-telegram-bot version: {TG_VER}")
     print(f"Python version: {sys.version}")
     print(f"Working directory: {os.getcwd()}")
@@ -3381,7 +3500,7 @@ def runpkscreenerbot(availability=True) -> None:
                 CallbackQueryHandler(Level2, pattern="^" + str("CX_")),
                 CallbackQueryHandler(Level2, pattern="^" + str("CB_")),
                 CallbackQueryHandler(Level2, pattern="^" + str("CP_")),
-                CallbackQueryHandler(subscribeToScannerAlerts, pattern="^" + str("SUB_")),
+                CallbackQueryHandler(subscribeToScannerAlerts, pattern=AlertSubs.CALLBACK_PATTERN),
                 CallbackQueryHandler(viewSubscriptionOptions, pattern="^" + str("VS_")),
                 CallbackQueryHandler(cancelAlertSubscription, pattern="^" + str("CAN_")),
                 CallbackQueryHandler(handleHousekeeping, pattern="^" + str("CHSK_")),

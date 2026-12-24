@@ -444,6 +444,30 @@ data assigned to them later, so they are recreated only when the kept data actua
 candle, or a monitor option needed stocks not loaded yet); otherwise they are reused. A new trading day or a
 different candle config triggers a normal load.
 
+Bot alert subscriptions (`SUBSCRIPTION_ENABLED=1`): users subscribe to a scan (single scans such as `X_12_9_2.5` or
+`X_12_23`, and piped scans such as `P_1_1_12`) from the bot. The charge (31, or 40 for piped scans) and the
+registration (and the plan record) are one atomic DB transaction, so a user without enough balance is never subscribed or charged and a double
+tap never charges twice. Subscriptions live in the remote DB (`alertsubscriptions`, `scannerjobs`, `alertssummary`),
+so they survive a bot restart. Packages (bot buttons; prices in `AlertSubscriptions.py`):
+
+| Package | Price | Covers |
+|---|---|---|
+| One_Regular_Scan_Alerts_1_Day | ₹ 31 | one regular scan, today |
+| One_Piped_Scan_Alerts_1_Day | ₹ 40 | one piped scan, today |
+| Auto-renew (credits) | ₹ 31 / ₹ 40 per day | one scan; one day's price is taken from the balance at each market open for as long as the balance lasts, then it stops and the user is told |
+| All_Scans_1_Day | ₹ 130 | every alert, 1 day |
+| All_Scans_1_Week | ₹ 600 | every alert, 7 days |
+| All_Scans_1_Month | ₹ 2000 | every alert, 30 days |
+| All_Scans_6_Months | ₹ 11000 | every alert, 182 days |
+| All_Scans_1_Year | ₹ 22000 | every alert, 365 days |
+
+One-scan day passes are cleared by the daily reset; the All_Scans packages (stored under the scan id `ALL`) are kept by it until their last day, and an active package means single scans are never charged again. Stopping from the Subscriptions button never refunds unused days. "All scans" means the scans the alert monitor runs for package holders: every scan someone subscribed to individually, plus the catalog in `allScansCatalog` in `pkscreener.ini` (comma separated scan ids; empty = every predefined piped scan on index 12). Plans are stored in the PKDevTools `standingsubscriptions` table (needs a PKDevTools release with `DBManager.subscribeToScan`; older versions only offer the one-day single-scan pass). At
+market open (and at bot start during market hours) the bot starts one headless `-m` monitor for every scan that has
+a subscriber, read from the DB, and restarts it when a new scan is subscribed. When new stocks appear in a scan, every
+subscriber of that scan is sent the new stocks (grid and pinned monitor mode alike). The user's Telegram username
+and name are stored and kept up to date; `/otp` still produces the PDF-password OTP for users who have no paid
+subscription PDF. **Test mode:** while `subscriptionsOwnerOnly = y` (the default, in `pkscreener.ini`), the Subscriptions button, plan buttons, subscribe/stop and standing-plan listing are offered only to the bot's `OWNER_USER`; set `subscriptionsOwnerOnly = n` to open them to everyone (OTP/PDF login is unaffected). **Database:** `dbProvider = turso` (default) keeps users and subscriptions in the remote Turso DB; `dbProvider = sqlite` (or `PK_DB_PROVIDER=sqlite`, which wins) uses our own SQLite file instead. With `sqlite`, the file (`PK_SQLITE_PATH`, default `results/Data/pkscreener_data.db`) is downloaded from the `actions-data-download` branch if missing (stored there zipped as `pkscreener_data.db.zip` and unzipped after download), created with the schema if not there either, and re-uploaded there zipped (debounced, after committed transactions, and on shutdown) when `GITHUB_TOKEN` is set. A zip over 50MB (`PK_SQLITE_MAX_PART_MB`; GitHub rejects 100MB+ files) is split into `.zip.001`, `.002`... parts plus a `.zip.parts.json` manifest with a SHA-256, written last; downloads recombine and verify them. The local file wins whenever it exists. None of this touches the tick/instrument/stock-data path (`DB_TICKS`, `DB_TYPE` belong to PKBrokers).
+
 The generic scan workflow (`w8-workflow-alert-scan_generic.yml`) caches the raw executable keyed by
 release version (no gzip layer, no stale `restore-keys` fallback), so a cache hit skips the ~850MB download.
 

@@ -1384,12 +1384,18 @@ def pkscreenercli():
                 if option in configured_options and not PKDateUtilities.isTradingTime():
                     configured_options.remove(option)
             
+            monitors = args.monitor.split("~") if len(args.monitor) > 5 else configured_options
+            # Monitors beyond the dashboard grid would be silently dropped. When the options
+            # were passed explicitly (e.g. every scan users subscribed to), grow the grid.
+            gridRows = configManager.maxNumResultRowsInMonitor
+            if len(args.monitor) > 5:
+                gridRows = max(gridRows, -(-len(monitors) // max(1, configManager.maxDashboardWidgetsPerRow)))
             MarketMonitor(
-                monitors=args.monitor.split("~") if len(args.monitor) > 5 else configured_options,
+                monitors=monitors,
                 maxNumResultsPerRow=configManager.maxDashboardWidgetsPerRow,
                 maxNumColsInEachResult=6,
                 maxNumRowsInEachResult=10,
-                maxNumResultRowsInMonitor=configManager.maxNumResultRowsInMonitor,
+                maxNumResultRowsInMonitor=gridRows,
                 pinnedIntervalWaitSeconds=configManager.pinnedMonitorSleepIntervalSeconds,
                 alertOptions=configManager.soundAlertForMonitorOptions.split("~")
             )

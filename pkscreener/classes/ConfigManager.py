@@ -118,6 +118,15 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.enableAdditionalVCPEMAFilters = False
         self.enableAdditionalTrendFilters = False
         self.enableUsageAnalytics = True
+        # Bot alert subscriptions (SUBSCRIPTION_ENABLED=1) are in test mode: only the bot's
+        # OWNER_USER sees them. Set subscriptionsOwnerOnly = n to open them to every user.
+        self.subscriptionsOwnerOnly = True
+        # Database behind the bot's users/subscriptions: "turso" (remote, default) or "sqlite"
+        # (our own SQLite file, synced with the actions-data-download branch).
+        self.dbProvider = "turso"
+        # Scans the alert monitor runs for All_Scans_* subscribers, comma separated scan ids such as
+        # "P_1_1_12,X_12_9_2.5". Empty = every predefined piped scan on index 12.
+        self.allScansCatalog = ""
         # This determines how many days apart the backtest calculations are run.
         # For example, for weekly backtest calculations, set this to 5 (5 days = 1 week)
         # For fortnightly, set this to 10 and so on (10 trading sessions = 2 weeks)
@@ -288,6 +297,9 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "atrtrailingstopvolumeconfirmation", "y" if self.atrTrailingStopVolumeConfirmation else "n")
             parser.set("config", "enablePortfolioCalculations", "y" if self.enablePortfolioCalculations else "n")
             parser.set("config", "enableUsageAnalytics", "y" if self.enableUsageAnalytics else "n")
+            parser.set("config", "subscriptionsOwnerOnly", "y" if self.subscriptionsOwnerOnly else "n")
+            parser.set("config", "dbProvider", str(self.dbProvider))
+            parser.set("config", "allScansCatalog", str(self.allScansCatalog))
             parser.set("config", "generalTimeout", str(self.generalTimeout))
             parser.set("config", "logsEnabled", "y" if (self.logsEnabled or "PKDevTools_Default_Log_Level" in os.environ.keys()) else "n")
             parser.set("config", "longTimeout", str(self.longTimeout))
@@ -836,6 +848,11 @@ class tools(SingletonMixin, metaclass=SingletonType):
                     if "y" not in str(parser.get("config", "enableUsageAnalytics")).lower()
                     else True
                 )
+                self.subscriptionsOwnerOnly = (
+                    "n" not in str(parser.get("config", "subscriptionsOwnerOnly", fallback="y")).strip().lower()
+                )
+                self.dbProvider = str(parser.get("config", "dbProvider", fallback="turso")).strip().lower() or "turso"
+                self.allScansCatalog = str(parser.get("config", "allScansCatalog", fallback="")).strip()
                 self.longTimeout = float(parser.get("config", "longTimeout"))
                 self.maxdisplayresults = int(parser.get("config", "maxdisplayresults"))
                 self.maxNetworkRetryCount = int(parser.get("config", "maxNetworkRetryCount"))

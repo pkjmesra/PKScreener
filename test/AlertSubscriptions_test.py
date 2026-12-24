@@ -1,0 +1,585 @@
+"""Fast, network-free tests for bot alert subscriptions.
+
+The real PKDevTools DBManager SQL runs against an in-memory SQLite database that has the
+remote schema (users, alertsubscriptions, scannerjobs, alertssummary), so the charge, the
+subscriber registration and the "survives a restart" behaviour are exercised for real.
+"""
+import sqlite3
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
+import pytest
+from PKDevTools.classes.DBManager import DBManager
+
+import pkscreener.classes.AlertSubscriptions as A
+from pkscreener.classes.MarketMonitor import MarketMonitor
+
+SCHEMA = """
+CREATE TABLE users(userid INTEGER PRIMARY KEY, username TEXT, name TEXT, email TEXT, mobile TEXT,
+                   otpvaliduntil TEXT, totptoken TEXT, subscriptionmodel TEXT, lastotp TEXT);
+CREATE TABLE alertsubscriptions(userId INTEGER PRIMARY KEY, balance REAL DEFAULT 0, scannerJobs TEXT DEFAULT '');
+CREATE TABLE scannerjobs(scannerId TEXT PRIMARY KEY, users TEXT DEFAULT '');
+CREATE TABLE alertssummary(userId INTEGER, scannerId TEXT, timestamp TEXT);
+"""
+
+
+class SqliteDBManager(DBManager):
+    """The real DBManager logic on a shared in-memory connection (a new instance = a bot restart)."""
+
+    def __init__(self, conn):
+        self.libsql_available = False
+        self.url = self.token = None
+        self.conn = conn
+
+    def connection(self):
+        return self.conn
+
+
+@pytest.fixture
+def conn():
+    if hasattr(DBManager, "_schemaReadyFor"):
+        DBManager._schemaReadyFor.clear()  # each in-memory DB needs its own plans table
+    c = sqlite3.connect(":memory:")
+    c.executescript(SCHEMA)
+    return c
+
+
+@pytest.fixture
+def db(conn):
+    return SqliteDBManager(conn)
+
+
+def fund(db, userId, balance, jobs=""):
+    db.execute_query("INSERT INTO alertsubscriptions(userId, balance, scannerJobs) VALUES (?,?,?)",
+                     (userId, balance, jobs), commit=True)
+
+
+def balance_of(db, userId):
+    return db.alertsForUser(userId).balance
+
+
+# ---------- scan id handling ----------
+
+@pytest.mark.parametrize("raw,expected", [
+    ("X_12_9_2.5", "X_12_9_2.5"),
+    ("x:12:9:2.5:D:D", "X_12_9_2.5"),
+    ("  X:12:23 ", "X_12_23"),
+    ("X:12:9:2.5:>|X:0:31:", "X_12_9_2.5_>|X_0_31"),
+    ("", ""),
+    (None, ""),
+])
+def test_canonical_scan_id(raw, expected):
+    assert A.canonicalScanId(raw) == expected
+
+
+def test_single_scan_maps_to_monitor_option():
+    assert A.monitorOptionForScanId("X_12_9_2.5") == "X:12:9:2.5"
+    assert A.monitorOptionForScanId("X_12_23") == "X:12:23"
+
+
+def test_predefined_piped_scan_maps_to_its_pipeline_for_the_chosen_index():
+    assert A.monitorOptionForScanId("P_1_1_12") == "X:12:9:2.5:>|X:0:31:>|X:0:23:>|X:0:27:"
+    assert A.monitorOptionForScanId("P_1_2_14") == "X:14:9:2.5:>|X:0:31:>|X:0:27:"
+
+
+def test_custom_piped_scan_round_trips():
+    option = "X:12:9:2.5:>|X:0:31"
+    assert A.monitorOptionForScanId(A.canonicalScanId(option)) == option
+
+
+@pytest.mark.parametrize("bad", ["", "hello", "P_1_999_12", "P_1_1", "/start"])
+def test_unsupported_scan_ids_have_no_monitor_option(bad):
+    assert A.monitorOptionForScanId(bad) is None
+
+
+def test_prices():
+    assert A.priceForScan("X_12_9_2.5") == 31
+    assert A.priceForScan("P_1_1_12") == 40
+    assert A.priceForScan("X_12_9_2.5_>|X_0_31") == 40
+
+
+@pytest.mark.parametrize("value,expected", [("1", True), ("0", False), ("", False), (None, False), ("abc", False)])
+def test_subscription_flag(value, expected):
+    with patch.object(A, "PKEnvironment") as env:
+        env.return_value.SUBSCRIPTION_ENABLED = value
+        assert A.isSubscriptionEnabled() is expected
+
+
+def test_module_never_touches_tick_or_instrument_settings():
+    import inspect
+    import re
+    source = inspect.getsource(A)
+    # only the mention in the docstring is allowed: no reads of, or writes to, those variables
+    assert not re.search(r"(PKEnvironment\(\)\.DB_|environ[^\n]*DB_(TICKS|TYPE)|getenv\([^)]*DB_)", source)
+
+
+# ---------- subscribe / charge ----------
+
+def test_subscribe_charges_once_and_registers_subscriber(db):
+    fund(db, 1, 100)
+    assert A.subscribeUser(db, 1, "X_12_9_2.5") == (A.SUBSCRIBED, 69)
+    assert balance_of(db, 1) == 69
+    assert db.alertsForUser(1).scannerJobs == ["X_12_9_2.5"]
+    assert db.usersForScannerJobId("X_12_9_2.5") == ["1"]
+
+
+def test_subscribe_with_exactly_enough_balance_leaves_zero(db):
+    fund(db, 1, 31)
+    assert A.subscribeUser(db, 1, "X_12_23") == (A.SUBSCRIBED, 0)
+
+
+@pytest.mark.parametrize("balance", [0, 30.99])
+def test_insufficient_balance_never_subscribes_or_charges(db, balance):
+    fund(db, 1, balance)
+    assert A.subscribeUser(db, 1, "X_12_23")[0] == A.INSUFFICIENT_BALANCE
+    assert balance_of(db, 1) == balance
+    assert db.usersForScannerJobId("X_12_23") == []
+    assert A.activeScanOptions(db) == {}
+
+
+def test_user_without_any_balance_row_cannot_subscribe(db):
+    assert A.subscribeUser(db, 7, "X_12_23")[0] == A.INSUFFICIENT_BALANCE
+    assert db.alertsForUser(7) is None
+
+
+def test_piped_scan_costs_more(db):
+    fund(db, 1, 35)
+    assert A.subscribeUser(db, 1, "P_1_1_12")[0] == A.INSUFFICIENT_BALANCE
+    fund(db, 2, 40)
+    assert A.subscribeUser(db, 2, "P_1_1_12") == (A.SUBSCRIBED, 0)
+
+
+def test_second_tap_does_not_charge_again(db):
+    fund(db, 1, 100)
+    A.subscribeUser(db, 1, "X_12_23")
+    assert A.subscribeUser(db, 1, "x:12:23") == (A.ALREADY_SUBSCRIBED, 69)
+    assert balance_of(db, 1) == 69
+
+
+def test_lost_race_cannot_overdraw(db, monkeypatch):
+    """Legacy (pre-plans PKDevTools) path: balance read as sufficient, spent before the charge ran."""
+    monkeypatch.delattr(DBManager, "subscribeToScan", raising=False)
+    fund(db, 1, 40)
+    real = db.alertsForUser
+    stale = real(1)
+    calls = []
+
+    def stale_then_real(userID, user=None):
+        calls.append(1)
+        return stale if len(calls) == 1 else real(userID, user)
+
+    db.alertsForUser = stale_then_real
+    db.execute_query("UPDATE alertsubscriptions SET balance = 5 WHERE userId = 1", commit=True)
+    status, _ = A.subscribeUser(db, 1, "X_12_23")
+    assert status == A.INSUFFICIENT_BALANCE
+    assert balance_of(db, 1) == 5
+    assert db.usersForScannerJobId("X_12_23") == []
+
+
+def test_failed_registration_refunds_the_charge(db, monkeypatch):
+    """Legacy (pre-plans PKDevTools) path refunds; the plans path rolls the transaction back."""
+    monkeypatch.delattr(DBManager, "subscribeToScan", raising=False)
+    fund(db, 1, 100)
+    db.topUpScannerJobs = MagicMock(return_value=False)
+    assert A.subscribeUser(db, 1, "X_12_23")[0] == A.ERROR
+    assert balance_of(db, 1) == 100
+    assert "X_12_23" not in db.alertsForUser(1).scannerJobs
+
+
+def test_many_scans_and_many_users_are_kept_separate(db):
+    fund(db, 1, 200)
+    fund(db, 2, 200)
+    A.subscribeUser(db, 1, "X_12_9_2.5")
+    A.subscribeUser(db, 1, "X_12_23")
+    A.subscribeUser(db, 2, "X_12_23")
+    assert sorted(db.usersForScannerJobId("X_12_23")) == ["1", "2"]
+    assert db.usersForScannerJobId("X_12_9_2.5") == ["1"]
+    assert sorted(db.alertsForUser(1).scannerJobs) == ["X_12_23", "X_12_9_2.5"]
+
+
+# ---------- persistence across a bot restart ----------
+
+def test_subscriptions_are_read_back_from_the_db_after_a_restart(conn):
+    first_run = SqliteDBManager(conn)
+    fund(first_run, 1, 200)
+    A.subscribeUser(first_run, 1, "X_12_9_2.5")
+    A.subscribeUser(first_run, 1, "P_1_2_14")
+    restarted = SqliteDBManager(conn)  # fresh process, nothing in memory
+    assert A.activeScanOptions(restarted) == {
+        "X_12_9_2.5": "X:12:9:2.5",
+        "P_1_2_14": "X:14:9:2.5:>|X:0:31:>|X:0:27:",
+    }
+
+
+def test_active_scan_options_skip_scans_nobody_follows_or_cannot_run(db):
+    db.execute_query("INSERT INTO scannerjobs VALUES ('X_12_23', '')", commit=True)
+    db.execute_query("INSERT INTO scannerjobs VALUES ('GARBAGE', '5')", commit=True)
+    db.execute_query("INSERT INTO scannerjobs VALUES ('X_12_28', ';5')", commit=True)
+    assert A.activeScanOptions(db) == {"X_12_28": "X:12:28"}
+
+
+def test_unsubscribing_removes_the_scan_from_the_next_restart(conn):
+    db = SqliteDBManager(conn)
+    fund(db, 1, 100)
+    A.subscribeUser(db, 1, "X_12_23")
+    db.removeScannerJob(1, "X_12_23")
+    assert A.activeScanOptions(SqliteDBManager(conn)) == {}
+
+
+# ---------- alert fan-out ----------
+
+def test_alert_goes_to_every_subscriber_and_is_recorded(db):
+    for uid in (1, 2, 3):
+        fund(db, uid, 100)
+    A.subscribeUser(db, 1, "X_12_23")
+    A.subscribeUser(db, 2, "X_12_23")
+    A.subscribeUser(db, 3, "X_12_9_2.5")
+    sender = MagicMock()
+    assert A.notifySubscribers(db, "X:12:23:D", "new stocks", sender=sender) == ["1", "2"]
+    assert sorted(c.kwargs["userID"] for c in sender.call_args_list) == [1, 2]
+    assert all(c.kwargs["message"] == "new stocks" for c in sender.call_args_list)
+    rows = db.execute_query("SELECT userId, scannerId FROM alertssummary ORDER BY userId").fetchall()
+    assert rows == [(1, "X_12_23"), (2, "X_12_23")]
+
+
+def test_alert_skips_blank_entries_and_survives_one_failed_send(db):
+    db.execute_query("INSERT INTO scannerjobs VALUES ('X_12_23', ';1;;2;abc')", commit=True)
+    sender = MagicMock(side_effect=[RuntimeError("blocked"), None])
+    assert A.notifySubscribers(db, "X_12_23", "m", sender=sender) == ["2"]
+
+
+def test_no_subscribers_sends_nothing(db):
+    sender = MagicMock()
+    assert A.notifySubscribers(db, "X_12_23", "m", sender=sender) == []
+    sender.assert_not_called()
+
+
+# ---------- capturing user data ----------
+
+def tg(id=1, username="Alice", first="Alice", last="Smith"):
+    return SimpleNamespace(id=id, username=username, first_name=first, last_name=last)
+
+
+def test_profile_never_stores_the_text_none():
+    assert A.telegramProfile(tg(username=None, first="Bob", last=None)) == ("", "Bob")
+    assert A.telegramProfile(tg(username="  Al  ", first="A", last="B")) == ("Al", "A B")
+    assert A.telegramProfile(tg(username=None, first=None, last=None)) == ("", "")
+
+
+def test_profile_sync_updates_changed_fields_only(db):
+    db.execute_query("INSERT INTO users(userid, username, name, totptoken, subscriptionmodel) VALUES (1,'old','Old Name','tok','0')", commit=True)
+    assert A.syncUserProfile(db, tg(1, "NewHandle", "New", "Name")) is True
+    row = db.getUserByID(1)[0]
+    assert (row.username, row.name, row.totptoken) == ("newhandle", "New Name", "tok")
+    assert A.syncUserProfile(db, tg(1, "NewHandle", "New", "Name")) is False
+
+
+def test_profile_sync_ignores_unknown_user(db):
+    assert A.syncUserProfile(db, tg(99)) is False
+
+
+# ---------- monitor -> subscribers ----------
+
+@pytest.fixture
+def monitor():
+    # Built outside the singleton so the shared MarketMonitor other tests use is left untouched.
+    instance = MarketMonitor.__new__(MarketMonitor)
+    MarketMonitor.__init__(instance, monitors=["X:12:9:2.5", "X:12:23"], maxNumResultsPerRow=3,
+                           maxNumColsInEachResult=6, maxNumRowsInEachResult=10, maxNumResultRowsInMonitor=2,
+                           pinnedIntervalWaitSeconds=0, alertOptions=[])
+    return instance
+
+
+def results(*stocks):
+    return pd.DataFrame({"Stock": list(stocks), "LTP": ["100.5"] * len(stocks),
+                         "%Chng": ["1.2% (x)"] * len(stocks), "52Wk-H": ["110"] * len(stocks),
+                         "RSI": ["60"] * len(stocks), "volume": ["2.5"] * len(stocks)}).set_index("Stock")
+
+
+def test_new_stocks_alert_only_the_subscribers_of_that_scan(monitor):
+    df = results("AAA", "BBB", "CCC")
+    monitor._alertSourceDf = df
+    monitor.alertStocks = ["BBB"]
+    with patch.object(A, "isSubscriptionEnabled", return_value=True), \
+            patch.object(A, "notifySubscribers", return_value=["1"]) as notify, \
+            patch("PKDevTools.classes.DBManager.DBManager", return_value=MagicMock()):
+        assert monitor._notifySubscribers("X:12:9:2.5:D:D", "Some > Scan", "10:00:00") == ["1"]
+    scan_id, message = notify.call_args.args[1], notify.call_args.args[2]
+    assert A.canonicalScanId(scan_id) == "X_12_9_2.5"
+    assert "BBB" in message and "AAA" not in message and "CCC" not in message
+
+
+def test_no_alert_without_new_stocks_or_when_subscriptions_are_off(monitor):
+    monitor._alertSourceDf = results("AAA")
+    with patch.object(A, "notifySubscribers") as notify:
+        monitor.alertStocks = []
+        with patch.object(A, "isSubscriptionEnabled", return_value=True):
+            assert monitor._notifySubscribers("X:12:9:2.5", "m", "t") == []
+        monitor.alertStocks = ["AAA"]
+        with patch.object(A, "isSubscriptionEnabled", return_value=False):
+            assert monitor._notifySubscribers("X:12:9:2.5", "m", "t") == []
+    notify.assert_not_called()
+
+
+def test_alert_failure_never_breaks_the_monitor(monitor):
+    monitor._alertSourceDf = results("AAA")
+    monitor.alertStocks = ["AAA"]
+    with patch.object(A, "isSubscriptionEnabled", return_value=True), \
+            patch.object(A, "notifySubscribers", side_effect=RuntimeError("db down")), \
+            patch("PKDevTools.classes.DBManager.DBManager", return_value=MagicMock()):
+        assert monitor._notifySubscribers("X:12:9:2.5", "m", "t") == []
+
+
+# ---------- plans (weekly / monthly / auto-renew credits) ----------
+
+has_plans = hasattr(DBManager, "subscribeToScan")
+needs_plans = pytest.mark.skipif(not has_plans, reason="installed PKDevTools predates subscription plans")
+
+
+@pytest.fixture
+def fresh_plan_schema():
+    if has_plans:
+        DBManager._schemaReadyFor.clear()
+    yield
+    if has_plans:
+        DBManager._schemaReadyFor.clear()
+
+
+def test_prices_match_the_package_list():
+    assert A.priceForScan("X_12_23", A.DAILY) == 31       # One_Regular_Scan_Alerts_1_Day
+    assert A.priceForScan("P_1_2_14", A.DAILY) == 40      # One_Piped_Scan_Alerts_1_Day
+    assert A.priceForScan("X_12_23", A.CREDITS) == 31 and A.priceForScan("P_1_2_14", A.CREDITS) == 40
+    for plan, price in {A.ALL_1D: 130, A.ALL_1W: 600, A.ALL_1M: 2000, A.ALL_6M: 11000, A.ALL_1Y: 22000}.items():
+        assert A.priceForScan("X_12_23", plan) == price == A.priceForScan("P_1_2_14", plan)  # not per scan
+    assert A.priceForScan("X_12_23", "bogus") == 31  # unknown plan falls back to one daily scan
+
+
+@pytest.mark.parametrize("data,expected", [
+    ("SUB_X_12_23", (A.DAILY, "X_12_23")),
+    ("SUBC_P_1_2_14", (A.CREDITS, "P_1_2_14")),
+    ("subc_x_12_23", (A.CREDITS, "X_12_23")),
+    ("SUBA1D_ALL", (A.ALL_1D, "ALL")),
+    ("SUBA1W_ALL", (A.ALL_1W, "ALL")),
+    ("SUBA1M_X_12_9_2.5", (A.ALL_1M, "ALL")),  # the scan in the button does not matter for a package
+    ("SUBA6M_ALL", (A.ALL_6M, "ALL")),
+    ("SUBA1Y_ALL", (A.ALL_1Y, "ALL")),
+    ("CAN_X_12_23", None),
+    ("", None),
+    (None, None),
+])
+def test_parse_subscribe_callback(data, expected):
+    assert A.parseSubscribeCallback(data) == expected
+
+
+def test_callback_pattern_matches_every_button():
+    import re
+    for row in A.planButtons("P_1_2_14"):
+        assert re.match(A.CALLBACK_PATTERN, row[0]["callback_data"])
+    assert not re.match(A.CALLBACK_PATTERN, "CAN_X_12_23")
+
+
+def test_plan_buttons_fit_telegram_limit_roundtrip_and_show_prices():
+    for scan in ("X_12_23", "X_12_9_2.5", "P_1_2_14", "P_1_20_4"):
+        rows = A.planButtons(scan)
+        assert len(rows) == len(A.PLANS) == 7
+        for row in rows:
+            data = row[0]["callback_data"]
+            assert len(data.encode()) <= 64
+            assert A.parseSubscribeCallback(data) is not None
+    texts = [r[0]["text"] for r in A.planButtons("X_12_23")]
+    assert "₹ 31/day" in texts[1] and any("All_Scans_1_Year - ₹ 22000" in t for t in texts)
+    assert "₹ 40" in A.planButtons("P_1_2_14")[0][0]["text"]
+
+
+def test_all_scans_catalog_default_and_configured(monkeypatch):
+    from pkscreener.classes import ConfigManager
+    cm = ConfigManager.tools()
+    monkeypatch.setattr(cm, "allScansCatalog", "", raising=False)
+    default = A.allScansCatalog()
+    assert default[0] == "P_1_1_12" and len(default) > 10 and all(A.monitorOptionForScanId(x) for x in default)
+    monkeypatch.setattr(cm, "allScansCatalog", "x_12_23, P_1_2_14", raising=False)
+    assert A.allScansCatalog() == ["X_12_23", "P_1_2_14"]
+
+
+def test_describe_plan_lines():
+    assert "today only" in A.describePlan({"scannerId": "X_12_23", "plan": A.DAILY})
+    line = A.describePlan({"scannerId": "ALL", "plan": A.ALL_1M, "validUntil": "2027-01-23"})
+    assert line.startswith("All scans") and "until 2027-01-23" in line
+    assert "auto-renews" in A.describePlan({"scannerId": "X_12_23", "plan": A.CREDITS, "price": 31})
+
+
+def test_end_of_subscription_notices():
+    notices = A.endOfSubscriptionNotices({"lapsed": [(1, "X_12_23")], "expired": [(2, "P_1_2_14")], "restored": []})
+    assert [u for u, _ in notices] == [1, 2]
+    assert "balance" in notices[0][1] and "ended" in notices[1][1]
+    assert A.endOfSubscriptionNotices({}) == []
+
+
+def test_activate_without_plan_support_is_a_noop():
+    assert A.activateStandingSubscriptions(object()) == {"restored": [], "expired": [], "lapsed": []}
+
+
+def test_activate_delegates_with_charge():
+    mgr = MagicMock()
+    mgr.restoreStandingSubscriptions.return_value = {"restored": [(1, "X")], "expired": [], "lapsed": []}
+    assert A.activateStandingSubscriptions(mgr)["restored"] == [(1, "X")]
+    mgr.restoreStandingSubscriptions.assert_called_once_with(charge=True)
+
+
+def test_first_charge_day_is_a_ymd_string():
+    import re
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", A.firstChargeDay())
+
+
+def test_package_refused_on_old_pkdevtools():
+    class Old:  # no subscribeToScan
+        pass
+    assert A.subscribeUser(Old(), 1, "X_12_23", plan=A.ALL_1M) == (A.ERROR, 0)
+
+
+@needs_plans
+def test_monthly_package_charges_fixed_price_and_survives_daily_reset(db, fresh_plan_schema):
+    fund(db, 7, 3000)
+    status, bal = A.subscribeUser(db, 7, "X_12_23", plan=A.ALL_1M)
+    assert status == A.SUBSCRIBED and bal == 1000  # 2000, not per scan
+    assert db.usersForScannerJobId("ALL") == ["7"]
+    db.resetScannerJobs()
+    assert "ALL" in db.alertsForUser(7).scannerJobs  # kept for the term
+    assert balance_of(db, 7) == 1000  # and not charged again
+    assert db.standingSubscriptions(7)[0]["plan"] == A.ALL_1M
+
+
+@needs_plans
+def test_one_day_package_is_cleared_by_reset(db, fresh_plan_schema):
+    fund(db, 7, 500)
+    assert A.subscribeUser(db, 7, "X", plan=A.ALL_1D)[1] == 370
+    db.resetScannerJobs()
+    assert db.usersForScannerJobId("ALL") == []
+
+
+@needs_plans
+def test_package_covers_single_scans_without_a_second_charge(db, fresh_plan_schema):
+    fund(db, 7, 3000)
+    A.subscribeUser(db, 7, "X_12_23", plan=A.ALL_1W)
+    assert A.subscribeUser(db, 7, "X_12_23")[0] == A.ALREADY_SUBSCRIBED
+    assert A.subscribeUser(db, 7, "X_12_23", plan=A.ALL_1M)[0] == A.ALREADY_SUBSCRIBED
+    assert balance_of(db, 7) == 2400
+
+
+@needs_plans
+def test_all_scans_subscriber_makes_monitor_run_the_catalog_and_gets_every_alert(db, fresh_plan_schema, monkeypatch):
+    fund(db, 7, 3000)
+    fund(db, 8, 100)
+    monkeypatch.setattr(A, "allScansCatalog", lambda: ["X_12_23", "P_1_2_14"])
+    A.subscribeUser(db, 7, "x", plan=A.ALL_1W)
+    assert set(A.activeScanOptions(db)) == {"X_12_23", "P_1_2_14"}
+    A.subscribeUser(db, 8, "X_12_9_2.5")  # an individual scan is monitored too
+    assert set(A.activeScanOptions(db)) == {"X_12_23", "P_1_2_14", "X_12_9_2.5"}
+    sent = []
+    got = A.notifySubscribers(db, "X_12_23", "hi", sender=lambda **kw: sent.append(kw["userID"]))
+    assert got == ["7"] and sent == [7]  # user 8 only subscribed to another scan
+    got = A.notifySubscribers(db, "X_12_9_2.5", "hi", sender=lambda **kw: None)
+    assert got == ["7", "8"]  # the package holder gets it as well
+
+
+def test_end_notices_name_the_package():
+    text = A.endOfSubscriptionNotices({"expired": [(1, "ALL")], "lapsed": []})[0][1]
+    assert "all scans" in text
+
+
+@needs_plans
+def test_daily_plan_cleared_by_reset(db, fresh_plan_schema):
+    fund(db, 8, 100)
+    assert A.subscribeUser(db, 8, "X_12_23")[0] == A.SUBSCRIBED
+    db.resetScannerJobs()
+    assert "X_12_23" not in db.alertsForUser(8).scannerJobs
+
+
+@needs_plans
+def test_insufficient_balance_for_package_but_enough_for_a_scan(db, fresh_plan_schema):
+    fund(db, 9, 100)
+    status, bal = A.subscribeUser(db, 9, "X_12_23", plan=A.ALL_1M)
+    assert status == A.INSUFFICIENT_BALANCE and bal == 100
+    assert A.subscribeUser(db, 9, "X_12_23", plan=A.DAILY)[0] == A.SUBSCRIBED
+
+
+@needs_plans
+def test_credits_plan_is_dormant_after_reset_and_charged_at_open(db, fresh_plan_schema):
+    fund(db, 10, 100)
+    status, bal = A.subscribeUser(db, 10, "X_12_23", plan=A.CREDITS, chargedFor="2020-01-01")
+    assert status == A.SUBSCRIBED and bal == 69
+    db.resetScannerJobs()
+    assert balance_of(db, 10) == 69  # reset never charges
+    outcome = A.activateStandingSubscriptions(db)
+    assert (10, "X_12_23") in [tuple(x) for x in outcome["restored"]]
+    assert balance_of(db, 10) == 38
+    again = A.activateStandingSubscriptions(db)  # idempotent within a day
+    assert balance_of(db, 10) == 38 and not again["lapsed"]
+
+
+@needs_plans
+def test_credits_plan_lapses_when_balance_runs_out(db, fresh_plan_schema):
+    fund(db, 11, 40)
+    assert A.subscribeUser(db, 11, "X_12_23", plan=A.CREDITS, chargedFor="2020-01-01")[0] == A.SUBSCRIBED
+    db.resetScannerJobs()
+    outcome = A.activateStandingSubscriptions(db)  # 9 left < 31
+    assert (11, "X_12_23") in [tuple(x) for x in outcome["lapsed"]]
+    assert "X_12_23" not in db.alertsForUser(11).scannerJobs
+    assert db.standingSubscriptions(11) == []
+
+
+@needs_plans
+def test_cancelling_removes_standing_plan(db, fresh_plan_schema):
+    fund(db, 12, 1000)
+    A.subscribeUser(db, 12, "x", plan=A.ALL_1W)
+    db.removeScannerJob(12, "ALL")
+    assert db.standingSubscriptions(12) == []
+    db.resetScannerJobs()
+    assert "ALL" not in db.alertsForUser(12).scannerJobs
+
+
+# ---------- owner-only test mode ----------
+
+def _user(name):
+    return SimpleNamespace(username=name, id=1)
+
+
+@pytest.fixture
+def enabled(monkeypatch):
+    monkeypatch.setattr(A, "isSubscriptionEnabled", lambda: True)
+
+
+def test_owner_only_mode_allows_just_the_owner(enabled):
+    assert A.subscriptionsAvailableTo(_user("Itsonlypk"), "Itsonlypk", ownerOnly=True)
+    assert A.subscriptionsAvailableTo(_user("ITSONLYPK"), "itsonlypk", ownerOnly=True)  # case-insensitive
+    assert not A.subscriptionsAvailableTo(_user("someoneelse"), "Itsonlypk", ownerOnly=True)
+    assert not A.subscriptionsAvailableTo(_user(None), "Itsonlypk", ownerOnly=True)
+    assert not A.subscriptionsAvailableTo(None, "Itsonlypk", ownerOnly=True)
+    assert not A.subscriptionsAvailableTo(_user(""), "", ownerOnly=True)  # blank never matches blank
+
+
+def test_config_switch_opens_subscriptions_to_everyone(enabled):
+    assert A.subscriptionsAvailableTo(_user("someoneelse"), "Itsonlypk", ownerOnly=False)
+    assert A.subscriptionsAvailableTo(_user(None), "Itsonlypk", ownerOnly=False)
+
+
+def test_nobody_gets_subscriptions_when_the_feature_is_off(monkeypatch):
+    monkeypatch.setattr(A, "isSubscriptionEnabled", lambda: False)
+    assert not A.subscriptionsAvailableTo(_user("Itsonlypk"), "Itsonlypk", ownerOnly=True)
+    assert not A.subscriptionsAvailableTo(_user("Itsonlypk"), "Itsonlypk", ownerOnly=False)
+
+
+def test_owner_only_defaults_to_config_and_fails_closed(enabled, monkeypatch):
+    from pkscreener.classes import ConfigManager
+    monkeypatch.setattr(ConfigManager.tools(), "subscriptionsOwnerOnly", True, raising=False)
+    assert A.subscriptionsOwnerOnly() is True
+    assert not A.subscriptionsAvailableTo(_user("x"), "Itsonlypk")
+    monkeypatch.setattr(ConfigManager.tools(), "subscriptionsOwnerOnly", False, raising=False)
+    assert A.subscriptionsAvailableTo(_user("x"), "Itsonlypk")
+
+
+def test_config_manager_defaults():
+    from pkscreener.classes import ConfigManager
+    cm = ConfigManager.tools()
+    assert cm.subscriptionsOwnerOnly in (True, False) and cm.dbProvider in ("turso", "sqlite")

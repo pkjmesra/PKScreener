@@ -269,6 +269,7 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         highlightCols = []
         telegram_df = None
         screen_monitor_df = screen_df.copy()
+        self._alertSourceDf = screen_df.copy()
         monitorPosition = self.monitorPositions.get(screenOptions)
         
         # Update display based on mode
@@ -334,14 +335,14 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         
         return telegram_df if "RUNNER" in os.environ.keys() else None
     
-    def _prepareGridModeData(self, screen_monitor_df, ImageUtility, telegram):
+    def _prepareGridModeData(self, screen_monitor_df, ImageUtility, telegram, maxRows=None):
         """Prepare data for grid display mode."""
         screen_monitor_df.reset_index(inplace=True)
         with pd.option_context('mode.chained_assignment', None):
             rsi_col = "RSI/i" if "RSI/i" in screen_monitor_df.columns else "RSI"
             screen_monitor_df = screen_monitor_df[[
                 "Stock", "LTP", "%Chng", "52Wk-H", rsi_col, "volume"
-            ]].head(self.maxNumRowsInEachResult - 1)
+            ]].head(self.maxNumRowsInEachResult - 1 if maxRows is None else maxRows)
             
             # Format columns
             screen_monitor_df.loc[:, "%Chng"] = screen_monitor_df.loc[:, "%Chng"].astype(str).apply(
@@ -536,6 +537,7 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         """Handle alert sounds and Telegram updates."""
         from pkscreener.classes import Utility
         
+        self._notifySubscribers(screenOptions, chosenMenu, dbTimestamp)
         shouldAlert = (
             (screenOptions in self.alertOptions and numRecords > 1) or
             len(self.alertStocks) > 0
@@ -564,24 +566,49 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
             sleep(self.pinnedIntervalWaitSeconds)
     
     def _handlePinnedModeAlert(self, screenOptions, chosenMenu, dbTimestamp, telegram_df):
-        """Handle alerts in pinned single monitor mode."""
-        if telegram_df is not None:
-            telegram_df.reset_index(inplace=True)
-            notify_df = telegram_df[telegram_df["Stock"].isin(self.alertStocks)]
-            notify_df = notify_df[["Stock", "LTP", "Ch%", "Vol"]].head(50)
-            
-            if len(notify_df) > 0:
-                notify_output = self.updateIfRunningInTelegramBotMode(
-                    screenOptions, chosenMenu, dbTimestamp, False,
-                    notify_df, maxcolwidths=None
-                )
-                if len(notify_output) > 0:
-                    from PKDevTools.classes.pubsub.publisher import PKUserService
-                    PKUserService().notify_user(
-                        scannerID=self.getScanOptionName(screenOptions),
-                        notification=notify_output
-                    )
-    
+        """Pinned single monitor mode: subscribers are alerted by _notifySubscribers for every mode."""
+        return None
+
+    def _notifySubscribers(self, screenOptions, chosenMenu, dbTimestamp):
+        """
+        Send the stocks that just appeared in this scan to everyone subscribed to it.
+
+        Works in grid and pinned mode alike (the old path only ran in pinned mode on a CI
+        runner). Does nothing unless SUBSCRIPTION_ENABLED and there are new stocks, so the DB
+        is only queried when an alert is actually due.
+        """
+        if not self.alertStocks:
+            return []
+        try:
+            import pkscreener.classes.AlertSubscriptions as AlertSubs
+            if not AlertSubs.isSubscriptionEnabled():
+                return []
+            from pkscreener.classes import ImageUtility
+            source = getattr(self, "_alertSourceDf", None)
+            if source is None or source.empty:
+                return []
+            alerted = source.reset_index()
+            keep = alerted["Stock"].apply(
+                lambda x: ImageUtility.PKImageTools.stockNameFromDecoratedName(str(x)) in self.alertStocks)
+            alerted = alerted[keep].set_index("Stock")
+            if alerted.empty:
+                return []
+            _, notify_df = self._prepareGridModeData(alerted, ImageUtility, True, maxRows=50)
+            if notify_df is None or len(notify_df) == 0:
+                return []
+            output = self.updateIfRunningInTelegramBotMode(
+                screenOptions, chosenMenu, dbTimestamp, False, notify_df, maxcolwidths=None
+            )
+            if not output:
+                return []
+            from PKDevTools.classes.DBManager import DBManager
+            return AlertSubs.notifySubscribers(
+                DBManager(), self.getScanOptionName(screenOptions), output
+            )
+        except Exception as e:
+            default_logger().debug(e, exc_info=True)
+            return []
+
     # ========================================================================
     # Telegram Integration
     # ========================================================================
