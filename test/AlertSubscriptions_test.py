@@ -55,6 +55,12 @@ def fund(db, userId, balance, jobs=""):
                      (userId, balance, jobs), commit=True)
 
 
+def add_alert(db, userId, scanId, time="23:59:59", day=None):
+    from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+    db.execute_query("INSERT INTO alertssummary(userId, scannerId, timestamp) VALUES (?,?,?)",
+                     (userId, scanId, f"{day or PKDateUtilities.YmdStringFromDate()} {time}"), commit=True)
+
+
 def balance_of(db, userId):
     return db.alertsForUser(userId).balance
 
@@ -510,6 +516,7 @@ def test_credits_plan_is_dormant_after_reset_and_charged_at_open(db, fresh_plan_
     fund(db, 10, 100)
     status, bal = A.subscribeUser(db, 10, "X_12_23", plan=A.CREDITS, chargedFor="2020-01-01")
     assert status == A.SUBSCRIBED and bal == 69
+    add_alert(db, 10, "X_12_23", day="2020-01-01")  # the paid-for day had an alert, so its charge stands
     db.resetScannerJobs()
     assert balance_of(db, 10) == 69  # reset never charges
     outcome = A.activateStandingSubscriptions(db)
@@ -523,6 +530,7 @@ def test_credits_plan_is_dormant_after_reset_and_charged_at_open(db, fresh_plan_
 def test_credits_plan_lapses_when_balance_runs_out(db, fresh_plan_schema):
     fund(db, 11, 40)
     assert A.subscribeUser(db, 11, "X_12_23", plan=A.CREDITS, chargedFor="2020-01-01")[0] == A.SUBSCRIBED
+    add_alert(db, 11, "X_12_23", day="2020-01-01")
     db.resetScannerJobs()
     outcome = A.activateStandingSubscriptions(db)  # 9 left < 31
     assert (11, "X_12_23") in [tuple(x) for x in outcome["lapsed"]]
@@ -647,3 +655,111 @@ def test_auto_renew_package_renews_when_validity_ends_and_stops_when_balance_is_
     db.execute_query("UPDATE alertsubscriptions SET balance = 100 WHERE userId = 3", commit=True)
     out = db.restoreStandingSubscriptions(today=PKDateUtilities.YmdStringFromDate(n=14))
     assert out["lapsed"] == [(3, "ALL")] and balance_of(db, 3) == 100
+
+
+# ---------- reversal of charges that bought no alerts ----------
+
+has_refunds = hasattr(DBManager, "cancelScanSubscription")
+needs_refunds = pytest.mark.skipif(not has_refunds, reason="installed PKDevTools predates charge reversal")
+
+
+def test_reversal_text_says_why_and_shows_balance_and_remaining_subscriptions():
+    text = A.reversalText("cancelled", "X_12_23", 31, 100, ["P_1_2_14", "ALL"])
+    assert "before any alert" in text and "₹ 31" in text and "₹ 100" in text
+    assert "<b>P_1_2_14</b>" in text and "<b>all scans</b>" in text
+    none = A.reversalText("no_alert_day", "ALL", 130, 500, [], day="2026-12-24")
+    assert "2026-12-24" in none and "no active scan subscriptions" in none and "₹ 130" in none
+
+
+def test_cancel_without_refund_support_just_unsubscribes():
+    class Old:
+        def removeScannerJob(self, uid, scan):
+            return True
+    out = A.cancelSubscription(Old(), 1, "x_12_23")
+    assert out["removed"] is True and out["refunded"] == 0 and out["text"] == ""
+
+
+@needs_refunds
+def test_cancel_before_any_alert_returns_the_charge_with_a_message(db, fresh_plan_schema):
+    fund(db, 1, 100)
+    A.subscribeUser(db, 1, "X_12_23")
+    out = A.cancelSubscription(db, 1, "X_12_23")
+    assert out["refunded"] == 31 and balance_of(db, 1) == 100
+    assert "reversed" in out["text"] and "₹ 100" in out["text"] and "no active scan subscriptions" in out["text"]
+
+
+@needs_refunds
+def test_cancel_after_an_alert_keeps_the_charge_and_sends_no_reversal_text(db, fresh_plan_schema):
+    fund(db, 1, 100)
+    A.subscribeUser(db, 1, "X_12_23")
+    add_alert(db, 1, "X_12_23")
+    out = A.cancelSubscription(db, 1, "X_12_23")
+    assert out["removed"] and out["refunded"] == 0 and out["text"] == "" and balance_of(db, 1) == 69
+
+
+@needs_refunds
+def test_end_of_day_settlement_notifies_once_per_user_with_total_balance_and_remaining(db, fresh_plan_schema):
+    fund(db, 1, 5000)
+    A.subscribeUser(db, 1, "X_12_23")                     # no alert all day -> reversed
+    A.subscribeUser(db, 1, "P_1_2_14")                    # same
+    fund(db, 2, 600)
+    A.subscribeUser(db, 2, "x", plan=A.ALL_1W)            # long package: kept, not reversed
+    notices = dict(A.settleDayRefunds(db))
+    assert set(notices) == {1}
+    text = notices[1]
+    assert "₹ 71" in text and "X_12_23" in text and "P_1_2_14" in text and "₹ 5000" in text
+    assert "no active scan subscriptions" in text  # both were one-day passes
+    assert balance_of(db, 1) == 5000 and balance_of(db, 2) == 0
+
+
+@needs_refunds
+def test_settlement_then_cancel_or_cancel_then_settlement_reverses_once(db, fresh_plan_schema):
+    fund(db, 1, 100)
+    fund(db, 2, 100)
+    A.subscribeUser(db, 1, "X_12_23")
+    A.subscribeUser(db, 2, "X_12_23")
+    assert len(A.settleDayRefunds(db)) == 2
+    assert A.cancelSubscription(db, 1, "X_12_23")["refunded"] == 0   # already reversed at the close
+    assert A.cancelSubscription(db, 2, "X_12_23")["text"] == ""
+    assert balance_of(db, 1) == balance_of(db, 2) == 100
+
+    fund(db, 3, 100)
+    A.subscribeUser(db, 3, "X_12_23")
+    assert A.cancelSubscription(db, 3, "X_12_23")["refunded"] == 31
+    assert A.settleDayRefunds(db) == [] and balance_of(db, 3) == 100
+
+
+@needs_refunds
+def test_settlement_keeps_a_package_credits_user_informed_of_what_remains(db, fresh_plan_schema):
+    fund(db, 1, 200)
+    A.subscribeUser(db, 1, "X_12_23", plan=A.CREDITS, chargedFor=A.firstChargeDay())
+    ((uid, text),) = A.settleDayRefunds(db, today=A.firstChargeDay())
+    assert uid == 1 and "<b>X_12_23</b>" in text and "Your remaining scan subscriptions: <b>X_12_23</b>" in text
+
+
+def test_settlement_without_support_is_a_noop():
+    assert A.settleDayRefunds(object()) == []
+
+
+# ---------- /OTP reply: plan details are for the owner only ----------
+
+def _otp(user, ownerOnly=True):
+    return A.otpPlanDetails(user, "Itsonlypk", "All_Scans_1_Month (Expires on: 2027-01-23)", 1234.5,
+                            "Subscribed to [ALL]", "<pre>plans</pre>", ownerOnly=ownerOnly)
+
+
+def test_otp_plan_details_are_sent_to_the_owner_only(enabled):
+    owner = _otp(_user("Itsonlypk"))
+    assert "Current subscription" in owner and "Expires on: 2027-01-23" in owner
+    assert "Current alerts balance" in owner and "1234.5" in owner and "<pre>plans</pre>" in owner
+    for who in (_user("someoneelse"), _user(None), None):
+        assert _otp(who) == ""  # no plan, expiry, balance or plan list
+
+
+def test_otp_plan_details_open_to_all_when_the_switch_is_off(enabled):
+    assert "Current alerts balance" in _otp(_user("someoneelse"), ownerOnly=False)
+
+
+def test_otp_plan_details_are_never_sent_when_subscriptions_are_disabled(monkeypatch):
+    monkeypatch.setattr(A, "isSubscriptionEnabled", lambda: False)
+    assert _otp(_user("Itsonlypk")) == "" and _otp(_user("Itsonlypk"), ownerOnly=False) == ""

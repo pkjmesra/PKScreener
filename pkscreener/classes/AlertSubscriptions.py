@@ -145,6 +145,19 @@ def subscriptionsAvailableTo(user, ownerUser, ownerOnly=None):
     return len(username) > 0 and username == str(ownerUser or "").strip().lower()
 
 
+def otpPlanDetails(user, ownerUser, subscriptionModelName, balance, scannerJobsSubscribed="",
+                   planList="", ownerOnly=None):
+    """
+    The plan part of the bot's /OTP reply: current subscription (with its expiry), alerts balance,
+    subscribed scans and the plan list. Empty for everyone except the owner while subscriptions are
+    in test mode (``subscriptionsOwnerOnly``), and for everyone when SUBSCRIPTION_ENABLED is off.
+    """
+    if not subscriptionsAvailableTo(user, ownerUser, ownerOnly=ownerOnly):
+        return ""
+    return (f"\nCurrent subscription : <b>{subscriptionModelName}</b>.\n"
+            f"Current alerts balance: <b>₹ {balance}</b> {scannerJobsSubscribed}. {planList}")
+
+
 def canonicalScanId(scanId):
     """
     One spelling for a scan in the DB, whether it came from a bot button (``X_12_9_2.5``),
@@ -238,6 +251,80 @@ def describePlan(sub):
         if sub.get("autoRenew"):
             detail = f"{detail}; renews itself for ₹ {sub.get('price') or 0:g} while your balance lasts"
     return f"{name} - {detail}"
+
+
+def _scanName(scanId):
+    return "all scans" if scanId == ALL_SCANS_ID else scanId
+
+
+def _subscriptionsLine(scanIds):
+    names = [_scanName(x) for x in scanIds]
+    if not names:
+        return "You have no active scan subscriptions right now."
+    return "Your remaining scan subscriptions: " + ", ".join(f"<b>{n}</b>" for n in names) + "."
+
+
+def reversalText(reason, scanId, amount, balance, remaining, day=None):
+    """
+    The message a user gets when a charge is reversed: why, what was returned, the current total
+    alerts balance and the subscriptions that remain. ``reason`` is "cancelled" (the user stopped
+    the subscription before any alert was sent) or "no_alert_day" (no alert at all on ``day``).
+    """
+    if reason == "cancelled":
+        why = (f"You stopped <b>{_scanName(scanId)}</b> before any alert was sent to you for it, "
+               f"so the ₹ {amount:g} charged for it has been reversed.")
+    else:
+        why = (f"No alert was raised for any of your subscribed scans on {day or 'the day'}, "
+               f"so the ₹ {amount:g} charged for <b>{_scanName(scanId)}</b> has been reversed.")
+    return (f"{why}\nYour current alerts balance is <b>₹ {balance:g}</b>.\n{_subscriptionsLine(remaining)}\n"
+            "Charges are reversed only once, and only when no alert was sent.")
+
+
+def cancelSubscription(dbManager, userId, scanId):
+    """
+    Unsubscribe a user from a scan. If the charge bought no alert (none sent since it was taken, and
+    it was the user's only subscription) it is reversed, once. Returns the DBManager result dict
+    {"removed", "refunded", "balance", "remaining"} plus "text" (the reversal message, or "").
+    """
+    scanId = canonicalScanId(scanId) if scanId != ALL_SCANS_ID else ALL_SCANS_ID
+    if hasattr(dbManager, "cancelScanSubscription"):
+        result = dict(dbManager.cancelScanSubscription(int(userId), scanId))
+    else:  # PKDevTools without refunds: unsubscribe only
+        result = {"removed": bool(dbManager.removeScannerJob(int(userId), scanId)), "refunded": 0,
+                  "balance": 0, "remaining": []}
+    result["text"] = (reversalText("cancelled", scanId, result["refunded"], result["balance"], result["remaining"])
+                      if result.get("refunded") else "")
+    return result
+
+
+def settleDayRefunds(dbManager, today=None):
+    """
+    End of the trading day: reverse the one-day charges of users who were sent no alert all day
+    (each charge once - already reversed ones are skipped by the DB). Returns [(userId, text)] with
+    one message per user: the reason, the total returned, their balance and what remains.
+    """
+    if not hasattr(dbManager, "refundUnalertedCharges"):
+        return []
+    reversals = dbManager.refundUnalertedCharges(today=today) if today else dbManager.refundUnalertedCharges()
+    byUser = {}
+    for r in reversals:
+        byUser.setdefault(r["userId"], []).append(r)
+    notices = []
+    for userId, items in byUser.items():
+        day = items[0]["day"]
+        total = sum(i["amount"] for i in items)
+        names = ", ".join(f"<b>{_scanName(i['scannerId'])}</b>" for i in items)
+        user = dbManager.alertsForUser(userId)
+        balance = (user.balance or 0) if user is not None else 0
+        # What continues after today: standing plans that are still valid tomorrow or that renew.
+        keeps = [x["scannerId"] for x in dbManager.standingSubscriptions(userId)
+                 if x["plan"] == CREDITS or x.get("autoRenew") or (x.get("validUntil") or "") > day]
+        text = (f"No alert was raised for any of your subscribed scans on {day}, so ₹ {total:g} charged for "
+                f"{names} has been reversed.\nYour current alerts balance is <b>₹ {balance:g}</b>.\n"
+                f"{_subscriptionsLine(list(dict.fromkeys(keeps)))}\n"
+                "Charges are reversed only once, and only when no alert was sent.")
+        notices.append((userId, text))
+    return notices
 
 
 def activateStandingSubscriptions(dbManager):

@@ -1213,9 +1213,12 @@ def cancelAlertSubscription(update: Update, context: CallbackContext):
     reply_markup = default_markup(user=user)
     try:
         dbManager = DBManager()
-        result = dbManager.removeScannerJob(user.id, scanId)
+        outcome = AlertSubs.cancelSubscription(dbManager, user.id, scanId)
+        result = outcome["removed"]
         if result:
             updatedResults = f"<b>{scanId}</b> has been successfully removed from your alert subscription(s). If you re-subscribe, the associated charges will be deducted from your alerts remaining balance. For any feedback, please reach out to @ItsOnlyPK. You can use the <b>Subscriptions</b> button below to check/view your existing subscriptions. We thank you for your support and trust! Keep exploring!"
+            if outcome["text"]:
+                updatedResults = f"{updatedResults}\n\n{outcome['text']}"
         else:
             updatedResults = f"We encountered some <b>error</b> while trying to remove <b>{scanId}</b> from your alert subscription(s). Please try again or reach out to @ItsOnlyPK with feedback. If you re-subscribe, the associated charges will be deducted from your alerts remaining balance. You can use the <b>Subscriptions</b> button below to check/view your existing subscriptions. We thank you for your support and trust! Keep exploring!"
         if hasattr(updateCarrier, "reply_text"):
@@ -1327,13 +1330,17 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
             logger.error(e)
             subscriptionModelName = PKSubscriptionModel.No_Subscription.name
             pass
+        # Test mode: the plan, expiry, alerts balance and plan list are shown to OWNER_USER only.
+        planDetails = AlertSubs.otpPlanDetails(
+            user, OWNER_USER, subscriptionModelName, alertUser.balance if alertUser is not None else 0,
+            scannerJobsSubscribed, subscriptionModelNames)
         if sendOTP:
             if otpValue == 0:
                 updatedResults = f"We are having difficulty generating OTP for your {userText}. Please try again later or reach out to @ItsOnlyPK."
             else:
-                updatedResults = f"Please use the following to login to PKScreener:\n{userText}\n<b>OTP</b>     : <code>{otpValue}</code>\nCurrent subscription : <b>{subscriptionModelName}</b>.\nCurrent alerts balance: <b>₹ {alertUser.balance if alertUser is not None else 0}</b> {scannerJobsSubscribed}. {subscriptionModelNames}"
+                updatedResults = f"Please use the following to login to PKScreener:\n{userText}\n<b>OTP</b>     : <code>{otpValue}</code>{planDetails}"
         else:
-            updatedResults = f"Current subscription: <b>{subscriptionModelName}</b>.\nCurrent alerts balance: <b>₹ {alertUser.balance if alertUser is not None else 0}</b> {scannerJobsSubscribed}. {subscriptionModelNames}"
+            updatedResults = planDetails
         
         #Add new buttons with alert subscription options to cancel
         if alertSubscriptionsAvailable(user) and alertUser is not None:
@@ -1496,6 +1503,62 @@ def activateStandingPlansOncePerDay(dbManager):
             send_message(message=text, userID=int(userId), parse_type="HTML")
         except Exception as e: # pragma: no cover
             logger.error(e)
+
+
+refunds_settled_on = None
+settle_timer = None
+
+
+def settleRefundsAndNotify():
+    """
+    After the close: reverse the one-day charges of users who were sent no alert all day, and tell each
+    of them why, their current balance and what they remain subscribed to. Once a day; each charge can
+    only ever be reversed once, so a user who already cancelled (and was refunded) is not refunded again.
+    """
+    global refunds_settled_on
+    today = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
+    if refunds_settled_on == today or not AlertSubs.isSubscriptionEnabled():
+        return []
+    refunds_settled_on = today
+    notices = []
+    rearm = threading.Timer(20 * 3600, scheduleEndOfDaySettlement)  # the bot may keep running for days
+    rearm.daemon = True
+    rearm.start()
+    try:
+        notices = AlertSubs.settleDayRefunds(DBManager())
+        from PKDevTools.classes.Telegram import send_message
+        for userId, text in notices:
+            try:
+                send_message(message=text, userID=int(userId), parse_type="HTML")
+            except Exception as e: # pragma: no cover
+                logger.error(e)
+    except Exception as e: # pragma: no cover
+        logger.error(e)
+    return notices
+
+
+def scheduleEndOfDaySettlement():
+    """Run settleRefundsAndNotify a couple of minutes after today's close (or now, if the bot started after it)."""
+    global settle_timer
+    try:
+        if not AlertSubs.isSubscriptionEnabled():
+            return
+        if PKDateUtilities.isTodayHoliday()[0]:  # nothing to settle today; look again later (the bot may run for days)
+            settle_timer = threading.Timer(6 * 3600, scheduleEndOfDaySettlement)
+            settle_timer.daemon = True
+            settle_timer.start()
+            return
+        from datetime import timedelta
+        now = PKDateUtilities.currentDateTime()
+        close = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().closeHour, minute=MarketHours().closeMinute) + timedelta(minutes=2)
+        if now >= close:
+            threading.Thread(target=settleRefundsAndNotify, daemon=True).start()
+        else:
+            settle_timer = threading.Timer((close - now).total_seconds(), settleRefundsAndNotify)
+            settle_timer.daemon = True
+            settle_timer.start()
+    except Exception as e: # pragma: no cover
+        logger.error(e)
 
 
 def inSubscriptionWindow():
@@ -3568,6 +3631,7 @@ def runpkscreenerbot(availability=True) -> None:
     if bot_available:
         # Run the intraday monitor
         initializeIntradayTimer()
+        scheduleEndOfDaySettlement()
         loadRegisteredUsers()
         start_scheduled_workflow()
     # Run the bot until the user presses Ctrl-C
