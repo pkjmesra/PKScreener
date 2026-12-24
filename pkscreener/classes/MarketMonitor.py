@@ -34,6 +34,7 @@ from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes import Archiver
 from PKDevTools.classes.SuppressOutput import SuppressOutput
 from PKDevTools.classes.log import default_logger
+from pkscreener.classes.HostedSignalMonitor import configure_hosted_monitor
 
 
 class MarketMonitor(SingletonMixin, metaclass=SingletonType):
@@ -98,6 +99,11 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
                 maxNumRowsInEachResult, maxNumResultRowsInMonitor,
                 pinnedIntervalWaitSeconds, alertOptions
             )
+            if not getattr(self, "_hosted_monitor_attempted", False):
+                message = configure_hosted_monitor()
+                if message is not None:
+                    self._hosted_monitor_attempted = True
+                    OutputControls().printOutput(message)
     
     def _initializeMonitorState(
         self, monitors, maxNumResultsPerRow, maxNumColsInEachResult,
