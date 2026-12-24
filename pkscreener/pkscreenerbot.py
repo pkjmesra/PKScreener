@@ -289,6 +289,7 @@ from PKDevTools.classes.GmailReader import PKGmailReader
 from pkscreener.classes.MenuOptions import MenuRenderStyle, menu, menus,MAX_MENU_OPTION
 from pkscreener.classes.WorkflowManager import run_workflow
 import pkscreener.classes.AlertSubscriptions as AlertSubs
+import pkscreener.classes.ScanEntitlements as Entitlements
 from pkscreener.classes import TelegramUI
 import pkscreener.classes.ConfigManager as ConfigManager
 from pkscreener.classes.PKAnalytics import PKAnalyticsService, AnalyticsCategory, AnalyticsAction, AnalyticsLabel
@@ -665,6 +666,16 @@ def updateSubscription(userid, subvalue, subtype="add"):
         updatedResults = "Uh oh! We ran into a problem enabling your subscription. Please reach out to @ItsOnlyPK to resolve."
         pass
     return updatedResults
+
+
+def refreshConsoleAccess(userid):
+    """
+    A paid alert plan also unlocks the console app: ask the Sub Data workflow to rebuild the user's
+    OTP PDF (PKDevTools grants the model from the alert tables). It runs hourly anyway; this makes it
+    immediate. Fire-and-forget in a thread so the Telegram reply is never delayed or failed by it.
+    """
+    import threading
+    threading.Thread(target=updateSubscription, args=(userid, 0, "update"), daemon=True).start()
 
 
 def matchUTR(update: Update, context: CallbackContext) -> str:
@@ -1463,6 +1474,12 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
     # upi://pay?pa=PKScreener@APL&pn=PKScreener&cu=INR
     payWall = f"Please pay to subscribe:\n1. Using UPI(India) to <a href='https://tinyurl.com/v7h3t233'>PKScreener@APL</a> or\n2. Proudly <a href='https://github.com/sponsors/pkjmesra?frequency=recurring&sponsor=pkjmesra&cache={int(time() / 86400)}'>sponsor</a>\nPlease use\n/check UPI_UTR_HERE_After_Making_Payment to share transaction reference number to automatically update your balance after making payment via UPI.\nAfter that you can try re-subscribing!\nIf you still face any problem, please drop a message to @ItsOnlyPK along with UTR and Scan details on Telegram after paying to enable subscription manually."
     dbManager = DBManager()
+    # A single-scan plan holds exactly one scan; extra scans need an All_Scans package.
+    subscribeAllowed, denialReason = Entitlements.canSubscribeToScan(dbManager, user.id, scanId, plan)
+    if not subscribeAllowed:
+        menuText = f"{Entitlements.denialText(denialReason, scanId)}\nClick /start if you want to restart the session."
+        editMessageText(query=query, editedText=sanitiseTexts(menuText), reply_markup=default_markup(user=user))
+        return START_ROUTES
     # Charge and register atomically: never subscribes without enough balance.
     status, balance = AlertSubs.subscribeUser(
         dbManager, user.id, scanId, requiredBalance, plan=plan,
@@ -1483,6 +1500,7 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
             menuText = f"{menuText}\n<b>Auto-renew is on</b>: when this validity ends, ₹ {requiredBalance} will be deducted from your alerts balance at the next market open and the package continues. If your balance is short it stops and you will be told. You can turn it off from the Subscriptions button."
         markNotifiedIfMarketOpen(user.id)
         ensureSubscriptionMonitor(scanId, user)
+        refreshConsoleAccess(user.id)
     elif status == AlertSubs.ALREADY_SUBSCRIBED:
         menuText = f"You are already subscribed to <b>{what}</b> (or a package that covers it) ! Alerts will be delivered as and when they are raised during market hours on a market-open day. <b>You need to subscribe every morning for any specific alert.</b>"
         ensureSubscriptionMonitor(scanId, user)
@@ -2777,28 +2795,32 @@ def launchScreener(options, user, context, optionChoices, update):
     """
     try:
         scanRequest = optionChoices.replace(" ", "").replace(">", "_").replace(":", "_").replace("_D", "").upper()
-        userSubs = isUserSubscribed(user)
+        is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
+        # Basic scans are free for all. Any other scan needs a plan that covers THAT scan:
+        # All_Scans_*, or the one scan a single-scan plan was bought for (ScanEntitlements).
+        scanAllowed, denialReason = True, Entitlements.ALLOWED
+        if is_subscription_enabled:
+            try:
+                scanAllowed, denialReason = Entitlements.canRequestScan(DBManager(), user.id, scanRequest)
+            except Exception as e: # pragma: no cover
+                logger.error(e)
+                scanAllowed, denialReason = Entitlements.isBasicScan(scanRequest), Entitlements.NEED_SUBSCRIPTION
         try:
-            PKAnalyticsService().send_event("bot_scan", {"bot_userid": str(user.id), "bot_username": str(user.username), "scan_id": str(scanRequest), "user_subscribed": userSubs})
+            PKAnalyticsService().send_event("bot_scan", {"bot_userid": str(user.id), "bot_username": str(user.username), "scan_id": str(scanRequest), "user_subscribed": scanAllowed})
         except Exception as e:
             pass
-        is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
-        if is_subscription_enabled and not userSubs:
-            basicSubscriptions = ["X_0", "X_N", "X_1_"]
-            isBasicScanRequest = False
-            for basicSub in basicSubscriptions:
-                if basicSub in scanRequest:
-                    isBasicScanRequest = True
-                    break
-            if not isBasicScanRequest:
-                responseText = TelegramUI.premium_blocked_card(scanRequest, is_backtest=str(scanRequest).startswith('B'))
-                if update is not None and update.message is not None:
-                    update.message.reply_text(sanitiseTexts(responseText), reply_markup=default_markup(user=user), parse_mode="HTML")
-                else:
-                    editMessageText(query=update.callback_query, editedText=sanitiseTexts(responseText), reply_markup=default_markup(user=user))
-                shareUpdateWithChannel(update=update, context=context, optionChoices=responseText)
-                sendSubscriptionOption(update, context, scanRequest)
-                return False
+        if is_subscription_enabled and not scanAllowed:
+            responseText = TelegramUI.premium_blocked_card(scanRequest, is_backtest=str(scanRequest).startswith('B'))
+            extra = Entitlements.denialText(denialReason, scanRequest)
+            if extra:
+                responseText = f"{responseText}\n{extra}"
+            if update is not None and update.message is not None:
+                update.message.reply_text(sanitiseTexts(responseText), reply_markup=default_markup(user=user), parse_mode="HTML")
+            else:
+                editMessageText(query=update.callback_query, editedText=sanitiseTexts(responseText), reply_markup=default_markup(user=user))
+            shareUpdateWithChannel(update=update, context=context, optionChoices=responseText)
+            sendSubscriptionOption(update, context, scanRequest)
+            return False
 
         if str(optionChoices).upper().startswith("B"):
             optionChoices = optionChoices.replace(" ", "").replace(">", "_").replace(":", "_").replace("_D", "")

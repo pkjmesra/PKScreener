@@ -221,13 +221,41 @@ class TestStartEndAndOtpResponses(unittest.TestCase):
 
     def test_premium_blocked_scan_for_unsubscribed_user(self):
         update = make_update(text="/B_1")
-        with patch.object(bot, "isUserSubscribed", return_value=False), \
+        with patch.object(bot, "DBManager", MagicMock()), \
+             patch.object(bot.Entitlements, "canRequestScan", return_value=(False, "NEED_SUBSCRIPTION")), \
              patch.object(bot, "sendSubscriptionOption", MagicMock()):
             ok = bot.launchScreener("B:12:1", update.message.from_user, MagicMock(), "B_12_1", update)
         self.assertFalse(ok)
         text = self._text(update)
         self.assertIn("Premium backtest", text)
         self.assertIn("/OTP", text)
+
+    def test_single_scan_plan_blocked_for_other_scan_with_reason(self):
+        update = make_update(text="/X")
+        with patch.object(bot, "DBManager", MagicMock()), \
+             patch.object(bot.Entitlements, "canRequestScan", return_value=(False, "OTHER_SCAN_ONLY")), \
+             patch.object(bot, "sendSubscriptionOption", MagicMock()):
+            ok = bot.launchScreener("X:12:9:2.5", update.message.from_user, MagicMock(), "X_12_9_2.5", update)
+        self.assertFalse(ok)
+        self.assertIn("only the single scan", self._text(update))
+
+    def test_entitled_scan_is_launched(self):
+        update = make_update(text="/X")
+        with patch.object(bot, "DBManager", MagicMock()), \
+             patch.object(bot.Entitlements, "canRequestScan", return_value=(True, "ALLOWED")), \
+             patch.object(bot, "run_workflow", MagicMock()) as run:
+            ok = bot.launchScreener("X:12:9:2.5", update.message.from_user, MagicMock(), "X_12_9_2.5", update)
+        self.assertTrue(ok)
+        run.assert_called_once()
+
+    def test_refresh_console_access_dispatches_update_in_background(self):
+        with patch.object(bot, "updateSubscription", MagicMock()) as upd, \
+             patch("threading.Thread") as thread:
+            bot.refreshConsoleAccess(42)
+        thread.assert_called_once()
+        self.assertEqual(thread.call_args.kwargs["args"], (42, 0, "update"))
+        thread.return_value.start.assert_called_once()
+        upd.assert_not_called()  # only handed to the thread, never run inline
 
 
 if __name__ == "__main__":

@@ -45,12 +45,14 @@ class ValidationResult(Enum):
     BadOTP = 2
     Trial = 3
     UserDoesNotExist = 4
+    PlanInvalid = 5  # signed plan claim missing/forged/expired/for another user
 
 class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
     def __init__(self):
         super(PKUserRegistration, self).__init__()
         self._userID = 0
         self._otp = 0
+        self.plan = None  # verified plan claim of the logged-in user: {"m": 600, "v": "2027-01-01", ...}
 
     @classmethod
     def populateSavedUserCreds(self):
@@ -136,6 +138,11 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                 # PKUserRegistration.resetSavedUserCreds()
                 # return False, ValidationResult.BadOTP
             
+            claimStatus = PKUserRegistration.verifyPlanClaim()
+            if claimStatus is not None:
+                PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Plan claim {claimStatus} for user {PKUserRegistration().userID}", context="PKUserRegistration.validateToken:ValidationResult.PlanInvalid")
+                PKPikey.removeSavedFile(f"{PKUserRegistration().userID}")
+                return False, ValidationResult.PlanInvalid
             PKUserRegistration.savedUserCreds()
             os.environ["USER_ID"] = str(PKUserRegistration().userID)
             return True, ValidationResult.Success
@@ -148,6 +155,28 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                 return PKUserRegistration.validateToken(retrialCount=retrialCount+1)
             PKUserRegistration.resetSavedUserCreds()
             return False, ValidationResult.BadOTP
+
+    @classmethod
+    def verifyPlanClaim(self):
+        """
+        Check the signed plan claim inside the (already opened) user PDF. Returns None when the
+        claim is fine, or when this install does not enforce claims (no public key configured, or an
+        older PKDevTools without PlanClaim: legacy "a PDF that opens is enough"); otherwise the
+        failure name (MISSING, BAD_SIGNATURE, WRONG_USER, EXPIRED). The plan is kept in ``plan``.
+        """
+        try:
+            from PKDevTools.classes import PlanClaim
+        except ImportError:  # pragma: no cover
+            return None
+        if not PlanClaim.publicKey():
+            return None
+        user = PKUserRegistration()
+        token = PKPikey.readClaim(f"{user.userID}", str(user.otp)) if hasattr(PKPikey, "readClaim") else None
+        status, claim = PlanClaim.verify(token, user.userID)
+        if status == PlanClaim.OK:
+            user.plan = claim
+            return None
+        return status
 
     @classmethod
     @track_all("PKUserRegistration_login")

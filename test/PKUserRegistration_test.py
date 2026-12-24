@@ -279,3 +279,43 @@ class TestLoginFlowCoverage(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPlanClaimVerification:
+    """verifyPlanClaim: signed plan inside the PDF. Fully mocked, no network."""
+
+    def _setup(self, monkeypatch, token):
+        pytest.importorskip("PKDevTools.classes.PlanClaim")  # needs a PKDevTools release with PlanClaim
+        from PKDevTools.classes import PlanClaim as PC
+        from pkscreener.classes import PKUserRegistration as mod
+        private, public = PC.generateKeyPair()
+        monkeypatch.setenv("PK_PLAN_PUBLIC_KEY", public)
+        reg = mod.PKUserRegistration()
+        reg.userID, reg.otp, reg.plan = 42, "123456", None
+        monkeypatch.setattr(mod.PKPikey, "readClaim", staticmethod(lambda f, k: token(private) if callable(token) else token), raising=False)
+        return PC, mod, reg
+
+    def test_valid_claim_is_accepted_and_kept(self, monkeypatch):
+        PC, mod, reg = self._setup(monkeypatch, lambda pk: PC_issue(pk, 42, "2999-01-01"))
+        assert mod.PKUserRegistration.verifyPlanClaim() is None
+        assert reg.plan["m"] == 130
+
+    def test_missing_wrong_user_expired_are_rejected(self, monkeypatch):
+        PC, mod, reg = self._setup(monkeypatch, None)
+        assert mod.PKUserRegistration.verifyPlanClaim() == PC.MISSING
+        PC, mod, reg = self._setup(monkeypatch, lambda pk: PC_issue(pk, 99, "2999-01-01"))
+        assert mod.PKUserRegistration.verifyPlanClaim() == PC.WRONG_USER
+        PC, mod, reg = self._setup(monkeypatch, lambda pk: PC_issue(pk, 42, "2000-01-01"))
+        assert mod.PKUserRegistration.verifyPlanClaim() == PC.EXPIRED
+
+    def test_not_enforced_without_public_key(self, monkeypatch):
+        pytest.importorskip("PKDevTools.classes.PlanClaim")
+        from pkscreener.classes import PKUserRegistration as mod
+        monkeypatch.delenv("PK_PLAN_PUBLIC_KEY", raising=False)
+        monkeypatch.setattr("PKDevTools.classes.PlanClaim.PUBLIC_KEY_B64", "")
+        assert mod.PKUserRegistration.verifyPlanClaim() is None
+
+
+def PC_issue(private, uid, until):
+    from PKDevTools.classes import PlanClaim as PC
+    return PC.issue(uid, 130, until, ["ALL"], privateKey=private)
