@@ -501,8 +501,8 @@ jobs:
       if: steps.venv-cache.outputs.cache-hit != 'true' && steps.check-tensorflow.outputs.requires_tensorflow == 'true'
       run: |
         rm -rf .venv
-        sudo apt-get update
-        sudo apt-get install -y python-venv
+        # The venv module ships with the interpreter installed by actions/setup-python.
+        # (apt has no "python-venv" package; on Debian/Ubuntu it is "python3-venv".)
         python -m venv .venv
 
     # Activate virtual environment for all subsequent Python steps
