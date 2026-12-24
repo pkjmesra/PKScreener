@@ -1713,6 +1713,9 @@ class PKAssetsManager:
                 except: # pragma: no cover
                     pass
             configManager.deleteFileWithPattern(rootDir=outputFolder)
+        if downloadOnly and not use_intraday:
+            # The Nifty AI prediction (X:N:) reads the index from this pickle.
+            PKAssetsManager.ensureNiftyIndexInStockDict(stockDict)
         cache_file = os.path.join(outputFolder, fileName)
         if not os.path.exists(cache_file) or forceSave or (loadCount >= 0 and len(stockDict) > (loadCount + 1)):
             try:
@@ -1759,6 +1762,50 @@ class PKAssetsManager:
             OutputControls().printOutput(colorText.GREEN + f"[+] All files saved in directories:\n[+] {dirs_str}" + colorText.END)
             sys.exit(0) # Exit after download if cache already exists
         return cache_file
+
+    NIFTY_INDEX_KEY = "NIFTY 50"
+
+    @staticmethod
+    def niftyIndexToStockDictEntry(df):
+        """
+        Convert an OHLCV DataFrame of the Nifty 50 index into the
+        ``DataFrame.to_dict("split")`` shape used for every entry of the stock pickle.
+
+        Returns None when df is unusable (None, empty or no Close column).
+        """
+        if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+            return None
+        df = df.copy()
+        df.columns = [str(c).capitalize() for c in df.columns]
+        if "Close" not in df.columns:
+            return None
+        df = df[~df.index.duplicated(keep="last")].sort_index()
+        return df.to_dict("split")
+
+    @staticmethod
+    def ensureNiftyIndexInStockDict(stockDict, fetcher=None):
+        """
+        Make sure stockDict carries the "NIFTY 50" index entry that the Nifty AI
+        prediction (X:N:) reads from the stock pickle.
+
+        No-op if the entry is already present with at least 2 rows. Never raises;
+        returns True when the entry is present afterwards.
+        """
+        try:
+            key = PKAssetsManager.NIFTY_INDEX_KEY
+            existing = stockDict.get(key)
+            if isinstance(existing, dict) and len(existing.get("data", [])) >= 2:
+                return True
+            fetcher = fetcher if fetcher is not None else PKAssetsManager.fetcher
+            entry = PKAssetsManager.niftyIndexToStockDictEntry(fetcher.fetchNiftyIndexData())
+            if entry is None or len(entry.get("data", [])) < 2:
+                default_logger().warning("Could not add NIFTY 50 index data to the stock data")
+                return False
+            stockDict[key] = entry
+            return True
+        except Exception as e:  # pragma: no cover - never break a data download
+            default_logger().debug(f"ensureNiftyIndexInStockDict failed: {e}", exc_info=True)
+            return False
 
     @staticmethod
     def had_rate_limit_errors():

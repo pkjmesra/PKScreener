@@ -1438,6 +1438,11 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                     stockDictPrimary,stockDictSecondary = loadDatabaseOrFetch(downloadOnly=False, listStockCodes=["NIFTY 50"], menuOption=menuOption,indexOption=indexOption)
                 hostData = stockDictPrimary.get("NIFTY 50") if (stockDictPrimary is not None and len(stockDictPrimary) > 0) else None
                 if hostData is None:
+                    # The cached pickle may predate the index being stored in it.
+                    nifty_dict = {}
+                    if AssetsManager.PKAssetsManager.ensureNiftyIndexInStockDict(nifty_dict, fetcher):
+                        hostData = nifty_dict.get("NIFTY 50")
+                if hostData is None:
                     messageToUser = "Nifty AI prediction NOT available right now! No data available. Please try again later."
                     OutputControls().printOutput(messageToUser)
                     sendMessageToTelegramChannel(message=messageToUser,user=user)
@@ -1480,6 +1485,13 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 messageToUser = "Nifty AI prediction NOT available right now! Please try again later. Please let @itsonlypk know about this!"
                 if prediction != 0:
                     messageToUser = f"{ImageUtility.PKImageTools.removeAllColorStyles(Utility.marketStatus())}\nNifty AI prediction for the Next Day: {pText}. {sText}.{warningText}"
+                    try:
+                        from pkscreener.classes import MarketContext
+                        contextText = MarketContext.format_context(MarketContext.get_market_context(), model_direction=pText)
+                        messageToUser = f"{messageToUser}\n{contextText}"
+                        OutputControls().printOutput(contextText)
+                    except Exception as e: # pragma: no cover
+                        default_logger().debug(f"Market context unavailable: {e}", exc_info=True)
                 else:
                     OutputControls().printOutput(messageToUser)
                 sendMessageToTelegramChannel(message=messageToUser,user=user)

@@ -166,6 +166,11 @@ Multiple Indices to choose from:
 
 ```
 
+> **Nifty prediction data (`X:N:`)**: the prediction reads the `NIFTY 50` index entry from the stock-data pickle. The data-download job (`-d`) now writes that entry into the daily pickle. If a pickle lacks it, the app falls back to `fetchLatestNiftyDaily()`, then `^NSEI` through the fetcher, then yfinance `^NSEI`.
+
+> **Global context for `X:N:`** ([MarketContext.py](pkscreener/classes/MarketContext.py)): next to the AI prediction, the reply shows a rule-based *global context* and *gap outlook* built from S&P 500, Nasdaq, Brent crude, USD/INR, US 10Y yield, India VIX, gold and a market-headline tone (India VIX comes from the PKBrokers ticks feed with yfinance as fallback; the rest via yfinance / Google News RSS). These are heuristics, not backtested and not investment advice; they never change the AI model's output, and any source that fails is simply omitted. Results are cached per day in `results/Data/market_context_<YYYYMMDD>.json` (6h TTL after market hours, 15 min while NSE is trading), which the workflows already restore/save with the stock-data cache.
+
+
 Followin scanners are already implemented. 
 ```
      0 > Full Screening (Shows Technical Parameters without any criterion)

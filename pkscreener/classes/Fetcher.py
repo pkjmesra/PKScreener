@@ -638,6 +638,48 @@ class screenerStockDataFetcher(nseStockDataFetcher):
         
         return None
     
+    def fetchNiftyIndexData(self, proxyServer=None):
+        """
+        Fetch daily Nifty 50 index data, trying several sources in order.
+
+        1. fetchLatestNiftyDaily() (high-performance provider, "NIFTY 50")
+        2. fetchStockData("^NSEI") through this fetcher's own sources
+        3. yfinance "^NSEI" (optional dependency)
+
+        Returns:
+            pandas.DataFrame or None: Frame with Open/High/Low/Close/Volume
+            columns and a date index, or None if every source failed.
+        """
+        def _usable(df):
+            return df is not None and hasattr(df, "empty") and not df.empty
+
+        sources = (
+            lambda: self.fetchLatestNiftyDaily(proxyServer=proxyServer),
+            lambda: self.fetchStockData("^NSEI", period="1y", duration="1d",
+                                        exchangeSuffix=""),
+            self._fetchNiftyFromYFinance,
+        )
+        for source in sources:
+            try:
+                data = source()
+                if _usable(data):
+                    return data
+            except Exception as e:  # pragma: no cover - source specific failures
+                default_logger().debug(f"Nifty index source failed: {e}")
+        return None
+
+    def _fetchNiftyFromYFinance(self):
+        """Last-resort source for the Nifty 50 index; None if yfinance is unavailable."""
+        if not _YF_AVAILABLE:
+            return None
+        data = yf.download("^NSEI", period="1y", interval="1d",
+                           progress=False, auto_adjust=False)
+        if data is None or data.empty:
+            return None
+        if isinstance(data.columns, pd.MultiIndex):
+            data.columns = data.columns.get_level_values(0)
+        return data
+
     def fetchFiveEmaData(self, proxyServer=None):
         """
         Fetch data required for the Five EMA strategy.
