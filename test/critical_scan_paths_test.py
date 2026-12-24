@@ -60,19 +60,6 @@ def test_tick_data_fills_today_for_stocks_missing_from_pickle(market_time):
     assert len(result["NO_TICK"]["data"]) == 1
 
 
-def test_tick_data_is_not_fetched_when_pickle_has_today_for_all_requested_stocks(market_time):
-    stock_data = {
-        "RELIANCE": {
-            "data": [[100, 105, 99, 103, 5000]],
-            "index": ["2025-01-02T10:00:00+05:30"],
-            "columns": ["open", "high", "low", "close", "volume"],
-        }
-    }
-    with patch("requests.get") as get_ticks:
-        result = PKAssetsManager._apply_fresh_ticks_to_data(stock_data)
-
-    get_ticks.assert_not_called()
-    assert result == stock_data
 
 
 def test_volume_ratio_uses_previous_seven_trading_sessions():

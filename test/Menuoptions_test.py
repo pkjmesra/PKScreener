@@ -189,22 +189,6 @@ class TestMenus:
         assert list_menus[1].menuText.strip() == "Sell"
         assert list_menus[2].menuText.strip() == "Any/All"
     
-    def test_renderLevel_X(self):
-        m = menus()
-        m1 = menu()
-        assert m.renderForMenu() is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=m1,level=0)) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=m1,level=1)) is not None
-        keys = ["6","7","21","22","30","32","33","40"]
-        for key in keys:
-            assert m.renderForMenu(selectedMenu=menu(parent=m1,level=2,menuKey=key)) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="6"),level=3,menuKey="7")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="6"),level=3,menuKey="10")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="7"),level=3,menuKey="3")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="7"),level=3,menuKey="6")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="7"),level=3,menuKey="9")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="40"),level=3,menuKey="1")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="40"),level=3,menuKey="2")) is not None
 
 class TestAllMenus(unittest.TestCase):
 

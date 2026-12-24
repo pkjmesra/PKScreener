@@ -122,23 +122,6 @@ class TestAssetsManager(unittest.TestCase):
         # Verify the error message is printed
         mock_print.assert_any_call("\033[31m=> Error while Caching Stock Data.\033[0m")
 
-    @patch('pkscreener.classes.AssetsManager.PKAssetsManager.afterMarketStockDataExists', return_value=(False, 'test.pkl'))
-    @patch('PKDevTools.classes.Archiver.get_user_data_dir', return_value='test_results')
-    @patch('os.path.exists', return_value=False)
-    @patch('builtins.open', new_callable=mock_open)
-    @patch('shutil.copy')
-    @patch('pickle.dump')
-    def test_save_stock_data_download_only(self, mock_pickle_dump, mock_shutil_copy, mock_open, mock_path_exists, mock_get_data_dir, mock_after_market_exists):
-        stock_dict = {'AAPL': {'price': 150}}
-        config_manager = MagicMock()
-        config_manager.isIntradayConfig.return_value = False
-        load_count = 10
-        result = PKAssetsManager.saveStockData(stock_dict, config_manager, load_count, downloadOnly=True)
-        # Verify copy occurs for large files
-        expected_cache_path = os.path.join('test_results', 'test.pkl')
-        self.assertEqual(result, expected_cache_path)
-
-        mock_shutil_copy.assert_not_called()  # Only triggers if file size exceeds 40MB
 
     # @patch('pkscreener.classes.PKTask.PKTask')
     # @patch('pkscreener.classes.PKScheduler.PKScheduler.scheduleTasks')

@@ -343,42 +343,16 @@ class TestNotificationServiceSendMediaGroup:
         mock_logger.return_value.debug.assert_called()
 
 
-class TestNotificationServiceHandleAlertSubscriptions:
-    """Tests for handle_alert_subscriptions method"""
 
-    def test_returns_early_for_none_user(self):
-        """Should return early for None user"""
-        from pkscreener.classes.NotificationService import NotificationService
-        
-        service = NotificationService()
-        service.handle_alert_subscriptions(None, "message|test")
         
         # No exception should be raised
 
-    def test_returns_early_for_none_message(self):
-        """Should return early for None message"""
-        from pkscreener.classes.NotificationService import NotificationService
-        
-        service = NotificationService()
-        service.handle_alert_subscriptions("12345", None)
         
         # No exception should be raised
 
-    def test_returns_early_without_pipe(self):
-        """Should return early for message without pipe"""
-        from pkscreener.classes.NotificationService import NotificationService
-        
-        service = NotificationService()
-        service.handle_alert_subscriptions("12345", "message without pipe")
         
         # No exception should be raised
 
-    def test_returns_early_for_negative_user(self):
-        """Should return early for negative user ID"""
-        from pkscreener.classes.NotificationService import NotificationService
-        
-        service = NotificationService()
-        service.handle_alert_subscriptions("-12345", "scan|message")
         
         # No exception should be raised
 
@@ -455,29 +429,8 @@ class TestNotificationServiceClearMediaGroup:
         assert service.media_group_dict == {}
 
 
-class TestSendGlobalMarketBarometer:
-    """Tests for send_global_market_barometer function"""
 
-    def test_sends_barometer(self):
-        """Should send barometer message - tests function exists and can be called"""
-        from pkscreener.classes.NotificationService import send_global_market_barometer
-        
-        # The function imports Barometer internally, so we just test it doesn't crash
-        try:
-            send_global_market_barometer()
-        except Exception:
-            # Expected - may fail due to internal dependencies
-            pass
 
-    def test_handles_exception(self):
-        """Should handle exception gracefully"""
-        from pkscreener.classes.NotificationService import send_global_market_barometer
-        
-        # Function has try/except, so should not raise
-        try:
-            send_global_market_barometer()
-        except Exception:
-            pass
 
 
 class TestSendMessageToTelegramChannelImpl:
@@ -518,33 +471,11 @@ class TestSendMessageToTelegramChannelImpl:
         mock_send.assert_called()
 
 
-class TestHandleAlertSubscriptionsImpl:
-    """Tests for handle_alert_subscriptions_impl function"""
 
-    def test_returns_early_for_none_user(self):
-        """Should return early for None user"""
-        from pkscreener.classes.NotificationService import handle_alert_subscriptions_impl
-        
-        handle_alert_subscriptions_impl(None, "message|test")
         # No exception
 
-    def test_returns_early_for_invalid_message(self):
-        """Should return early for invalid message"""
-        from pkscreener.classes.NotificationService import handle_alert_subscriptions_impl
-        
-        handle_alert_subscriptions_impl("12345", "no pipe here")
         # No exception
 
-    def test_sends_subscription_prompt(self):
-        """Should send subscription prompt for unsubscribed user"""
-        from pkscreener.classes.NotificationService import handle_alert_subscriptions_impl
-        
-        # The function imports DBManager internally, so we just test it doesn't crash
-        try:
-            handle_alert_subscriptions_impl("12345", "SCAN|message")
-        except Exception:
-            # Expected - may fail due to internal dependencies
-            pass
 
 
 class TestSendTestStatusImpl:

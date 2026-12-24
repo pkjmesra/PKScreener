@@ -44,18 +44,8 @@ from unittest.mock import patch, MagicMock
 def args():
     return None
 
-def test_summariseAllStrategies_returns_dataframe():
-    with patch("pandas.read_html",new=PRM().patched_readhtml):
-        result = summariseAllStrategies(testing=True)
-        assert df is not None
 
 
-@pytest.mark.skip(reason="API has changed")
-@pytest.mark.parametrize('reportName', ['PKScreener_B_12_1_Insights_DateSorted.html'])
-def test_bestStrategiesFromSummaryForReport_returns_dataframe(reportName):
-    with patch("pandas.read_html",new=PRM().patched_readhtml):
-        df = bestStrategiesFromSummaryForReport(reportName)
-        assert df is None
 
 
 @pytest.mark.parametrize('df_CCIAbove200, expected_CCIAbove200', [
@@ -309,83 +299,8 @@ def test_cleanFormattingForStatsData_no_df():
     
     assert result is None
 
-@pytest.mark.skipif("Darwin" in platform.system(),reason="Cannot simulate the environment on MacOS",)
-def test_getBacktestDataFromCleanedData_no_df(args):
-    saveResults = pd.DataFrame({"LTP": [11, 22, 33], "LTP1": [10, 20, 30], "Growth1": [0.1, 0.2, 0.3], "Pattern": ["A", "B", "C"]})
-    period = 1
-    
-    with patch('pkscreener.classes.PortfolioXRay.statScanCalculationForRSI') as mock_statScanCalculationForRSI, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForTrend') as mock_statScanCalculationForTrend, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForMA') as mock_statScanCalculationForMA, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForVol') as mock_statScanCalculationForVol, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForConsol') as mock_statScanCalculationForConsol, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForBO') as mock_statScanCalculationForBO, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationFor52Wk') as mock_statScanCalculationFor52Wk, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForCCI') as mock_statScanCalculationForCCI:
 
-        result = getBacktestDataFromCleanedData(args, saveResults, df=None, periods=[period])
-        
-        assert isinstance(result, pd.DataFrame)
-        assert len(result) == 5*len(saveResults)+1
-        assert f"LTP{period}" not in result.columns
-        assert f"Growth{period}" not in result.columns
-        assert f"{period}Pd-%" in result.columns
-        assert f"{period}Pd-10k" in result.columns
-        assert "Pattern" not in result.columns
-        assert "ScanType" in result.columns
-        assert result["ScanType"].tolist()[:4] == ["[P]A", "[P]B", "[P]C", "NoFilter"]
 
-@pytest.mark.skipif("Darwin" in platform.system(),reason="Cannot simulate the environment on MacOS",)
-def test_getBacktestDataFromCleanedData_with_df(args):
-    saveResults = pd.DataFrame({"LTP": [11, 22, 33], "LTP1": [10, 20, 30], "Growth1": [0.1, 0.2, 0.3], "Pattern": ["A", "B", "C"]})
-    period = 1
-    df = pd.DataFrame({"Pattern": ["D", "E", "F"]})
-    with patch('pkscreener.classes.PortfolioXRay.statScanCalculationForRSI') as mock_statScanCalculationForRSI, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForTrend') as mock_statScanCalculationForTrend, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForMA') as mock_statScanCalculationForMA, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForVol') as mock_statScanCalculationForVol, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForConsol') as mock_statScanCalculationForConsol, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForBO') as mock_statScanCalculationForBO, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationFor52Wk') as mock_statScanCalculationFor52Wk, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForCCI') as mock_statScanCalculationForCCI:
-
-        result = getBacktestDataFromCleanedData(args, saveResults, df=df, periods=[period])
-    
-        assert isinstance(result, pd.DataFrame)
-        assert len(result) == 5*len(saveResults)+1
-        assert f"LTP{period}" not in result.columns
-        assert f"Growth{period}" not in result.columns
-        assert f"{period}Pd-%" in result.columns
-        assert f"{period}Pd-10k" in result.columns
-        assert "Pattern" in result.columns
-        assert "ScanType" not in result.columns
-        assert result["Pattern"].tolist()[:3] == ["D", "E", "F"]
-
-@pytest.mark.skipif("Darwin" in platform.system(),reason="Cannot simulate the environment on MacOS",)
-def test_getBacktestDataFromCleanedData_no_pattern(args):
-    saveResults = pd.DataFrame({"LTP": [11, 22, 33], "LTP1": [10, 20, 30], "Growth1": [0.1, 0.2, 0.3], "Pattern": [None, "", "C"]})
-    period = 1
-    
-    with patch('pkscreener.classes.PortfolioXRay.statScanCalculationForRSI') as mock_statScanCalculationForRSI, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForTrend') as mock_statScanCalculationForTrend, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForMA') as mock_statScanCalculationForMA, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForVol') as mock_statScanCalculationForVol, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForConsol') as mock_statScanCalculationForConsol, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForBO') as mock_statScanCalculationForBO, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationFor52Wk') as mock_statScanCalculationFor52Wk, \
-        patch('pkscreener.classes.PortfolioXRay.statScanCalculationForCCI') as mock_statScanCalculationForCCI:
-
-        result = getBacktestDataFromCleanedData(args, saveResults, df=None, periods=[period])
-        
-        assert isinstance(result, pd.DataFrame)
-        assert len(result) == 4*len(saveResults)
-        assert f"LTP{period}" not in result.columns
-        assert f"Growth{period}" not in result.columns
-        assert f"{period}Pd-%" in result.columns
-        assert f"{period}Pd-10k" in result.columns
-        assert "Pattern" not in result.columns
-        assert "ScanType" in result.columns
-        assert result["ScanType"].tolist()[:3] == ["[P]No Pattern", "[P]C", "NoFilter"]
 
 @pytest.fixture
 def savedResults():

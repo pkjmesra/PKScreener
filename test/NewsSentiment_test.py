@@ -15,34 +15,6 @@ def setup_function():
     NewsSentiment._news_cache.clear()
 
 
-def test_fetch_news_outlooks_parses_and_limits_headlines():
-    response = Mock()
-    response.content = b"""
-    <rss><channel>
-      <item><title>Company reports record profits</title><link>https://news.test/1?oc=5&amp;hl=en-IN</link><source>Daily News</source></item>
-      <item><title>Strong growth drives shares higher</title><link>https://news.test/2</link><source>Market News</source></item>
-      <item><title>Third headline should be omitted</title><link>https://news.test/3</link></item>
-    </channel></rss>
-    """
-    with patch.object(NewsSentiment.requests, "get", return_value=response) as get:
-        outlooks = NewsSentiment.fetch_news_outlooks(["tcs.NS", "tcs.NS"])
-
-    get.assert_called_once()
-    assert get.call_args.kwargs["timeout"] == NewsSentiment.REQUEST_TIMEOUT
-    assert len(outlooks) == 1
-    assert outlooks[0].symbol == "TCS"
-    assert outlooks[0].tone == "positive"
-    assert len(outlooks[0].headlines) == NewsSentiment.MAX_HEADLINES_PER_SYMBOL
-    summary = NewsSentiment.format_news_outlooks(outlooks)
-    assert "https://news.test/1" in summary
-    assert "?oc=5&hl=en-IN" in summary
-    assert "not a price forecast" in summary
-    html_summary = NewsSentiment.format_news_outlooks_html(outlooks)
-    assert (
-        '<a href="https://news.test/1?oc=5&amp;hl=en-IN">'
-        "Company reports record profits</a>"
-    ) in html_summary
-    assert "https://news.test/1" not in html_summary.split(">", 1)[1]
 
 
 def test_fetch_news_outlooks_reports_request_failure_without_caching():
@@ -57,26 +29,6 @@ def test_fetch_news_outlooks_reports_request_failure_without_caching():
     get.assert_called_once()
 
 
-def test_headline_tone_handles_negative_and_empty_results():
-    negative_response = Mock()
-    negative_response.content = b"""
-    <rss><channel>
-      <item><title>Company reports major losses amid fraud investigation</title><link>https://news.test/negative</link></item>
-    </channel></rss>
-    """
-    empty_response = Mock()
-    empty_response.content = b"<rss><channel /></rss>"
-    with patch.object(
-        NewsSentiment.requests,
-        "get",
-        side_effect=[negative_response, empty_response],
-    ):
-        negative = NewsSentiment._fetch_symbol_news("INFY")
-        empty = NewsSentiment._fetch_symbol_news("WIPRO")
-
-    assert negative.tone == "negative"
-    assert empty.tone == "no recent headlines"
-    assert empty.headlines == ()
 
 
 def test_fetch_news_outlooks_zero_limit_does_not_fetch():

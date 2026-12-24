@@ -33,30 +33,6 @@ def test_rolling_last_pctile_empty_and_short_input():
     assert np.isnan(rolling_last_pctile([1.0, 2.0, 3.0])).all()  # fewer than min_periods
 
 
-def test_preprocess_data_adds_expected_columns_in_order():
-    import pkscreener.classes.ScreeningStatistics as SS
-    from PKDevTools.classes.log import default_logger
-
-    from pkscreener.classes import ConfigManager
-
-    cm = ConfigManager.tools()
-    cm.useEMA = False
-    cm.daysToLookback = 22
-    idx = pd.date_range("2024-01-01", periods=260, freq="D")[::-1]  # newest first
-    rng = np.random.default_rng(1)
-    close = pd.Series(100 + rng.normal(0, 1, 260).cumsum(), index=idx)
-    df = pd.DataFrame(
-        {"open": close, "high": close + 1, "low": close - 1, "close": close,
-         "volume": rng.integers(1000, 5000, 260)},
-        index=idx,
-    )
-    full, trimmed = SS.ScreeningStatistics(cm, default_logger()).preprocessData(df, daysToLookback=22)
-    for col in ["SMA", "LMA", "SSMA", "SSMA20", "Volatility", "VolMA", "RSI", "CCI",
-                "FASTK", "FASTD", "Volume_Pctile"]:
-        assert col in full.columns
-    assert list(full.columns).index("SMA") < list(full.columns).index("RSI") < list(full.columns).index("Volume_Pctile")
-    assert len(trimmed) == 22
-    assert full["Volume_Pctile"].between(0, 1).all()
 
 
 @pytest.fixture

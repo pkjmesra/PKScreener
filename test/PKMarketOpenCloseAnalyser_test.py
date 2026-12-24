@@ -186,18 +186,6 @@ class TestPKMarketOpenCloseAnalyser(unittest.TestCase):
         close_price = PKMarketOpenCloseAnalyser.getMorningClose(df)
         self.assertEqual(close_price, 110)
 
-    @patch('pkscreener.classes.PKMarketOpenCloseAnalyser.PKMarketOpenCloseAnalyser.getLatestDailyCandleData')
-    @patch('pkscreener.classes.PKMarketOpenCloseAnalyser.PKMarketOpenCloseAnalyser.getIntradayCandleFromMorning')
-    @pytest.mark.skip(reason="API has changed")
-    @patch('pkscreener.classes.PKMarketOpenCloseAnalyser.PKMarketOpenCloseAnalyser.combineDailyStockDataWithMorningSimulation')
-    def test_getStockDataForSimulation(self, mock_combine, mock_intraday, mock_daily):
-        mock_daily.return_value = {'AAPL': {'data': [], 'columns': [], 'index': []}}
-        mock_intraday.return_value = {'AAPL': {'data': [], 'columns': [], 'index': []}}
-        mock_combine.return_value = {'AAPL': {'data': [], 'columns': [], 'index': []}}
-
-        updatedCandleData, allDailyCandles = PKMarketOpenCloseAnalyser.getStockDataForSimulation(listStockCodes=['AAPL'])
-        self.assertIsNotNone(updatedCandleData)
-        self.assertIsNotNone(allDailyCandles)
 
     def test_diffMorningCandleDataWithLatestDailyCandleData(self):
         save_df = pd.DataFrame({

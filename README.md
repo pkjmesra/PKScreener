@@ -248,6 +248,10 @@ network access and caps `time.sleep` for every test. A unit test that needs HTTP
 it; set `PK_TEST_ALLOW_NETWORK=1` only when deliberately debugging against live services. Tests that only call code to
 raise coverage without asserting behaviour are not accepted.
 
+Test guidelines: keep only tests that assert a feature's behaviour; mock every network/database dependency; a test that
+takes more than 2-3 seconds is discarded or rewritten with mocks, so the whole suite runs in a couple of minutes.
+Tests that need the native TA-Lib library are skipped (not failed) on machines where it is not installed.
+
 ## How to use on your own local Windows/Linux/Macbook laptop?
 
 # Using docker, running within docker container

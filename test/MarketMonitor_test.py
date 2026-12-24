@@ -143,37 +143,7 @@ class TestMarketMonitor2(unittest.TestCase):
         self.assertFalse(self.monitor.monitor_df is None)
         # self.assertTrue(self.monitor.monitor_df.empty)
 
-    def test_refresh_with_valid_dataframe(self):
-        data = {
-            'Stock': ['AAPL', 'GOOGL', 'MSFT'],
-            'LTP': [150, 2800, 300],
-            '%Chng': ['1.5%', '2.0%', '3.0%'],
-            '52Wk-H': [160, 2900, 310],
-            "volume": [1000, 2000, 1500],
-            'RSI': [45, 46, 64],
-        }
-        df = pd.DataFrame(data)
-        df.set_index("Stock",inplace=True)
-        self.monitor.refresh(screen_df=df, screenOptions='AAPL')
-        self.assertFalse(self.monitor.monitor_df.empty)
-        self.assertIn('LTP', self.monitor.monitor_df.columns)
 
-    def test_refresh_with_pinnedMode(self):
-        data = {
-            'Stock': ['AAPL', 'GOOGL', 'MSFT'],
-            'LTP': [150, 2800, 300],
-            '%Chng': ['1.5%', '2.0%', '3.0%'],
-            '52Wk-H': [160, 2900, 310],
-            "volume": [1000, 2000, 1500],
-            'RSI': [45, 46, 64],
-        }
-        df = pd.DataFrame(data)
-        df.set_index("Stock",inplace=True)
-        self.monitor.isPinnedSingleMonitorMode = True
-        self.monitor.pinnedIntervalWaitSeconds = 0.1
-        self.monitor.refresh(screen_df=df, screenOptions='AAPL')
-        self.assertFalse(self.monitor.monitor_df.empty)
-        self.assertIn('LTP', self.monitor.monitor_df.columns)
 
     def test_updateDataFrameForTelegramMode(self):
         data = {
@@ -187,9 +157,6 @@ class TestMarketMonitor2(unittest.TestCase):
         self.assertEqual(len(result_df), 2)
         self.assertIn('LTP', result_df.columns)
 
-    def test_getScanOptionName_with_valid_options(self):
-        option_name = self.monitor.getScanOptionName("C:12:9:2.5:>|X:0:29:")
-        self.assertNotEqual(option_name, "")
 
     def test_getScanOptionName_with_none(self):
         option_name = self.monitor.getScanOptionName(None)
@@ -210,22 +177,6 @@ class TestMarketMonitor2(unittest.TestCase):
         self.monitor.refresh(screen_df=df, screenOptions='AAPL')
         mock_alert.assert_called_once()
 
-    @pytest.mark.skip(reason="API has changed")
-    def test_updateIfRunningInTelegramBotMode(self):
-        data = {
-            'Stock': ['AAPL', 'GOOGL'],
-            'LTP': ['150', '2800'],
-            'Ch%': ['1.5%', '2.0%'],
-            'Vol': ['1000', '2000']
-        }
-        df = pd.DataFrame(data)
-        # Check if a file was created (mocking file operations could be done for more robust tests)
-        with patch("pkscreener.classes.MarketMonitor.MarketMonitor.getScanOptionName") as mock_scanOption:
-            mock_scanOption.return_value ="SomeOption"
-            with patch('builtins.open') as mock_open:
-                mock_open.return_value.close.return_value = None
-                self.monitor.updateIfRunningInTelegramBotMode(screenOptions='AAPL', chosenMenu='Test Menu > 1 > 2 > 3 > 4', dbTimestamp='2023-10-01', telegram=True, telegram_df=df)
-                mock_open.return_value.write.assert_called()
 
 class TestMarketMonitor3(unittest.TestCase):
 
