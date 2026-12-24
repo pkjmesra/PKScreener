@@ -153,9 +153,17 @@ class TestHelperFunctions(unittest.TestCase):
         short_text = "Short message"
         self.assertEqual(bot.sanitiseTexts(short_text), short_text)
         
-        # Long text - should be truncated
+        # Long text - truncated below Telegram's 4096 limit (headroom for the version header
+        # editMessageText prepends)
         long_text = "A" * 5000
-        self.assertEqual(len(bot.sanitiseTexts(long_text)), 4096)
+        self.assertEqual(len(bot.sanitiseTexts(long_text)), 4000)
+
+        # HTML is never cut mid-tag and never left with an unclosed tag
+        html_text = "<b>" + "line <i>x</i>\n" * 2000 + "</b>"
+        out = bot.sanitiseTexts(html_text)
+        self.assertLess(len(out), 4096)
+        self.assertEqual(out.count("<b>"), out.count("</b>"))
+        self.assertEqual(out.count("<i>"), out.count("</i>"))
     
     @patch('pkscreener.pkscreenerbot.PKDateUtilities')
     def test_is_in_market_hours_trading_time(self, mock_date_utils):

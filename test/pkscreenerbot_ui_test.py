@@ -1,0 +1,234 @@
+"""Handler-level tests that every converted bot response is sent as valid Telegram HTML.
+
+All Telegram objects, analytics, channel sharing and keyboards are mocked; no network.
+"""
+import unittest
+from html.parser import HTMLParser
+from unittest.mock import MagicMock, patch
+
+import pkscreener.pkscreenerbot as bot
+
+ALLOWED = {"b", "i", "u", "code", "pre", "a", "blockquote"}
+
+
+class _Checker(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.stack, self.bad = [], []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in ALLOWED:
+            self.bad.append(tag)
+        self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack.pop() != tag:
+            self.bad.append(tag)
+
+
+def assert_valid_html(testcase, text):
+    c = _Checker()
+    c.feed(text)
+    testcase.assertEqual((c.bad, c.stack), ([], []), text)
+
+
+def make_update(text="/cmd", username="someone", first_name="Pra<v>een"):
+    user = MagicMock()
+    user.id = 111
+    user.first_name = first_name
+    user.username = username
+    update = MagicMock()
+    update.callback_query = None
+    update.message.from_user = user
+    update.message.text = text
+    update.effective_user = user
+    update.effective_message = update.message
+    return update
+
+
+class TestConvertedBotResponses(unittest.TestCase):
+    def setUp(self):
+        for name, value in (
+            ("default_markup", MagicMock(return_value="markup")),
+            ("shareUpdateWithChannel", MagicMock()),
+            ("sendAnalytics", MagicMock()),
+            ("registerUser", MagicMock()),
+            ("_shouldAvoidResponse", MagicMock(return_value=False)),
+        ):
+            p = patch.object(bot, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _sent(self, update):
+        args, kwargs = update.message.reply_text.call_args
+        text = args[0] if args else kwargs["text"]
+        self.assertEqual(kwargs.get("parse_mode"), "HTML")
+        assert_valid_html(self, text)
+        return text
+
+    def test_request_submitted_is_a_card_with_escaped_scan_and_sponsor_link(self):
+        update = make_update()
+        bot.sendRequestSubmitted("X_12_<1>", update, MagicMock())
+        text = self._sent(update)
+        self.assertIn("Request received", text)
+        self.assertIn("X_12_&lt;1&gt;", text)
+        self.assertIn("sponsor", text)
+
+    def test_help_command_lists_commands_in_a_card(self):
+        update = make_update(username="someone")
+        with patch.object(bot, "bot_available", True):
+            bot.help_command(update, MagicMock())
+        text = self._sent(update)
+        self.assertIn("PKScreener help", text)
+        self.assertIn("/otp", text)
+        self.assertIn("▸ /Y — ", text)
+
+    def test_check_without_utr_shows_usage_card(self):
+        update = make_update(text="/check")
+        with patch.object(bot, "bot_available", True):
+            bot.matchUTR(update, MagicMock())
+        text = self._sent(update)
+        self.assertIn("UTR missing", text)
+        self.assertIn("/check UTR_HERE", text)
+
+    def test_check_with_unknown_utr_shows_not_found_card(self):
+        update = make_update(text="/check 123456789012")
+        with patch.object(bot, "bot_available", True), patch.object(bot.PKGmailReader, "matchUTR", return_value=None):
+            bot.matchUTR(update, MagicMock())
+        self.assertIn("Transaction not found", self._sent(update))
+
+    def test_check_with_matched_utr_shows_payment_card_and_escapes_values(self):
+        update = make_update(text="/check 123456789012")
+        with patch.object(bot, "bot_available", True), \
+             patch.object(bot.PKGmailReader, "matchUTR", return_value={"amountPaid": "100", "note": "<b>x"}), \
+             patch.object(bot, "updateSubscription", return_value=None):
+            bot.matchUTR(update, MagicMock())
+        text = self._sent(update)
+        self.assertIn("Payment found", text)
+        self.assertIn("&lt;b&gt;x", text)
+
+    def test_matched_utr_with_failed_enablement_shows_error_card(self):
+        update = make_update(text="/check 123456789012")
+        with patch.object(bot, "bot_available", True), \
+             patch.object(bot.PKGmailReader, "matchUTR", return_value={"amountPaid": "100"}), \
+             patch.object(bot, "updateSubscription", return_value="Uh oh! failed"):
+            bot.matchUTR(update, MagicMock())
+        self.assertIn("Could not enable your subscription", self._sent(update))
+
+    def test_manual_trigger_denied_for_non_owner_is_a_status_line(self):
+        update = make_update(username="intruder")
+        bot.manual_trigger(update, MagicMock())
+        text = self._sent(update)
+        self.assertTrue(text.startswith("❌"))
+
+    def test_stop_trigger_denied_for_non_owner(self):
+        update = make_update(username="intruder")
+        bot.stop_trigger(update, MagicMock())
+        self.assertTrue(self._sent(update).startswith("❌"))
+
+    def test_update_subscription_failure_text_has_no_none_prefix(self):
+        env = MagicMock()
+        env.return_value.allSecrets = {"PKG": "token"}
+        with patch.object(bot, "PKEnvironment", env), \
+             patch.object(bot, "run_workflow", side_effect=RuntimeError("x")):
+            result = bot.updateSubscription(1, 10)
+        self.assertTrue(result.startswith("Uh oh!"))
+        resp = MagicMock(status_code=500)
+        with patch.object(bot, "PKEnvironment", env), patch.object(bot, "run_workflow", return_value=resp):
+            self.assertTrue(bot.updateSubscription(1, 10).startswith("Uh oh!"))
+
+
+class TestStartEndAndOtpResponses(unittest.TestCase):
+    def setUp(self):
+        for name, value in (
+            ("default_markup", MagicMock(return_value="markup")),
+            ("shareUpdateWithChannel", MagicMock()),
+            ("sendAnalytics", MagicMock()),
+            ("registerUser", MagicMock()),
+            ("Channel_Id", None),
+        ):
+            p = patch.object(bot, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        env = MagicMock()
+        env.return_value.SUBSCRIPTION_ENABLED = "1"
+        p = patch.object(bot, "PKEnvironment", env)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _text(self, update):
+        args, kwargs = update.message.reply_text.call_args
+        self.assertEqual(kwargs.get("parse_mode"), "HTML")
+        text = args[0] if args else kwargs["text"]
+        assert_valid_html(self, text)
+        return text
+
+    def test_start_sends_welcome_card_with_escaped_name_links_and_commands(self):
+        update = make_update(text="/start")
+        with patch.object(bot, "bot_available", True):
+            result = bot.start(update, MagicMock())
+        self.assertEqual(result, bot.START_ROUTES)
+        text = self._text(update)
+        self.assertIn("Welcome <b>Pra&lt;v&gt;een</b>", text)
+        self.assertIn("/otp", text)
+        self.assertIn("/check UPI_UTR_HERE", text)
+        self.assertIn("Disclaimer", text)
+        self.assertNotIn("Pra<v>een", text)
+
+    def test_start_when_bot_unavailable_shows_unavailable_card(self):
+        update = make_update(text="/start")
+        with patch.object(bot, "bot_available", False), patch.object(bot, "isUserSubscribed", return_value=True):
+            bot.start(update, MagicMock())
+        self.assertIn("unavailable", self._text(update).lower())
+
+    def test_end_edits_message_with_goodbye_card(self):
+        update = MagicMock()
+        query = update.callback_query
+        edited = {}
+        with patch.object(bot, "editMessageText", side_effect=lambda **kw: edited.update(kw)):
+            result = bot.end(update, MagicMock())
+        self.assertEqual(result, bot.ConversationHandler.END)
+        self.assertIn("See you next time!", edited["editedText"])
+        assert_valid_html(self, edited["editedText"])
+
+    def test_edit_message_text_prefixes_compact_valid_header(self):
+        query = MagicMock()
+        bot.editMessageText(query, "<b>card</b>", "markup")
+        text = query.edit_message_text.call_args.kwargs["text"]
+        self.assertTrue(text.startswith("<b>📈 PKScreener v"))
+        assert_valid_html(self, text)
+
+    def test_otp_card_is_sent_for_the_otp_command(self):
+        update = make_update(text="/otp")
+        with patch.object(bot, "bot_available", True), \
+             patch.object(bot, "alertSubscriptionsAvailable", return_value=False), \
+             patch.object(bot, "DBManager", MagicMock()), \
+             patch.object(bot, "registerUser", return_value=(987654, 0, "", None)):
+            bot.viewSubscriptionOptions(update, MagicMock(), sendOTP=True)
+        text = self._text(update)
+        self.assertIn("Your PKScreener login", text)
+        self.assertIn("<code>987654</code>", text)
+        self.assertIn("<code>111</code>", text)
+
+    def test_otp_failure_card(self):
+        update = make_update(text="/otp")
+        with patch.object(bot, "bot_available", True), \
+             patch.object(bot, "alertSubscriptionsAvailable", return_value=False), \
+             patch.object(bot, "DBManager", MagicMock()), \
+             patch.object(bot, "registerUser", return_value=(0, 0, "", None)):
+            bot.viewSubscriptionOptions(update, MagicMock(), sendOTP=True)
+        self.assertIn("Could not generate your OTP", self._text(update))
+
+    def test_premium_blocked_scan_for_unsubscribed_user(self):
+        update = make_update(text="/B_1")
+        with patch.object(bot, "isUserSubscribed", return_value=False), \
+             patch.object(bot, "sendSubscriptionOption", MagicMock()):
+            ok = bot.launchScreener("B:12:1", update.message.from_user, MagicMock(), "B_12_1", update)
+        self.assertFalse(ok)
+        text = self._text(update)
+        self.assertIn("Premium backtest", text)
+        self.assertIn("/OTP", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

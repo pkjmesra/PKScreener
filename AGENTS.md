@@ -86,6 +86,7 @@ When reviewing or modifying code:
 - Always check the log output after having executed the unit tests or after having run the actual program to ensure nothing is broken and all warnings/errors are handled
 - Always keep the README.md files updated with latest documentation
 - Always keep unit tests working, quick-running, and independent of network availability or database dependencies. Keep only useful unit tests that truly add value and keep the features in working state. Remove tests otherwise.
+- When remote repository is available, always take the latest code using "pull" and then apply your changes or merge, as applicable
 
 Before coding, answer:
 1. Is the user's diagnosis proven?

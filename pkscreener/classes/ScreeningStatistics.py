@@ -7035,7 +7035,7 @@ class ScreeningStatistics:
                 + colorText.END
             )
         predictionText = "Market may Open {} next day! {}".format(out, sug)
-        strengthText = "Probability/Strength of Prediction = {}%".format(
+        strengthText = "Model signal strength = {}% (not a probability)".format(
             Utility.tools.getSigmoidConfidence(pred[0])
         )
         OutputControls().printOutput(

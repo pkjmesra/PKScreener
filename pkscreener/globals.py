@@ -81,6 +81,7 @@ from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.Environment import PKEnvironment
 from pkscreener.classes.CandlePatterns import CandlePatterns
 from pkscreener.classes import AssetsManager
+from pkscreener.classes import TelegramUI
 from PKDevTools.classes.FunctionTimeouts import exit_after
 from pkscreener.classes.MenuOptions import (
     level0MenuDict,
@@ -609,7 +610,8 @@ def showSendConfigInfo(defaultAnswer=None, user=None):
     """
     configData = configManager.showConfigFile(defaultAnswer=('Y' if user is not None else defaultAnswer))
     if user is not None:
-        sendMessageToTelegramChannel(message=ImageUtility.PKImageTools.removeAllColorStyles(configData), user=user)
+        for dumpCard in TelegramUI.pre_dump_cards("Your configuration", "⚙️", ImageUtility.PKImageTools.removeAllColorStyles(configData)):
+            sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)
     if defaultAnswer is None:
         input("Press any key to continue...")
 
@@ -626,7 +628,8 @@ def showSendHelpInfo(defaultAnswer=None, user=None):
     """
     helpData = ConsoleUtility.PKConsoleTools.showDevInfo(defaultAnswer=('Y' if user is not None else defaultAnswer))
     if user is not None:
-        sendMessageToTelegramChannel(message=ImageUtility.PKImageTools.removeAllColorStyles(helpData), user=user)
+        for dumpCard in TelegramUI.pre_dump_cards("About PKScreener", "ℹ️", ImageUtility.PKImageTools.removeAllColorStyles(helpData)):
+            sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)
     if defaultAnswer is None:
         input("Press any key to continue...")
 
@@ -1326,7 +1329,10 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         if defaultAnswer is None:
             OutputControls().takeUserInput("Press <Enter> to continue...")
         if userPassedArgs is not None and userPassedArgs.user is not None:
-            sendMessageToTelegramChannel(message=message, user=userPassedArgs.user)
+            sendMessageToTelegramChannel(
+                message=TelegramUI.status_card("warning", "Bid/Ask report unavailable", "The Bid/Ask build-up report can only be generated during trading hours."),
+                user=userPassedArgs.user, message_is_html=True,
+            )
         return None, None
     
     if executeOption == 30 or executeOption == 32:
@@ -1483,18 +1489,28 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 except: # pragma: no cover
                     pass
                 messageToUser = "Nifty AI prediction NOT available right now! Please try again later. Please let @itsonlypk know about this!"
+                telegramHtml = None
                 if prediction != 0:
-                    messageToUser = f"{ImageUtility.PKImageTools.removeAllColorStyles(Utility.marketStatus())}\nNifty AI prediction for the Next Day: {pText}. {sText}.{warningText}"
+                    marketStatusText = ImageUtility.PKImageTools.removeAllColorStyles(Utility.marketStatus())
+                    messageToUser = f"{marketStatusText}\nNifty AI prediction for the Next Day: {pText}. {sText}.{warningText}"
                     try:
-                        from pkscreener.classes import MarketContext
-                        contextText = MarketContext.format_context(MarketContext.get_market_context(), model_direction=pText)
+                        from pkscreener.classes import MarketContext, NiftyPredictionCard
+                        contextData = MarketContext.get_market_context()
+                        contextText = MarketContext.format_context(contextData, model_direction=pText)
                         messageToUser = f"{messageToUser}\n{contextText}"
                         OutputControls().printOutput(contextText)
+                        telegramHtml = NiftyPredictionCard.build_prediction_html(
+                            prediction_text=pText, strength_text=sText, context_data=contextData,
+                            market_status=marketStatusText, warning_text=warningText,
+                        )
                     except Exception as e: # pragma: no cover
                         default_logger().debug(f"Market context unavailable: {e}", exc_info=True)
                 else:
                     OutputControls().printOutput(messageToUser)
-                sendMessageToTelegramChannel(message=messageToUser,user=user)
+                if telegramHtml:
+                    sendMessageToTelegramChannel(message=telegramHtml,user=user,message_is_html=True)
+                else:
+                    sendMessageToTelegramChannel(message=messageToUser,user=user)
                 if defaultAnswer is None:
                     input("\nPress <Enter> to Continue...\n")
                 return None, None
@@ -1768,7 +1784,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                         OutputControls().printOutput(tab_results)
                     if shouldSend:
                         caption_results = ImageUtility.PKImageTools.removeAllColorStyles(caption_results.replace("-E-----N-----E-----R","-E-----N----E---R").replace("=E=====N=====E=====R","=E=====N====E===R"))
-                        caption = f"Stocks with dividends/bonus/splits. Samples:<pre>{caption_results}</pre>" #<i>Author is <u><b>NOT</b> a SEBI registered financial advisor</u> and MUST NOT be deemed as one.</i>"
+                        caption = TelegramUI.corporate_actions_caption(caption_results) #<i>Author is <u><b>NOT</b> a SEBI registered financial advisor</u> and MUST NOT be deemed as one.</i>"
                         png_file = f"PKS_X_12_26_{PKDateUtilities.currentDateTime().strftime('%Y-%m-%d_%H:%M:%S')}"
                         png_ext = ".png"
                         sendQuickScanResult(
@@ -1787,7 +1803,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                             detailLabel = None,
                             forceSend=False
                             )
-                        media_group_dict["ATTACHMENTS"] = [{"FILEPATH":png_file+png_ext,"CAPTION":caption.replace('&','n')}]
+                        media_group_dict["ATTACHMENTS"] = [{"FILEPATH":png_file+png_ext,"CAPTION":TelegramUI.legacy_amp(caption)}]
                         media_group_dict["CAPTION"] = "Stocks with dividends/bonus/splits."
                         
                 elif "|" not in userPassedArgs.options:
@@ -3336,18 +3352,7 @@ def _formatTelegramScanCaption(saveResultsTrimmed, caption, elapsed_text):
             "=E=====N=====E=====R", "=E=====N====E===R"
         )
     )
-    suggestion_text = (
-        "Try @nse_pkscreener_bot for more scans! "
-        "<i><b><u>You agree that you have read</u></b>:"
-        "<a href='https://pkjmesra.github.io/PKScreener/Disclaimer.txt'>Disclaimer</a>"
-        "</i> <b>and accept</b>:"
-        "<a href='https://pkjmesra.github.io/PKScreener/tos.txt'>TOS</a>."
-        "<b>Kindly STOP and EXIT from channel/group otherwise.</b>"
-    )
-    final_caption = (
-        f"{caption}.Do share on social media! Open attachments for more. "
-        f"Samples<pre>{caption_results}</pre>{elapsed_text} {suggestion_text}"
-    )
+    final_caption = TelegramUI.scan_caption(caption, elapsed_text, caption_results)
     return caption, final_caption
 
 
@@ -3522,7 +3527,7 @@ def _addNewsOutlookHtmlAttachment(outlooks, scanTitle, pngName):
     media_group_dict.setdefault("ATTACHMENTS", []).append(
         {
             "FILEPATH": reportPath,
-            "CAPTION": f"News outlook for {scanTitle}",
+            "CAPTION": TelegramUI.NEWS_ATTACHMENT_CAPTION,
         }
     )
     return reportPath
@@ -3816,7 +3821,15 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                     else ""
                 )
                 caption = f"{title}"
-                elapsed_text = f"<i>({len(saveResults)}{'+' if (len(saveResults) > MAX_ALLOWED) else ''} {'stocks' if len(saveResults) > 1 else 'stock'} found in {str(int(elapsed_time))}s. Queue Wait Time:{int(PKDateUtilities.currentDateTimestamp()-userPassedArgs.triggertimestamp-int(elapsed_time))}s){warn_text}</i>"
+                queueWaitSeconds = None
+                try:
+                    queueWaitSeconds = int(PKDateUtilities.currentDateTimestamp()-userPassedArgs.triggertimestamp-int(elapsed_time))
+                except Exception: # pragma: no cover - no trigger timestamp for local runs
+                    pass
+                elapsed_text = TelegramUI.scan_stats_line(
+                    len(saveResults), elapsed_time, queueWaitSeconds,
+                    capped_at=MAX_ALLOWED if (len(saveResults) > MAX_ALLOWED) else None,
+                )
                 backtestExtension = "_backtest.png"
                 if len(screenResultsTrimmed) > MAX_ALLOWED:
                     screenResultsTrimmed = screenResultsTrimmed.head(MAX_ALLOWED)
@@ -3863,13 +3876,13 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                             media_group_dict["ATTACHMENTS"].append(
                                 {
                                     "FILEPATH": kite_file_path,
-                                    "CAPTION": kite_caption.replace('&', 'n'),
+                                    "CAPTION": TelegramUI.legacy_amp(kite_caption),
                                 }
                             )
                         media_group_dict["ATTACHMENTS"].append(
                             {
                                 "FILEPATH": png_filepath,
-                                "CAPTION": finalCaption.replace('&', 'n'),
+                                "CAPTION": TelegramUI.legacy_amp(finalCaption),
                             }
                         )
                         media_group_dict["CAPTION"] = caption
@@ -3895,7 +3908,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                                     backtestSummary=tabulated_backtest_summary,
                                     backtestDetail=tabulated_backtest_detail,
                                 )
-                                caption = f"Backtest data for stocks listed in <b>{title}</b> scan results. See more past backtest data at https://pkjmesra.github.io/PKScreener/BacktestReports.html"
+                                caption = TelegramUI.backtest_caption(title)
                                 sendMessageToTelegramChannel(
                                     message=None,
                                     document_filePath=pngName + backtestExtension,
@@ -3922,7 +3935,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
             )
     elif user is not None and not str(user).startswith("-"):
         sendMessageToTelegramChannel(
-            message=f"No scan results found for {menuChoiceHierarchy}", user=user
+            message=TelegramUI.no_results_card(menuChoiceHierarchy), user=user, message_is_html=True
         )
     if not testing:
         runOptionName = PKScanRunner.getFormattedChoices(userPassedArgs, selectedChoice)
@@ -3954,7 +3967,7 @@ def sendKiteBasketOrderReviewDetails(saveResultsTrimmed, runOptionName, caption,
         tuple: (kite_file_path, kite_caption)
     """
     kite_file_path = os.path.join(Archiver.get_user_data_dir(), f"{runOptionName}_Kite_Basket.html")
-    kite_caption=f"Review Kite(Zerodha) Basket order for {runOptionName}  - {caption}"
+    kite_caption = TelegramUI.kite_basket_caption("SELL" if ("sell" in caption.lower() or "bear" in caption.lower()) else "BUY")
     global userPassedArgs
     if PKDateUtilities.isTradingTime() or userPassedArgs.log: # Only during market hours
         # Also share the kite_basket html/json file.
@@ -4047,7 +4060,7 @@ def prepareGrowthOf10kResults(saveResults, selectedChoice, menuChoiceHierarchy, 
                     )
         elif user is not None and eligible and not str(user).startswith("-"):
             sendMessageToTelegramChannel(
-                message=f"No scan results found for {menuChoiceHierarchy}", user=user
+                message=TelegramUI.no_results_card(menuChoiceHierarchy), user=user, message_is_html=True
             )
             
     return targetDateG10k
@@ -4603,7 +4616,7 @@ def saveNotifyResultsFile(screenResults, saveResults, defaultAnswer, menuChoiceH
             if "ATTACHMENTS" not in media_group_dict.keys():
                 media_group_dict["ATTACHMENTS"] = []
             caption = media_group_dict["CAPTION"] if "CAPTION" in media_group_dict.keys() else menuChoiceHierarchy
-            media_group_dict["ATTACHMENTS"].append({"FILEPATH":filename,"CAPTION":caption.replace('&','n')})
+            media_group_dict["ATTACHMENTS"].append({"FILEPATH":filename,"CAPTION":TelegramUI.RESULTS_FILE_CAPTION})
 
         OutputControls().printOutput(
             colorText.WARN
@@ -4635,8 +4648,7 @@ def sendGlobalMarketBarometer(userArgs=None):
         None
     """
     from pkscreener.classes import Barometer
-    suggestion_text = "Do share on social media.Try @nse_pkscreener_bot for more scans!<i><b><u>You agree that you have read</u></b>:<a href='https://pkjmesra.github.io/PKScreener/Disclaimer.txt'>Disclaimer</a></i> <b>and accept</b>:<a href='https://pkjmesra.github.io/PKScreener/tos.txt'>TOS</a>.<b>Kindly STOP and EXIT from channel/group otherwise.</b>"
-    caption = f"Global Market Barometer with India market Performance (top) and Valuation (bottom).{suggestion_text}"
+    caption = TelegramUI.barometer_caption()
     gmbPath = Barometer.getGlobalMarketBarometerValuation()
     try:
         if gmbPath is not None:
@@ -4718,9 +4730,11 @@ def sendTestStatus(screenResults, label, user=None):
     Returns:
         None
     """
-    msg = "<b>SUCCESS</b>" if (screenResults is not None and len(screenResults) >= 1) else "<b>FAIL</b>"
+    found = len(screenResults) if screenResults is not None else 0
+    ok = screenResults is not None and found >= 1
     sendMessageToTelegramChannel(
-        message=f"{msg}: Found {len(screenResults) if screenResults is not None else 0} Stocks for {label}", user=user
+        message=TelegramUI.status_card("success" if ok else "error", "SUCCESS" if ok else "FAIL", f"Found {found} stocks for {label}"),
+        user=user, message_is_html=True,
     )
 
 def showBacktestResults(backtest_df: pd.DataFrame, sortKey="Stock", optionalName="backtest_result", choices=None):

@@ -624,7 +624,7 @@ def test_all_scans_package_asks_about_renewal_in_a_follow_up():
         for b in (once, renew):
             assert re.match(A.CALLBACK_PATTERN, b["callback_data"]) and len(b["callback_data"].encode()) <= 64
             assert f"₹ {A.priceForScan('x', plan)}" in b["text"]
-        assert "renew automatically" in A.renewChoiceText(plan, scan)
+        assert "renew automatically" in A.renewChoiceText(plan, scan).lower()
     assert A.parseRenewChoiceRequest("SUBA1M_ALL") is None
     assert not re.match(A.CALLBACK_PATTERN, "NAR_ALL")
 
@@ -758,14 +758,14 @@ def _otp(user, ownerOnly=True):
 
 def test_otp_plan_details_are_sent_to_the_owner_only(enabled):
     owner = _otp(_user("Itsonlypk"))
-    assert "Current subscription" in owner and "Expires on: 2027-01-23" in owner
-    assert "Current alerts balance" in owner and "1234.5" in owner and "<pre>plans</pre>" in owner
+    assert "Subscription" in owner and "Expires on: 2027-01-23" in owner
+    assert "Alerts balance" in owner and "1234.5" in owner and "<pre>plans</pre>" in owner
     for who in (_user("someoneelse"), _user(None), None):
         assert _otp(who) == ""  # no plan, expiry, balance or plan list
 
 
 def test_otp_plan_details_open_to_all_when_the_switch_is_off(enabled):
-    assert "Current alerts balance" in _otp(_user("someoneelse"), ownerOnly=False)
+    assert "Alerts balance" in _otp(_user("someoneelse"), ownerOnly=False)
 
 
 def test_otp_plan_details_are_never_sent_when_subscriptions_are_disabled(monkeypatch):

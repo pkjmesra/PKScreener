@@ -315,7 +315,7 @@ def test_news_report_is_appended_to_scan_media_group(monkeypatch, tmp_path):
     assert report_path.endswith("PKS_X_12_News_Outlook.html")
     assert report_globals.media_group_dict["ATTACHMENTS"] == [
         existing_attachment,
-        {"FILEPATH": report_path, "CAPTION": "News outlook for Daily scan"},
+        {"FILEPATH": report_path, "CAPTION": "📰 News outlook for these stocks"},  # scan title is not repeated within one post
     ]
     with open(report_path, encoding="utf-8") as report_file:
         assert "TCS" in report_file.read()

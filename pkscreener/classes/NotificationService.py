@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.log import default_logger
+from pkscreener.classes.TelegramUI import legacy_amp
 from PKDevTools.classes.Environment import PKEnvironment
 from PKDevTools.classes.Telegram import (
     is_token_telegram_configured,
@@ -95,7 +96,12 @@ def _safe_telegram_caption(caption, max_length=1024):
     text_length = sum(len(escape(value, quote=False)) for value, _ in text_parts)
     has_pre = any(in_pre for _, in_pre in text_parts)
     if tag_length + text_length <= max_length:
-        return "".join(value for _, value, _ in parts)
+        # The length check above used the ESCAPED text, so emit it escaped too (a raw
+        # '<' or '&' in a caption makes Telegram reject the whole message).
+        return "".join(
+            value if kind == "tag" else escape(value, quote=False)
+            for kind, value, _ in parts
+        )
 
     outside_pre_length = sum(
         len(escape(value, quote=False))
@@ -289,7 +295,7 @@ class NotificationService:
         
         # Clean caption
         if user is not None and caption is not None:
-            caption = f"{caption.replace('&', 'n')}."
+            caption = f"{legacy_amp(caption)}."
         
         # Send message
         if message is not None:
@@ -304,7 +310,7 @@ class NotificationService:
         # Send photo
         if photo_file_path is not None:
             try:
-                cleaned_caption = f"{caption.replace('&', 'n')}" if caption else ""
+                cleaned_caption = f"{legacy_amp(caption)}" if caption else ""
                 send_photo(
                     photo_file_path, 
                     cleaned_caption[:1024] if cleaned_caption else "", 
@@ -317,7 +323,7 @@ class NotificationService:
         # Send document
         if document_file_path is not None:
             try:
-                cleaned_caption = f"{caption.replace('&', 'n')}" if isinstance(caption, str) else ""
+                cleaned_caption = f"{legacy_amp(caption)}" if isinstance(caption, str) else ""
                 send_document(
                     document_file_path,
                     cleaned_caption[:1024] if cleaned_caption else "",
@@ -581,7 +587,7 @@ def send_message_to_telegram_channel_impl(
         
         # Clean caption
         if user is not None and caption is not None:
-            caption = f"{caption.replace('&', 'n')}."
+            caption = f"{legacy_amp(caption)}."
         
         # Send message
         if message is not None:
@@ -600,7 +606,7 @@ def send_message_to_telegram_channel_impl(
         # Send photo
         if photo_file_path is not None:
             try:
-                cleaned_caption = f"{caption.replace('&', 'n')}" if caption else ""
+                cleaned_caption = f"{legacy_amp(caption)}" if caption else ""
                 send_photo(
                     photo_file_path, 
                     cleaned_caption[:1024] if cleaned_caption else "", 
@@ -613,7 +619,7 @@ def send_message_to_telegram_channel_impl(
         # Send document
         if document_file_path is not None:
             try:
-                cleaned_caption = f"{caption.replace('&', 'n')}" if isinstance(caption, str) else ""
+                cleaned_caption = f"{legacy_amp(caption)}" if isinstance(caption, str) else ""
                 send_document(
                     document_file_path,
                     cleaned_caption[:1024] if cleaned_caption else "",

@@ -155,8 +155,8 @@ def otpPlanDetails(user, ownerUser, subscriptionModelName, balance, scannerJobsS
     """
     if not subscriptionsAvailableTo(user, ownerUser, ownerOnly=ownerOnly):
         return ""
-    return (f"\nCurrent subscription : <b>{subscriptionModelName}</b>.\n"
-            f"Current alerts balance: <b>₹ {balance}</b> {scannerJobsSubscribed}. {planList}")
+    from pkscreener.classes import TelegramUI
+    return TelegramUI.plan_details_html(subscriptionModelName, balance, scannerJobsSubscribed, planList)
 
 
 def canonicalScanId(scanId):
@@ -248,11 +248,10 @@ def renewChoiceButtons(plan, scanId):
 
 
 def renewChoiceText(plan, scanId):
+    from pkscreener.classes import TelegramUI
     price = priceForScan(scanId, plan)
     name = PACKAGE_NAMES.get(plan) or PLAN_LABELS[plan]
-    return (f"<b>{name}</b> - ₹ {price}\nDo you want it to renew automatically? If yes, when its validity ends the same "
-            f"₹ {price} is deducted from your alerts balance at the next market open, for as long as your balance lasts. "
-            "You can turn it off any time from the Subscriptions button.")
+    return TelegramUI.renew_choice_card(name, price)
 
 
 def firstChargeDay():
@@ -291,8 +290,9 @@ def _scanName(scanId):
 def _subscriptionsLine(scanIds):
     names = [_scanName(x) for x in scanIds]
     if not names:
-        return "You have no active scan subscriptions right now."
-    return "Your remaining scan subscriptions: " + ", ".join(f"<b>{n}</b>" for n in names) + "."
+        return "🔔 You have no active scan subscriptions right now."
+    from pkscreener.classes.TelegramUI import esc
+    return "🔔 Your remaining scan subscriptions: " + ", ".join(f"<b>{esc(n)}</b>" for n in names) + "."
 
 
 def reversalText(reason, scanId, amount, balance, remaining, day=None):
@@ -301,14 +301,8 @@ def reversalText(reason, scanId, amount, balance, remaining, day=None):
     alerts balance and the subscriptions that remain. ``reason`` is "cancelled" (the user stopped
     the subscription before any alert was sent) or "no_alert_day" (no alert at all on ``day``).
     """
-    if reason == "cancelled":
-        why = (f"You stopped <b>{_scanName(scanId)}</b> before any alert was sent to you for it, "
-               f"so the ₹ {amount:g} charged for it has been reversed.")
-    else:
-        why = (f"No alert was raised for any of your subscribed scans on {day or 'the day'}, "
-               f"so the ₹ {amount:g} charged for <b>{_scanName(scanId)}</b> has been reversed.")
-    return (f"{why}\nYour current alerts balance is <b>₹ {balance:g}</b>.\n{_subscriptionsLine(remaining)}\n"
-            "Charges are reversed only once, and only when no alert was sent.")
+    from pkscreener.classes import TelegramUI
+    return TelegramUI.reversal_card(reason, _scanName(scanId), amount, balance, _subscriptionsLine(remaining), day=day)
 
 
 def cancelSubscription(dbManager, userId, scanId):
@@ -344,16 +338,15 @@ def settleDayRefunds(dbManager, today=None):
     for userId, items in byUser.items():
         day = items[0]["day"]
         total = sum(i["amount"] for i in items)
-        names = ", ".join(f"<b>{_scanName(i['scannerId'])}</b>" for i in items)
+        names = ", ".join(_scanName(i['scannerId']) for i in items)
         user = dbManager.alertsForUser(userId)
         balance = (user.balance or 0) if user is not None else 0
         # What continues after today: standing plans that are still valid tomorrow or that renew.
         keeps = [x["scannerId"] for x in dbManager.standingSubscriptions(userId)
                  if x["plan"] == CREDITS or x.get("autoRenew") or (x.get("validUntil") or "") > day]
-        text = (f"No alert was raised for any of your subscribed scans on {day}, so ₹ {total:g} charged for "
-                f"{names} has been reversed.\nYour current alerts balance is <b>₹ {balance:g}</b>.\n"
-                f"{_subscriptionsLine(list(dict.fromkeys(keeps)))}\n"
-                "Charges are reversed only once, and only when no alert was sent.")
+        from pkscreener.classes import TelegramUI
+        text = TelegramUI.reversal_card("no_alert_day", names, total, balance,
+                                        _subscriptionsLine(list(dict.fromkeys(keeps))), day=day)
         notices.append((userId, text))
     return notices
 
@@ -376,17 +369,14 @@ def activateStandingSubscriptions(dbManager):
 
 def endOfSubscriptionNotices(outcome):
     """(userId, text) for every user whose multi-day subscription just ended."""
+    from pkscreener.classes import TelegramUI
     notices = []
     for userId, scanId in outcome.get("lapsed", []):
-        scanId = "all scans" if scanId == ALL_SCANS_ID else scanId
-        notices.append((userId, f"Your auto-renewing alert for <b>{scanId}</b> has stopped because your alerts balance "
-                                f"is too low to pay for today. Top up (/OTP shows your balance) and subscribe again to resume."))
+        notices.append((userId, TelegramUI.plan_lapsed_card(_scanName(scanId))))
     for userId, scanId, price in outcome.get("renewed", []):
-        scanId = "all scans" if scanId == ALL_SCANS_ID else scanId
-        notices.append((userId, f"Your alert plan for <b>{scanId}</b> has renewed: ₹ {price:g} was deducted from your alerts balance."))
+        notices.append((userId, TelegramUI.plan_renewed_card(_scanName(scanId), price)))
     for userId, scanId in outcome.get("expired", []):
-        scanId = "all scans" if scanId == ALL_SCANS_ID else scanId
-        notices.append((userId, f"Your alert plan for <b>{scanId}</b> has ended. Subscribe again to keep receiving alerts."))
+        notices.append((userId, TelegramUI.plan_expired_card(_scanName(scanId))))
     return notices
 
 
@@ -594,9 +584,8 @@ def hasActiveSubscription(dbManager, userId, now=None):
 
 
 def alreadySubscribedText(scanId):
-    return (f"✅ You are already subscribed to alerts for <b>{canonicalScanId(scanId)}</b> today, so there is "
-            "nothing more to buy. New stocks matching this scan are sent to you here as they appear during market hours. "
-            "The list above is the current result.")
+    from pkscreener.classes import TelegramUI
+    return TelegramUI.already_subscribed_card(canonicalScanId(scanId))
 
 
 def subscriptionsByUser(dbManager):
@@ -614,9 +603,8 @@ def subscriptionsByUser(dbManager):
 
 
 def marketOpenNoticeText(scanIds):
-    names = ", ".join(f"<b>{_scanName(x)}</b>" for x in scanIds)
-    return (f"🔔 The market is open. Today you will receive alerts for: {names}.\n"
-            "New stocks matching these scans are sent to you here as they appear during market hours.")
+    from pkscreener.classes import TelegramUI
+    return TelegramUI.market_open_card([_scanName(x) for x in scanIds])
 
 
 class OpenNoticeLedger:

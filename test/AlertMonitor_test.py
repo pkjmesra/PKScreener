@@ -68,7 +68,7 @@ def test_no_plan_offer_when_already_subscribed():
          patch.object(bot.PKEnvironment, "SUBSCRIPTION_ENABLED", "1", create=True):
         bot.sendSubscriptionOption(update, context, "P_1_1_12")
     sent = context.bot.send_message.call_args.kwargs
-    assert "already subscribed" in sent["text"]
+    assert "already subscribed" in sent["text"].lower()
     assert "reply_markup" not in sent and "/OTP" not in sent["text"]
 
 
