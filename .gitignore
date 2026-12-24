@@ -15,7 +15,7 @@ DeleteThis
 Cookies
 *.h5
 *model*.pkl
-# *.ini
+*.ini
 *.env
 *.dev
 *.pyc
@@ -41,16 +41,16 @@ results/*_html.pkl
 results/*DB.pkl
 results/*.pkl.lck
 results/*.csv
-# *.txt
+*.txt
 *.whl
 results
-# pkscreener/*.txt
+pkscreener/*.txt
 *ta-lib*
 *.sh
 *.cache
 !results/Data/yfinance.cache.zip
 *.session
 *_plan.md
-# *.ini
-# pkscreener.ini
+*.ini
+pkscreener.ini
 *.sql
