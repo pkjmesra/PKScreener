@@ -120,7 +120,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.enableUsageAnalytics = True
         # Bot alert subscriptions (SUBSCRIPTION_ENABLED=1) are in test mode: only the bot's
         # OWNER_USER sees them. Set subscriptionsOwnerOnly = n to open them to every user.
-        self.subscriptionsOwnerOnly = True
+        self.subscriptionsOwnerOnly = False
         # Database behind the bot's users/subscriptions: "turso" (remote, default) or "sqlite"
         # (our own SQLite file, synced with the actions-data-download branch).
         self.dbProvider = "turso"
