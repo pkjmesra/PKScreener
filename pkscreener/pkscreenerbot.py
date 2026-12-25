@@ -258,7 +258,7 @@ _trigger_stop_event: Optional[threading.Event] = None
 start_time = datetime.now()
 MINUTES_2_IN_SECONDS = 120
 OWNER_USER = "Itsonlypk"
-
+PROGRESS_RESPONSE_TIMEOUT = 1
 
 def applyDatabaseProvider():
     """
@@ -1021,7 +1021,7 @@ def XDevModeHandler(update: Update, context: CallbackContext) -> str:
     query = update.callback_query
     if query is not None:
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     data = str(query.data).upper().replace("CX", "X").replace("CB", "B").replace("CG", "G").replace("CMI", "MI").replace("CDV","DV")
@@ -1087,7 +1087,7 @@ def PScanners(update: Update, context: CallbackContext) -> str:
         return START_ROUTES
     if query is not None:
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     data = str(query.data).upper().replace("C", "")
@@ -1183,7 +1183,7 @@ def stopAutoRenew(update: Update, context: CallbackContext):
         return START_ROUTES
     user = query.from_user
     try:
-        query.answer(text="Processing your request...", show_alert=False)
+        query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
     except Exception as e:
         logger.error(f"Error answering callback query: {e}")
     if not alertSubscriptionsAvailable(user):
@@ -1229,7 +1229,7 @@ def cancelAlertSubscription(update: Update, context: CallbackContext):
         preSelection = (str(query.data).upper())
         sendAnalytics(preSelection,user.id)
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     scanId = str(updateCarrier.data).upper().replace("CAN_", "")
@@ -1298,7 +1298,7 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
         preSelection = (str(query.data).upper())
         sendAnalytics(preSelection,user.id)
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     logger.info("User %s started the conversation.", user.first_name)
@@ -1432,7 +1432,7 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
         return START_ROUTES
     if query is not None:
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     choice = AlertSubs.parseRenewChoiceRequest(query.data)
@@ -2020,7 +2020,7 @@ def XScanners(update: Update, context: CallbackContext) -> str:
     # This must be done before any time-consuming operations
     if query is not None:
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     data = str(query.data).upper().replace("C", "")
@@ -2162,7 +2162,7 @@ def Level2(update: Update, context: CallbackContext) -> str:
     query = update.callback_query
     if query is not None:
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     preSelection = (
@@ -2595,7 +2595,7 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
         preSelection = (str(query.data).upper())
         sendAnalytics(preSelection,user.id)
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     preSelection = (str(query.data).upper().replace("C", ""))
@@ -2895,7 +2895,7 @@ def BBacktests(update: Update, context: CallbackContext) -> str:
     query = update.callback_query
     if query is not None:
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     keyboard = [
@@ -2961,7 +2961,7 @@ def end(update: Update, context: CallbackContext) -> str:
     query = update.callback_query
     if query is not None:
         try:
-            query.answer(text="Processing your request...", show_alert=False)
+            query.answer(text="Processing your request...", show_alert=False, timeout=PROGRESS_RESPONSE_TIMEOUT)
         except Exception as e:
             logger.error(f"Error answering callback query: {e}")
     responseText = TelegramUI.goodbye_card(f"https://github.com/pkjmesra/PKScreener/?cache={int(time() / 86400)}")

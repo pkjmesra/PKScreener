@@ -87,6 +87,10 @@ jobs:
         pip3 uninstall -y PKDevTools
         pip3 install PKDevTools
         pip3 install PKNSETools
+        # Without libsql PKDevTools cannot reach the Turso DB and falls back to an empty local
+        # SQLite ("no such table: users"), so no user PDFs/OTPs are ever (re)built.
+        pip3 install setuptools libsql
+        pip3 install libsql-experimental || pip3 install libsql || echo "libsql not available (will use SQLite fallback)"
 
     - name: Configure env.dev file
       shell: bash
