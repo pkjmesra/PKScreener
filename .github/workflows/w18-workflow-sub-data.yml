@@ -172,7 +172,7 @@ jobs:
 
     - name: Update Sub Data
       shell: bash
-      timeout-minutes: 5
+      timeout-minutes: 50
       continue-on-error: true
       if: ${{ inputs.subtype == 'update' || inputs.subtype == ''}}
       env:
@@ -184,7 +184,7 @@ jobs:
 
     - name: Add Sub Data
       shell: bash
-      timeout-minutes: 2
+      timeout-minutes: 20
       continue-on-error: true
       if: ${{ inputs.subtype == 'add' }}
       env:
@@ -196,7 +196,7 @@ jobs:
   
     - name: Remove Sub Data
       shell: bash
-      timeout-minutes: 2
+      timeout-minutes: 20
       continue-on-error: true
       if: ${{ inputs.subtype == 'remove' }}
       env:
@@ -209,7 +209,7 @@ jobs:
     - name: Remove PDF files committed >=24 hours ago using GitHub API
       id: cleanup
       shell: bash
-      timeout-minutes: 5
+      timeout-minutes: 50
       continue-on-error: true
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -395,7 +395,7 @@ jobs:
     - name: Push Sub Data
       if: steps.commit.outputs.has_changes == 'true'
       continue-on-error: true
-      timeout-minutes: 5
+      timeout-minutes: 50
       shell: bash
       run: |
         git config --global http.postBuffer 150000000
@@ -415,7 +415,7 @@ jobs:
 
     - name: Squash Commits (Python)
       shell: bash
-      timeout-minutes: 5
+      timeout-minutes: 50
       continue-on-error: true
       run: |
         git config user.name github-actions
