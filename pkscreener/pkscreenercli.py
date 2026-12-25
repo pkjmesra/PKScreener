@@ -419,6 +419,12 @@ class ArgumentParser:
             help="Enable full logging",
             required=False,
         )
+        parser.add_argument(
+            "--classic",
+            action="store_true",
+            help="Use the classic single-window console instead of the multi-panel (Menu | Results | Logs) UI",
+            required=False,
+        )
         parser.add_argument("-v", action="store_true")  # Pytest dummy arg
         
         # Piped options
@@ -952,12 +958,14 @@ class ApplicationRunner:
         cli_runner.update_config()
         
         self.results, self.plain_results = main(userArgs=self.args)
+        self._run_queued_piped_scan(main)
         
         # Handle piped menus
         if self.args.pipedmenus is not None:
             while self.args.pipedmenus is not None:
                 self.args, _ = self._update_progress_status()
                 self.results, self.plain_results = main(userArgs=self.args)
+                self._run_queued_piped_scan(main)
         
         if is_interrupted():
             close_workers()
@@ -991,6 +999,29 @@ class ApplicationRunner:
         # Process results
         self._process_results(update_menu_hierarchy, monitor_option_org)
     
+    def _run_queued_piped_scan(self, main):
+        """Run, in this process, the piped scan a predefined/piped menu choice queued.
+
+        With the multi-window UI the P: menus no longer start a child PKScreener (whose output the UI
+        could not show); they queue the chain here. Its first scan runs now and the remaining scans
+        of the chain follow through the usual ``pipe_results`` loop of ``_execute_scan``.
+        """
+        pending = getattr(self.args, "pending_piped", None)
+        if not pending:
+            return
+        self.args.pending_piped = None
+        # The P menu left its own sub-menus in m1..m4; a scan chain needs the X menus (e.g. the index
+        # menu that knows "12"), so let them be loaded afresh.
+        try:
+            from pkscreener import globals as pkglobals
+            for sub_menu in (pkglobals.m1, pkglobals.m2, pkglobals.m3, pkglobals.m4):
+                sub_menu.menuDict = {}
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+        self.args.options = pending
+        self.args.maxdisplayresults = 5000
+        self.results, self.plain_results = main(userArgs=self.args)
+
     def _process_results(self, update_menu_hierarchy, monitor_option_org):
         """Process scan results.
         
@@ -1302,6 +1333,38 @@ def ping_analytics():
     )
     
 @ping(interval=60, instance=ping_analytics)
+def _should_use_tui(a, environ=None):
+    """The multi-panel UI is for interactive, human-driven sessions only."""
+    environ = os.environ if environ is None else environ
+    if environ.get("PKSCREENER_FORCE_TUI"):  # developer override (e.g. TUI testing with --testbuild)
+        return not environ.get("PKSCREENER_CLASSIC")
+    if environ.get("PKSCREENER_CLASSIC") or "RUNNER" in environ or "PKDevTools_Disable_TUI" in environ:
+        return False
+    # "systemlaunched" is no blocker: a human may pass it too (it only skips prompts); a child process
+    # started by a pipe has no terminal, so ``PKTui.can_run`` already keeps it on the classic console.
+    blockers = ("classic", "prodbuild", "monitor", "telegram", "bot", "testbuild",
+                "download", "runintradayanalysis", "croninterval", "user", "v")
+    return not any(getattr(a, b, None) for b in blockers)
+
+
+def _maybe_start_tui(a):
+    if not _should_use_tui(a):
+        return None
+    from pkscreener.classes import tui
+    if not tui.PKTui.can_run():
+        # Never fall back to the classic console silently: say why (usually the terminal is too small).
+        try:
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                size = os.get_terminal_size(sys.stdout.fileno())
+                OutputControls().printOutput(
+                    f"  [+] Multi-window UI needs a terminal of at least {tui.app.MIN_COLS}x{tui.app.MIN_ROWS} "
+                    f"(this one is {size.columns}x{size.lines}); using the classic console. Enlarge the window to get it.")
+        except Exception:
+            pass
+        return None
+    return tui.start(logs_enabled=bool(a.log or configManager.logsEnabled))
+
+
 def pkscreenercli():
     """Main CLI entry point.
     
@@ -1344,6 +1407,9 @@ def pkscreenercli():
         ).printOutput("", end="\r")
         
         configManager.getConfig(ConfigManager.parser)
+        
+        # Multi-panel UI starts before the very first prompt (ToS, login, menus)
+        _maybe_start_tui(args)
         
         # Validate TOS acceptance
         from pkscreener.classes.cli.PKCliRunner import CliConfigManager
@@ -1403,6 +1469,10 @@ def pkscreenercli():
         # Setup logging
         if args.log or configManager.logsEnabled:
             LoggerSetup.setup(should_log=True, trace=args.testbuild)
+            from pkscreener.classes import tui as _tui
+            if _tui.is_active():
+                _tui.get_ui().logs_enabled = True
+                _tui.get_ui().side_mode = "logs"
             if not args.prodbuild and args.answerdefault is None:
                 try:
                     OutputControls().takeUserInput("Press <Enter> to continue...")

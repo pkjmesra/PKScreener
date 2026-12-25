@@ -98,6 +98,14 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
 
     @classmethod
     def validateToken(self, retrialCount=0):
+        # In the multi-window UI the "Logging in and validating..." progress belongs to the
+        # Banner & Progress window and the controls read "Pause login"/"Stop login".
+        from pkscreener.classes import tui
+        with tui.progress("login"):
+            return PKUserRegistration._validateToken(retrialCount=retrialCount)
+
+    @classmethod
+    def _validateToken(self, retrialCount=0):
         try:
             if PKUserRegistration.isTrustedRunner() or PKUserRegistration.sessionValidated():
                 return True, ValidationResult.Success
@@ -284,7 +292,9 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                 userUsedUserID = False
                 pass
             if userUsedUserID:
-                OutputControls().printOutput(f"{colorText.GREEN}[+] Please wait!{colorText.END}\n[+] {colorText.WARN}Validating the OTP. You can press Ctrl+C to exit!{colorText.END}")
+                from pkscreener.classes import tui
+                with tui.progress("login"):
+                    OutputControls().printOutput(f"{colorText.GREEN}[+] Please wait!{colorText.END}\n[+] {colorText.WARN}Validating the OTP. You can press Ctrl+C to exit!{colorText.END}")
                 PKUserRegistration().userID = usernameInt
                 PKUserRegistration().otp = otp
                 PKUserRegistration.savedUserCreds()

@@ -73,6 +73,7 @@ import pkscreener.classes.ConfigManager as ConfigManager
 import pkscreener.classes.Fetcher as Fetcher
 import pkscreener.classes.ScreeningStatistics as ScreeningStatistics
 from pkscreener.classes import Utility,ConsoleUtility, ConsoleMenuUtility, ImageUtility
+from pkscreener.classes import tui as pktui
 from pkscreener.classes.Utility import STD_ENCODING
 from pkscreener.classes import VERSION, PortfolioXRay
 from pkscreener.classes.Backtest import backtest, backtestSummary
@@ -1574,6 +1575,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
             _reuseOrDiscardDataForPipedStep(menuOption, listStockCodes)
         elif _isMonitorRun():
             _reuseOrDiscardDataForMonitorCycle(menuOption, listStockCodes)
+        pktui.begin_scan()  # banner/progress window (no-op without the multi-window UI)
         if (menuOption in ["X", "B", "G", "S", "F"] and not loadedStockData) or (
             # not downloadOnly
             # and not PKDateUtilities.isTradingTime()
@@ -1685,6 +1687,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                         PKMarketOpenCloseAnalyser.restoreRealDailyCache()
                     if saveResults is not None and not saveResults.empty:
                         saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(stockDictPrimary,endOfdayCandles,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
+            # scan done: Final Results gets the tables (only after the LAST step of a piped scan)
+            pktui.begin_final(defer=_moreScansFollowInPipe(saveResults))
             if downloadOnly and menuOption in ["X"]:
                 screener.getFreshMFIStatus(stock="LatestCheckedOnDate")
                 screener.getFairValue(stock="LatestCheckedOnDate", force=True)
@@ -1781,7 +1785,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                                     ).encode("utf-8").decode(STD_ENCODING).replace("-K-----S-----C-----R","-K-----S----C---R").replace("%  ","% ").replace("=K=====S=====C=====R","=K=====S====C===R").replace("Vol  |","Vol|").replace("Hgh  |","Hgh|").replace("EoD  |","EoD|").replace("x  ","x")
                             shouldSend = True
                         shareable_strings.append(tab_results)
-                        OutputControls().printOutput(tab_results)
+                        with pktui.results_channel():
+                            OutputControls().printOutput(tab_results)
                     if shouldSend:
                         caption_results = ImageUtility.PKImageTools.removeAllColorStyles(caption_results.replace("-E-----N-----E-----R","-E-----N----E---R").replace("=E=====N=====E=====R","=E=====N====E===R"))
                         caption = TelegramUI.corporate_actions_caption(caption_results) #<i>Author is <u><b>NOT</b> a SEBI registered financial advisor</u> and MUST NOT be deemed as one.</i>"
@@ -1913,60 +1918,13 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 sleep(2)
                 os.system(f"{launcher} --systemlaunched -a Y -m {scannerOptionQuoted}")
             elif pinOption in ["3"]:
-                from pkscreener.classes.keys import getKeyBoardArrowInput
+                from pkscreener.classes.tui.time_travel import slide_time_window, make_ui
                 message = f"\n  [+] {colorText.FAIL}Please use {colorText.END}{colorText.GREEN}Left / Right arrow keys{colorText.END} to slide through the {colorText.WARN}time-window by every 1 minute.{colorText.END}\n  [+] Use {colorText.GREEN}Up / Down arrow keys{colorText.END} to jump {colorText.GREEN}forward / backwards{colorText.END} by {colorText.WARN}{configManager.duration}{colorText.END}\n  [+] {colorText.FAIL}Press any oher key to cancel.{colorText.END}"
-                currentTime = PKDateUtilities.currentDateTime()
-                requestTime = PKDateUtilities.currentDateTime()
-                OutputControls().printOutput(message)
-                direction = getKeyBoardArrowInput(message=None)
-                numRequestsInASecond = 0
-                while (direction is not None and direction not in ["RETURN","CANCEL"]):
-                    requestTimeDiff = PKDateUtilities.currentDateTime() - requestTime
-                    if requestTimeDiff.total_seconds() <= 0.4:
-                        numRequestsInASecond += 1 # Track the number of requests in a second
-                    else:
-                        numRequestsInASecond = 0
-                    if numRequestsInASecond >= 10:
-                        numRequestsInASecond = 0
-                        fastMultiplier = 60 # Let the clock move faster if the user really wants to go faster
-                    else:
-                        fastMultiplier = 1
-                    candleFrequency = configManager.candleDurationFrequency
-                    candleDuration = configManager.candleDurationInt
-                    multiplier = fastMultiplier * (60 if candleFrequency == "h" else (24*60 if candleFrequency == "d" else (24*60*5 if candleFrequency == "wk" else (24*60*5*20 if candleFrequency == "mo" else 1))))
-                    if direction in ["LEFT", "DOWN"]:
-                        prevTime = currentTime - timedelta(minutes=(candleDuration*multiplier if direction == "DOWN" else 1*fastMultiplier))
-                        minPastDate = PKDateUtilities.currentDateTime() - timedelta(days=364)
-                        if prevTime <= minPastDate:
-                            prevTime = minPastDate
-                        currentTime = prevTime
-                        prevTime_comps = prevTime.strftime("%Y-%m-%d %H:%M:%S").split(" ")
-                        dateComp = prevTime_comps[0]
-                        running_dateComp = dateComp.split("-")[-1]
-                        dateComp = "-".join(dateComp.split("-")[:2])
-                        running_dateComp = f"{colorText.WHITE}{dateComp}{colorText.END}-{colorText.GREEN}{running_dateComp}{colorText.END}"
-                        timeComp = prevTime_comps[1].split(":")
-                        prevTime = f"{running_dateComp} {prevTime_comps[1]}" if direction == "DOWN" else f"{running_dateComp} {colorText.WHITE}{timeComp[0]}:{colorText.END}{colorText.GREEN}{timeComp[1]}{colorText.END}{colorText.WHITE}:{timeComp[2]}{colorText.END}"
-                        OutputControls().moveCursorUpLines(lines=5)
-                        OutputControls().printOutput(message)
-                        OutputControls().printOutput(f"  [+] {colorText.WARN}Go back to: {colorText.END}{colorText.GREEN}{prevTime}{colorText.END}{colorText.WARN} ? Press <Enter> to confirm.{colorText.END}")
-                    elif direction in ["RIGHT","UP"]:
-                        prevTime = currentTime + timedelta(minutes=(candleDuration*multiplier if direction == "UP" else 1*fastMultiplier))
-                        if prevTime > PKDateUtilities.currentDateTime():
-                            prevTime = PKDateUtilities.currentDateTime()
-                        currentTime = prevTime
-                        prevTime_comps = prevTime.strftime("%Y-%m-%d %H:%M:%S").split(" ")
-                        dateComp = prevTime_comps[0]
-                        running_dateComp = dateComp.split("-")[-1]
-                        dateComp = "-".join(dateComp.split("-")[:2])
-                        running_dateComp = f"{colorText.WHITE}{dateComp}{colorText.END}-{colorText.GREEN}{running_dateComp}{colorText.END}"
-                        timeComp = prevTime_comps[1].split(":")
-                        prevTime = f"{running_dateComp} {prevTime_comps[1]}" if direction == "UP" else f"{running_dateComp} {colorText.WHITE}{timeComp[0]}:{colorText.END}{colorText.GREEN}{timeComp[1]}{colorText.END}{colorText.WHITE}:{timeComp[2]}{colorText.END}"
-                        OutputControls().moveCursorUpLines(lines=5)
-                        OutputControls().printOutput(message)
-                        OutputControls().printOutput(f"  [+] {colorText.WARN}Go forward to: {colorText.END}{colorText.GREEN}{prevTime}{colorText.END}{colorText.WARN} ? Press <Enter> to confirm.{colorText.END}")
-                    requestTime = PKDateUtilities.currentDateTime()
-                    direction = getKeyBoardArrowInput(message=None)
+                direction, currentTime = slide_time_window(
+                    make_ui(message, str(configManager.duration)),
+                    PKDateUtilities.currentDateTime,
+                    lambda: configManager.candleDurationFrequency,
+                    lambda: configManager.candleDurationInt)
                 if direction is not None and direction == "RETURN":
                     # We need to take the data until "currentTime" from intraday data
                     if userPassedArgs is not None and userPassedArgs.progressstatus is not None:
@@ -2476,6 +2434,13 @@ def addOrRunPipedMenus():
         exit_param = " -e" #if userPassedArgs.exit else ''
         ans_param = " -a Y" #if userPassedArgs.answerdefault else ''
         OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener with piped scanners. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} -a Y -e -o {scannerOptionQuoted}{requestingUser}{enableLog}{backtestParam}{runIntradayAnalysisParam}{enableTelegramMode}{stockListParam}{slicewindowParam}{fnameParam}{colorText.END}")
+        from pkscreener.classes import tui as pktui_piped
+        if pktui_piped.queue_piped_scan(userPassedArgs, f"{launcher} -o {scannerOptionQuoted}"):
+            # Multi-window UI: the CLI loop runs the chain in this process (own windows for progress,
+            # live results and final results) instead of a hidden child process.
+            userPassedArgs.pipedmenus = None
+            OutputControls().printOutput(f"{colorText.GREEN}  [+] Running the piped scanners in this window...{colorText.END}")
+            return None, None
         if "RUNNER" not in os.environ.keys():
             sleep(2)
         
@@ -2563,6 +2528,7 @@ def prepareGroupedXRay(backtestPeriod, backtest_df):
         remove_unused_columns_cb=removedUnusedColumns
     )
 
+@pktui.final_channel
 def showSortedBacktestData(backtest_df, summary_df, sortKeys):
     """
     Show sorted backtest data with user interaction for sorting.
@@ -3442,10 +3408,11 @@ def _printNewsOutlookSummary(future):
     except Exception:  # pragma: no cover
         return
     if news_summary:
-        OutputControls().printOutput(
-            f"\nRecent news outlook (first five results):\n{news_summary}\n",
-            enableMultipleLineOutput=True,
-        )
+        with pktui.results_channel():   # a result table, so it belongs with the other tables
+            OutputControls().printOutput(
+                f"\nRecent news outlook (first five results):\n{news_summary}\n",
+                enableMultipleLineOutput=True,
+            )
 
 
 def _buildNewsOutlookSummaries(
@@ -3549,6 +3516,15 @@ def _formatNewsOutlookConsoleSummary(outlooks):
         showindex=False,
         maxcolwidths=[16, 20],
     ).encode("utf-8").decode(STD_ENCODING)
+
+
+def _moreScansFollowInPipe(saveResults):
+    """Mirror of PKCliRunner.pipe_results: another piped scan runs next if '>' leaves a next step and stocks were found."""
+    try:
+        parts = str(getattr(userPassedArgs, "options", "") or "").split(">")
+        return len(parts) > 1 and len(parts[1]) > 0 and saveResults is not None and len(saveResults) > 0
+    except Exception:
+        return False
 
 
 def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, menuChoiceHierarchy, testing, user=None, executeOption=None, menuOption=None):
@@ -3670,14 +3646,17 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     reportTitle = f"{runOptionName} {'|' if len(str(runOptionName)) > 0 else ''}{reportTitle.strip()}{last_scan_name.strip()}"
     ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
     record_backtest_base_date = f"{colorText.GREEN}  [+] For {recordDate}, {colorText.END}" if (userPassedArgs.backtestdaysago and int(userPassedArgs.backtestdaysago) > 0) else f"{colorText.FAIL}  [+] {colorText.END}"
-    OutputControls().printOutput(
+    _youChose = (
         record_backtest_base_date+
         colorText.FAIL
         + f"You chose: {reportTitle}"
         + (f" (Piped Scan Mode) [{userPassedArgs.pipedmenus}]" if (userPassedArgs is not None and userPassedArgs.pipedmenus is not None) else "")
         + colorText.END
-        , enableMultipleLineOutput=True
     )
+    OutputControls().printOutput(_youChose, enableMultipleLineOutput=True)
+    if pktui.is_active():
+        with pktui.results_channel():   # the choice summary stays pinned above the result tables
+            OutputControls().printOutput(_youChose, enableMultipleLineOutput=True)
     PKAnalyticsService().send_event(f"{'Bot' if 'RUNNER' in os.environ.keys() else 'User'}_scan_completed", {
         "scan_type": runOptionName,
         "result_count": final_count,
@@ -3703,7 +3682,8 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         screenResults, saveResults, menuChoiceHierarchy, executeOption, data_date
     )
     if userPassedArgs.stocklist is None:
-        OutputControls().printOutput(f"{console_results}\n", enableMultipleLineOutput=True)
+        with pktui.results_channel():   # only the table goes to the Final Results window
+            OutputControls().printOutput(f"{console_results}\n", enableMultipleLineOutput=True)
     else:
         if diff_from_prev_scan is not None:
             saved_screen_results = copyScreenResults
@@ -3775,8 +3755,9 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
             showindex=False,
             maxcolwidths=Utility.tools.getMaxColumnWidths(strategy_df)
         ).encode("utf-8").decode(STD_ENCODING)
-        OutputControls().printOutput(addendumLabel)
-        OutputControls().printOutput(tabulated_strategy)
+        with pktui.results_channel():
+            OutputControls().printOutput(addendumLabel)
+            OutputControls().printOutput(tabulated_strategy)
     
     if screenResults is not None and len(screenResults) >= 1:
         choiceSegments = menuChoiceHierarchy.split(">")
@@ -4044,8 +4025,9 @@ def prepareGrowthOf10kResults(saveResults, selectedChoice, menuChoiceHierarchy, 
                 ).encode("utf-8").decode(STD_ENCODING)
                 # Show only if the configuration dicttates showing strategy data
                 if configManager.showPastStrategyData:
-                    OutputControls().printOutput(f"\n\n{titleLabelG10k}\n")
-                    OutputControls().printOutput(g10kStyledTable)
+                    with pktui.results_channel():
+                        OutputControls().printOutput(f"\n\n{titleLabelG10k}\n")
+                        OutputControls().printOutput(g10kStyledTable)
                 g10kUnStyledTable = ImageUtility.PKImageTools.removeAllColorStyles(g10kStyledTable)
                 if not testing and eligible:
                     sendQuickScanResult(
@@ -4289,6 +4271,7 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
     
     try:
         originalNumberOfStocks = numStocks
+        pktui.begin_scan(numStocks)
         iterations, numStocksPerIteration = getIterationsAndStockCounts(numStocks, iterations)
         OutputControls().printOutput(
             colorText.GREEN
@@ -4336,7 +4319,10 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
                 (menuOption, backtestPeriod, result, lstscreen, lstsave) = otherArgs
                 numStocks = processedCount
                 result = resultItem
+                _before = len(lstscreen)
                 backtest_df = processResults(menuOption, backtestPeriod, result, lstscreen, lstsave, result_df)
+                if len(lstscreen) > _before and menuOption in ["X", "F", "B", "G", "C"]:
+                    pktui.jit_result(lstscreen[-1], len(lstscreen))  # live, one-by-one results window
                 progressbar()
                 progressbar.text(
                     colorText.GREEN
@@ -4737,6 +4723,7 @@ def sendTestStatus(screenResults, label, user=None):
         user=user, message_is_html=True,
     )
 
+@pktui.final_channel
 def showBacktestResults(backtest_df: pd.DataFrame, sortKey="Stock", optionalName="backtest_result", choices=None):
     """
     Display backtest results in formatted HTML table (delegates to BacktestUtils module).

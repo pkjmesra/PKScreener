@@ -938,69 +938,15 @@ class PKScreenerMain:
 
     def handle_time_window_navigation(self):
         """Handle time window navigation for intraday analysis."""
-        from pkscreener.classes.keys import getKeyBoardArrowInput
+        from pkscreener.classes.tui.time_travel import slide_time_window, make_ui
         
         message = f"\n  [+] {colorText.FAIL}Please use {colorText.END}{colorText.GREEN}Left / Right arrow keys{colorText.END} to slide through the {colorText.WARN}time-window by every 1 minute.{colorText.END}\n  [+] Use {colorText.GREEN}Up / Down arrow keys{colorText.END} to jump {colorText.GREEN}forward / backwards{colorText.END} by {colorText.WARN}{self.config_manager.duration}{colorText.END}\n  [+] {colorText.FAIL}Press any oher key to cancel.{colorText.END}"
-        currentTime = PKDateUtilities.currentDateTime()
-        requestTime = PKDateUtilities.currentDateTime()
+        direction, currentTime = slide_time_window(
+            make_ui(message, str(self.config_manager.duration)),
+            PKDateUtilities.currentDateTime,
+            lambda: self.config_manager.candleDurationFrequency,
+            lambda: self.config_manager.candleDurationInt)
         
-        OutputControls().printOutput(message)
-        direction = getKeyBoardArrowInput(message=None)
-        numRequestsInASecond = 0
-        
-        while (direction is not None and direction not in ["RETURN", "CANCEL"]):
-            requestTimeDiff = PKDateUtilities.currentDateTime() - requestTime
-            
-            if requestTimeDiff.total_seconds() <= 0.4:
-                numRequestsInASecond += 1
-            else:
-                numRequestsInASecond = 0
-                
-            if numRequestsInASecond >= 10:
-                numRequestsInASecond = 0
-                fastMultiplier = 60
-            else:
-                fastMultiplier = 1
-                
-            candleFrequency = self.config_manager.candleDurationFrequency
-            candleDuration = self.config_manager.candleDurationInt
-            multiplier = fastMultiplier * (60 if candleFrequency == "h" else (24*60 if candleFrequency == "d" else (24*60*5 if candleFrequency == "wk" else (24*60*5*20 if candleFrequency == "mo" else 1))))
-            
-            if direction in ["LEFT", "DOWN"]:
-                prevTime = currentTime - timedelta(minutes=(candleDuration*multiplier if direction == "DOWN" else 1*fastMultiplier))
-                minPastDate = PKDateUtilities.currentDateTime() - timedelta(days=364)
-                
-                if prevTime <= minPastDate:
-                    prevTime = minPastDate
-                    
-                currentTime = prevTime
-                prevTime_comps = prevTime.strftime("%Y-%m-%d %H:%M:%S").split(" ")
-                dateComp = prevTime_comps[0]
-                timeComp = prevTime_comps[1].split(":")
-                prevTime = f"{colorText.FAIL}{dateComp}{colorText.END} {prevTime_comps[1]}" if direction == "DOWN" else f"{dateComp} {colorText.FAIL}{timeComp[0]}:{timeComp[1]}{colorText.END}:{timeComp[2]}"
-                
-                OutputControls().moveCursorUpLines(lines=5)
-                OutputControls().printOutput(message)
-                OutputControls().printOutput(f"  [+] {colorText.WARN}Go back to: {colorText.END}{colorText.GREEN}{prevTime}{colorText.END}{colorText.WARN} ? Press <Enter> to confirm.{colorText.END}")
-            elif direction in ["RIGHT", "UP"]:
-                prevTime = currentTime + timedelta(minutes=(candleDuration*multiplier if direction == "UP" else 1*fastMultiplier))
-                
-                if prevTime > PKDateUtilities.currentDateTime():
-                    prevTime = PKDateUtilities.currentDateTime()
-                    
-                currentTime = prevTime
-                prevTime_comps = prevTime.strftime("%Y-%m-%d %H:%M:%S").split(" ")
-                dateComp = prevTime_comps[0]
-                timeComp = prevTime_comps[1].split(":")
-                prevTime = f"{colorText.FAIL}{dateComp}{colorText.END} {prevTime_comps[1]}" if direction == "UP" else f"{dateComp} {colorText.FAIL}{timeComp[0]}:{timeComp[1]}{colorText.END}:{timeComp[2]}"
-                
-                OutputControls().moveCursorUpLines(lines=5)
-                OutputControls().printOutput(message)
-                OutputControls().printOutput(f"  [+] {colorText.WARN}Go forward to: {colorText.END}{colorText.GREEN}{prevTime}{colorText.END}{colorText.WARN} ? Press <Enter> to confirm.{colorText.END}")
-                
-            requestTime = PKDateUtilities.currentDateTime()
-            direction = getKeyBoardArrowInput(message=None)
-            
         if direction is not None and direction == "RETURN":
             # We need to take the data until "currentTime" from intraday data
             if self.user_passed_args is not None and self.user_passed_args.progressstatus is not None:

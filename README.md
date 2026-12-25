@@ -118,6 +118,42 @@ Basic scans (`X_0`, `X_N`, `X_1_`) are always free. Single-scan plans hold exact
 
 </details>
 
+## Login OTPs, PDFs and `otp_metadata.json`
+
+The console app logs a user in by opening `results/Data/<userid>.pdf` on the `SubData` branch with the OTP as its password. `results/Data/otp_metadata.json` (next to the PDFs) records, per user, the plan, when the plan ends and until when the OTP/PDF must be kept. It never contains an OTP or any token. The bot and the **18. Sub Data** workflow both follow it:
+
+| Plan | OTP stays valid |
+|------|-----------------|
+| Daily (incl. the 1-day alert plans) | until the end of the day (IST) |
+| Weekly, monthly, 6 months, yearly | 7 days at a time, never beyond the plan's own end |
+| Free, or no record yet | 1 hour |
+
+* The workflow only issues a new OTP + PDF for a user whose record is missing or has lapsed (or whose plan changed), and expires users whose plan has ended. A PDF is deleted only when its record says it has lapsed, or, with no record at all, an hour after its commit. Existing PDFs that still open with the user's stored OTP are adopted, not rotated.
+* The bot (`/otp`) reuses a paid user's current OTP while the record is valid. Otherwise it publishes the PDF, then the metadata, and only then hands out the OTP. A paid OTP is withheld if either of the two could not be published.
+* **Database down:** the metadata is the source of truth. Records are extended by the window of their plan (free +1 hour, paid per the table, capped at the recorded plan end) and no PDF is touched, until the database answers again.
+* **Conflicts:** the bot pushes the file through the GitHub contents API (read, merge, write with the file's sha, retry on conflict). The workflow registers a git merge driver (`.gitattributes` + `OTPMetadata.py merge-driver`) so `git pull --rebase` merges the file record by record. Per user, the newest `updated_at` wins and no user is lost.
+* The rules live in `pkscreener/classes/OTPMetadata.py` (stdlib only, loaded by path from the workflow scripts) and `pkscreener/classes/OTPIssuer.py` (bot decision logic). Tests: `test/OTPMetadata_test.py`.
+* The workflow scripts run from the `SubData` branch checkout, so `.github/workflows/subworkflows.py`, `w18-workflow-sub-data.yml`, `.gitattributes` and `pkscreener/classes/OTP*.py` must be synced there from `main`.
+
+## Multi-window console UI
+
+When PKScreener is started interactively in a terminal of at least 100x26, it opens one window split into four scrollable panes:
+
+| Window | Key | Shows |
+| --- | --- | --- |
+| **Command** (top-left) | `F1` | every menu, prompt and its instruction/precursor text. Arrow-navigable menus (`↑/↓` move, `Enter` selects, typing a key such as `12` or `X` jumps to it; `←/→` pick Yes/No). Free-form answers use an input field with its default. While a scan runs the window shrinks to a strip with **Pause/Resume** (`P`) and **Stop** (`S`, same as Ctrl+C). **Time travel** (`←/→` ±1 minute, `↑/↓` ±candle duration, `Enter` to launch) is drawn here too. |
+| **Banner & Progress** (top-middle) | `F2` | the banner, data-load messages and the scan progress bar |
+| **Debug Logs** *or* **Live Results** (top-right) | `F3` | with `-l` (debug logging) the compact log lines; otherwise every stock found by the scan, one row at a time, as `StockScreener` results arrive in `runScanners`. `Ctrl+L` switches between the two |
+| **Final Results** (bottom, full width) | `F4` | only the "You chose…" line and the result tables, top-anchored and never cut at the window edge - scroll sideways for wide tables. Messages that follow a menu choice ("You chose…", "saved to Excel", "screening completed", the next menus) stay in the Command window as static text; scan status stays in Banner & Progress |
+
+Headers stay put while you scroll: Live Results keeps its column header, Banner & Progress keeps the banner / NSE-BSE status / version lines above the progress messages, and Final Results keeps the "You chose…" summary and the result table's header rows pinned (in a very small window only the table header is pinned). When results arrive, the Command, Banner & Progress and Live Results windows collapse to the banner's height so the results get most of the screen; the next scan expands them again. A piped scan looks like a regular scan - `-o 'X:12:9:2.5:>|X:0:31:>|...'`, `-o P:1:1:12`, or a P menu choice, with or without `--systemlaunched`. The chain runs in the same process (no child PKScreener is launched any more, so nothing is hidden from the UI): each step shows its own progress and live results, and the Final Results window is filled only after the last step has run. During the login only "Stop login" is offered, since there is nothing to pause. When a scan ends, the overall progress and metrics (found / scanned, duration, stocks per second) are added below the banner. For a piped scan, "scanned" is the stock universe the first scan started from, the duration covers the whole chain and "found" is the last scan's count. The Banner & Progress window is sized to fit each newly rendered banner; resize it however you like - the next banner fits it again.
+
+Every window scrolls vertically **and** horizontally: click it (or `Tab`/`Shift+Tab`/`F1`-`F4`) and use `↑↓←→`, the **mouse wheel** (`Shift`+wheel scrolls sideways), `PgUp/PgDn/Home/End`, or the Mac-friendly `j`/`k`/`h`/`l`, `g`/`G`, `Ctrl+U`/`Ctrl+D` (and `Fn`+arrows). Press `F5` (or `?` outside text prompts) for the full list of navigation keys. `Esc` returns to the Command window. Resize windows by dragging their borders with the mouse, or with `Shift`/`Alt`+arrow keys (or `<` `>` `+` `-`) on the focused window. Hold `Shift` while dragging to select text with the terminal's own selection.
+
+The UI starts before the first prompt (login / terms), so *every* question is answered in the Command window: menus built by the app, Yes/No questions, lists of `key > label` choices and "press any key" pauses are arrow-navigable. Results are kept while menus cycle, redraws are throttled and the live table that scans repaint is never shown half-erased. After a run with `-e` the windows stay on screen ("Finished") until you press `Enter`/`Q`.
+
+Use `--classic` (or `PKSCREENER_CLASSIC=1`) for the old single-window console. The classic console is also used automatically for non-interactive modes (`-m`, `-p`, bot/telegram, systemlaunched, testbuild, cron, piped output) and small terminals. Pause uses SIGSTOP/SIGCONT on worker processes, so it is available on macOS/Linux only.
+
 ## Scanners
 
 Screening options to choose from:

@@ -368,6 +368,10 @@ class MenuOptionHandler:
         if userPassedArgs.monitor and "-e -o" in scannerOptionQuoted:
             scannerOptionQuoted = scannerOptionQuoted.replace("-e -o", "-m")
         
+        from pkscreener.classes import tui
+        if tui.queue_piped_scan(userPassedArgs, f"{launcher} {scannerOptionQuoted}"):
+            OutputControls().printOutput(f"{colorText.GREEN}  [+] Running the piped scanners in this window...{colorText.END}")
+            return (False, None, None, None, None)
         OutputControls().printOutput(
             f"{colorText.GREEN}Launching PKScreener with piped scanners. "
             f"If it does not launch, please try with the following:{colorText.END}\n"
@@ -852,6 +856,12 @@ def _handle_predefined_option_1_4(
     if userPassedArgs.monitor and "-e -o" in scannerOptionQuoted:
         scannerOptionQuoted = scannerOptionQuoted.replace("-e -o", "-m")
     
+    from pkscreener.classes import tui
+    if tui.queue_piped_scan(userPassedArgs, f"{launcher} {scannerOptionQuoted}"):
+        # Multi-window UI: the CLI loop runs this chain in this process, so progress, live results and
+        # final results appear in their windows like any other scan.
+        OutputControls().printOutput(f"{colorText.GREEN}  [+] Running the piped scanners in this window...{colorText.END}")
+        return (True, None, listStockCodes)
     OutputControls().printOutput(
         f"{colorText.GREEN}Launching PKScreener with piped scanners.{colorText.END}\n"
         f"{colorText.FAIL}{launcher} {scannerOptionQuoted}{requestingUser}{enableLog}"

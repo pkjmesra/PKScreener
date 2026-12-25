@@ -1545,6 +1545,19 @@ class menus:
         if asList:
             return menuText
         else:
+            from pkscreener.classes import tui as _tui
+            if _tui.is_active():
+                # Multi-panel UI: the Menu panel renders this list with arrow-key navigation.
+                from pkscreener.classes.tui.menu_model import items_from_menus
+                _ui = _tui.get_ui()
+                _ui.publish_menu(optionText, items_from_menus(self.menuDict.values()), default=defaultMenu)
+                if checkUpdate and "RUNNER" not in os.environ.keys():
+                    _start_background_update_check()
+                    if _update_cache["is_available"] is True:
+                        _ui.status = f"✅ Update v{_update_cache['latest_version']} available!"
+                    elif _update_cache["in_progress"]:
+                        _ui.status = "⚠️ Checking for updates..."
+                return menuText
             if OutputControls().enableMultipleLineOutput:
                 OutputControls().printOutput(
                     colorText.WARN

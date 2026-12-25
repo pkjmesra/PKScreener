@@ -72,6 +72,29 @@ class PKConsoleTools:
             - Returns early if running as RUNNER or in production build mode
             - Returns early if running intraday analysis
         """
+        from pkscreener.classes import tui
+        if tui.is_active():
+            # Multi-window UI: menus/prompts live in the Command window, the banner goes to the
+            # Banner & Progress window. Results are never wiped by a menu cycle (forceTop); a
+            # new menu cycle only starts a fresh Command transcript.
+            final = tui.in_final()   # a clear issued while tables print must not reroute them
+            if not final:
+                tui.phase("command")
+            if clearAlways:
+                tui.clear("cmd")
+                tui.clear("main")
+                try:
+                    art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
+                    tui.get_ui().set_banner(art.encode('utf-8').decode(STD_ENCODING))
+                    with tui.channel("main"):
+                        OutputControls().printOutput(art.encode('utf-8').decode(STD_ENCODING),
+                                                     enableMultipleLineOutput=True)
+                except Exception as e:
+                    default_logger().debug(e, exc_info=True)
+            elif not final:
+                tui.clear("cmd")
+            return
+
         # Skip clearing in timing/benchmark mode
         if 'timeit' in os.environ.keys() or ("PKDevTools_Default_Log_Level" in os.environ.keys() and os.environ["PKDevTools_Default_Log_Level"] == str(log.DEBUG)):
             return
