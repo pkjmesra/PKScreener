@@ -112,6 +112,7 @@ jobs:
           - os: windows-latest
             TARGET: Windows
             CMD_BUILD: |
+              $splash = @(python3 scripts/pyi_splash_args.py | Where-Object { $_ -and $_.Trim() })
               pyinstaller --onefile `
                 --noupx `
                 --hidden-import imageio `
@@ -153,7 +154,7 @@ jobs:
                 --collect-all setuptools `
                 --collect-all pkg_resources `
                 --collect-all apscheduler `
-                $(python3 scripts/pyi_splash_args.py) `
+                @splash `
                 pkscreener\pkscreenercli.py
             DEP_BUILD: |
               python3 -m pip install --upgrade pip
