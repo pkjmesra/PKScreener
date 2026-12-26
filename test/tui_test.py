@@ -984,3 +984,21 @@ def test_ui_swaps_halo_for_noop_while_active_and_restores_it():
     finally:
         ui._restore_spinners()
     assert pkHalo.Halo is original
+
+
+def test_fd_stream_follows_dup2():
+    """Streams bound to a descriptor keep working after dup2 re-points it (Windows WinError 1 regression)."""
+    import os
+    from pkscreener.classes.tui.app import _fd_stream
+    r1, w1 = os.pipe()
+    r2, w2 = os.pipe()
+    fd = os.dup(w1)
+    stream = _fd_stream(fd)
+    stream.write("a\n")
+    os.dup2(w2, fd)
+    stream.write("b\n")
+    stream.flush()
+    assert os.read(r1, 10) == b"a\n"
+    assert os.read(r2, 10) == b"b\n"
+    for x in (r1, w1, r2, w2, fd):
+        os.close(x)

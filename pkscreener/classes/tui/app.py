@@ -106,6 +106,13 @@ class _LogHandler(logging.Handler):
             pass
 
 
+def _fd_stream(fd):
+    """Text stream writing through CRT descriptor ``fd`` (looked up on every write, never a cached handle)."""
+    import io
+    return io.TextIOWrapper(io.FileIO(fd, "w", closefd=False), encoding="utf-8", errors="replace",
+                            line_buffering=True)
+
+
 class PKTui:
     def __init__(self, logs_enabled=False, console=None, key_reader=None, use_threads=True, background="black"):
         self.logs_enabled = logs_enabled
@@ -330,9 +337,23 @@ class PKTui:
             size = shutil.get_terminal_size()
             self._fdcap = FdCapture(self.router.write, lambda t: self._fd_write(self.logs, t))
             self._out = self._fdcap.start(max(5, size.lines - 12), max(20, size.columns - 4))
+            if self._fdcap.mode == "pipe" and winconsole.is_windows():
+                self._rebind_std_streams()
         except Exception:
             self._fdcap = None
             self._out = self._orig_stdout
+
+    def _rebind_std_streams(self):
+        """Windows: dup2 onto fd 1/2 closes the console handle that CPython's console stream cached, so the
+        original sys.stdout/stderr then fail with "[WinError 1] Incorrect function" (the handle value is
+        reused by a pipe) - also after restore(). Streams bound to the *descriptor* follow every dup2."""
+        self._orig_stdout = _fd_stream(1)
+        self._orig_stderr = _fd_stream(2)
+        sys.__stdout__, sys.__stderr__ = self._orig_stdout, self._orig_stderr
+        if sys.stdout is not self._orig_stdout and not isinstance(sys.stdout, PanelStream):
+            sys.stdout = self._orig_stdout
+        if sys.stderr is not self._orig_stderr and not isinstance(sys.stderr, PanelStream):
+            sys.stderr = self._orig_stderr
 
     def _fd_write(self, buf, text):
         buf.write(text)
