@@ -57,6 +57,13 @@ pefile>=2023.2.7,<2024.8.26
 # Image processing
 Pillow>=9.5.0
 
+# Imported directly by pkscreener (or needed at runtime inside the one-file binary) - declared explicitly
+# so a build never depends on them arriving transitively.
+psutil>=5.9.0
+certifi>=2024.2.2   # CA bundle: HTTPS (login PDF download, data fetch) fails in a frozen binary without it
+pikepdf>=8.0.0     # opens the encrypted login PDF (the OTP is its password)
+yfinance>=0.2.40
+
 # PKScreener ecosystem packages
 PKDevTools>=0.13.20261226.371
 PKNSETools>=0.1.20260505.153

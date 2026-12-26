@@ -154,6 +154,16 @@ jobs:
                 --collect-all setuptools `
                 --collect-all pkg_resources `
                 --collect-all apscheduler `
+                --hidden-import psutil `
+                --hidden-import pikepdf `
+                --hidden-import requests_cache `
+                --hidden-import certifi `
+                --collect-all certifi `
+                --collect-all pikepdf `
+                --collect-all curl_cffi `
+                --collect-data cloudscraper `
+                --hidden-import libsql `
+                --collect-all libsql `
                 @splash `
                 pkscreener\pkscreenercli.py
             DEP_BUILD: |
@@ -174,7 +184,7 @@ jobs:
               python3 -m pip install --upgrade pip
               pip3 uninstall -y PKNSETools
               pip3 uninstall -y PKDevTools
-              pip3.12 install https://github.com/pkjmesra/libsql-python/releases/download/released/libsql-0.1.6-cp312-cp312-win_amd64.whl
+              pip3 install https://github.com/pkjmesra/libsql-python/releases/download/released/libsql-0.1.6-cp312-cp312-win_amd64.whl || echo "libsql wheel unavailable for this Python; continuing without it"
               pip3 install -r requirements.txt
               pip3 install -r requirements-dev.txt
               pip3 install .
@@ -229,6 +239,14 @@ jobs:
                 --collect-all setuptools \
                 --collect-all pkg_resources \
                 --collect-all apscheduler \
+                --hidden-import psutil \
+                --hidden-import pikepdf \
+                --hidden-import requests_cache \
+                --hidden-import certifi \
+                --collect-all certifi \
+                --collect-all pikepdf \
+                --collect-all curl_cffi \
+                --collect-data cloudscraper \
                 --hidden-import libsql \
                 --collect-all libsql \
                 --hidden-import tensorflow \
@@ -304,6 +322,14 @@ jobs:
                 --collect-all setuptools \
                 --collect-all pkg_resources \
                 --collect-all apscheduler \
+                --hidden-import psutil \
+                --hidden-import pikepdf \
+                --hidden-import requests_cache \
+                --hidden-import certifi \
+                --collect-all certifi \
+                --collect-all pikepdf \
+                --collect-all curl_cffi \
+                --collect-data cloudscraper \
                 --hidden-import libsql \
                 --collect-all libsql \
                 --hidden-import tensorflow \
@@ -338,7 +364,7 @@ jobs:
           #   platform_id: macosx_arm64
           #   TARGET: MacOS
           #   CMD_BUILD: |
-          #     pyinstaller --onefile --windowed \
+          #     pyinstaller --onefile \
           #       --hidden-import imageio \
           #       --hidden-import imageio.v2 \
           #       --hidden-import imageio.plugins \
@@ -377,6 +403,14 @@ jobs:
           #       --collect-all setuptools \
           #       --collect-all pkg_resources \
           #       --collect-all apscheduler \
+          #       --hidden-import psutil \
+          #       --hidden-import pikepdf \
+          #       --hidden-import requests_cache \
+          #       --hidden-import certifi \
+          #       --collect-all certifi \
+          #       --collect-all pikepdf \
+          #       --collect-all curl_cffi \
+          #       --collect-data cloudscraper \
           #       --hidden-import libsql \
           #       --collect-all libsql \
           #       pkscreener/pkscreenercli.py
@@ -406,7 +440,7 @@ jobs:
           #   platform_id: macosx_x86_64
           #   TARGET: MacOS
           #   CMD_BUILD: |
-          #     pyinstaller --onefile --windowed \
+          #     pyinstaller --onefile \
           #       --hidden-import imageio \
           #       --hidden-import imageio.v2 \
           #       --hidden-import imageio.plugins \
@@ -446,6 +480,14 @@ jobs:
           #       --collect-all setuptools \
           #       --collect-all pkg_resources \
           #       --collect-all apscheduler \
+          #       --hidden-import psutil \
+          #       --hidden-import pikepdf \
+          #       --hidden-import requests_cache \
+          #       --hidden-import certifi \
+          #       --collect-all certifi \
+          #       --collect-all pikepdf \
+          #       --collect-all curl_cffi \
+          #       --collect-data cloudscraper \
           #       --hidden-import libsql \
           #       --collect-all libsql \
           #       pkscreener/pkscreenercli.py
@@ -567,6 +609,15 @@ jobs:
           r="${r//$'\n'/'%0A'}"
           r="${r//$'\r'/'%0D'}"
           echo "::set-output name=RELEASE_BODY::$r"
+
+      - name: Check native splash support (Tcl/Tk) for ${{ matrix.TARGET }}
+        shell: bash
+        run: |
+          if python3 -c "import tkinter" 2>/dev/null; then
+            echo "tkinter available: the binary will be built with a native splash (where the platform supports it)."
+          else
+            echo "::warning::tkinter is missing in the build Python - the binary will be built WITHOUT a native splash window."
+          fi
 
       - name: Install dependencies for ${{ matrix.TARGET }}
         shell: bash

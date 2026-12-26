@@ -99,9 +99,19 @@ def show(version="", stream=None, environ=None):
         return False
 
 
+def _native_splash_available(environ=None):
+    """``pyi_splash`` prints a traceback *itself* (it does not raise) when imported without the bootloader's
+    ``_PYI_SPLASH_IPC`` variable - e.g. in multiprocessing/TUI child processes of a one-file binary. So the
+    import must be guarded by this check; a surrounding ``try/except`` cannot silence it."""
+    env = os.environ if environ is None else environ
+    return bool(env.get("_PYI_SPLASH_IPC"))
+
+
 def update_text(text):
     """Status text on the native splash (no-op unless the binary was built with a text-capable splash)."""
     try:
+        if not _native_splash_available():
+            return
         import pyi_splash  # only exists inside a PyInstaller binary built with --splash
         pyi_splash.update_text(text)
     except Exception:
@@ -115,6 +125,8 @@ def close():
         return False
     _closed = True
     try:
+        if not _native_splash_available():
+            return False
         import pyi_splash
         pyi_splash.close()
         return True

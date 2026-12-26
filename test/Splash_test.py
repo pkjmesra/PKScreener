@@ -63,6 +63,8 @@ def test_native_splash_is_closed_once_and_updates_never_raise(monkeypatch):
     calls = []
     fake = types.SimpleNamespace(close=lambda: calls.append("close"), update_text=lambda t: calls.append(t))
     monkeypatch.setitem(sys.modules, "pyi_splash", fake)
+    monkeypatch.setenv("_PYI_SPLASH_IPC", "1")
+    monkeypatch.setattr(splash, "_closed", False)
     splash.update_text("loading")
     assert splash.close() is True and splash.close() is False
     assert calls == ["loading", "close"]
@@ -97,3 +99,14 @@ def test_the_splash_image_exists_and_is_a_reasonable_size():
     from PIL import Image
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "screenshots", "splash.png")
     assert Image.open(path).size == (640, 300)
+
+
+def test_pyi_splash_is_never_imported_without_the_bootloader_variable(monkeypatch):
+    """Importing pyi_splash without _PYI_SPLASH_IPC prints a traceback (seen in Windows --tui child processes)."""
+    monkeypatch.delenv("_PYI_SPLASH_IPC", raising=False)
+    monkeypatch.setattr(splash, "_closed", False)
+    boom = types.SimpleNamespace(close=lambda: (_ for _ in ()).throw(AssertionError("imported")),
+                                 update_text=lambda t: (_ for _ in ()).throw(AssertionError("imported")))
+    monkeypatch.setitem(sys.modules, "pyi_splash", boom)
+    splash.update_text("x")
+    assert splash.close() is False

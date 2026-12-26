@@ -109,16 +109,25 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         try:
             if PKUserRegistration.isTrustedRunner() or PKUserRegistration.sessionValidated():
                 return True, ValidationResult.Success
-            # Clear any cached responses for this user
-            import requests_cache
-            requests_cache.clear()
-            # Also clear the fetcher's session cache
-            from PKDevTools.classes.Fetcher import session
-            session.cache.clear()
+            # Clear any cached responses for this user. Best effort only: a locked/unwritable cache
+            # database (common for one-file Windows binaries) must not abort the login.
+            try:
+                import requests_cache
+                requests_cache.clear()
+                from PKDevTools.classes.Fetcher import session
+                session.cache.clear()
+            except Exception as e:
+                default_logger().warning(f"Could not clear request cache before login: {e}")
             PKPikey.removeSavedFile(f"{PKUserRegistration().userID}")
             max_retries = 5
+            resp = None
             for retry in range(max_retries):
-                resp = Utility.tools.tryFetchFromServer(cache_file=f"{PKUserRegistration().userID}.pdf",directory="results/Data",hideOutput=False, branchName="refs/heads/SubData", no_cache=True)
+                try:
+                    resp = Utility.tools.tryFetchFromServer(cache_file=f"{PKUserRegistration().userID}.pdf",directory="results/Data",hideOutput=False, branchName="refs/heads/SubData", no_cache=True)
+                except Exception as e:
+                    # e.g. SSL/proxy/connection errors: retry instead of reporting a wrong "Invalid OTP"
+                    default_logger().warning(f"Login PDF download attempt {retry + 1}/{max_retries} failed: {e}")
+                    resp = None
                 if resp is not None and resp.status_code == 200:
                     # success
                     break
@@ -126,9 +135,16 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                     sleep(2 * (retry + 1))   # exponential backoff
             else:
                 # all retries failed
-                if resp is not None and resp.status_code != 200:
-                    PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Invalid Response for user {PKUserRegistration().userID}, status: {resp.status_code if resp else 'None'}", context="PKUserRegistration.validateToken:ValidationResult.BadUserID")
-                    if resp is not None and resp.status_code == 404:
+                if resp is None:
+                    # No response at all: this is a network problem, not a bad OTP or bad user.
+                    PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"No response while downloading PDF for user {PKUserRegistration().userID}", context="PKUserRegistration.validateToken:ValidationResult.BadUserID")
+                    if retrialCount <= 3:
+                        sleep(2)
+                        return PKUserRegistration.validateToken(retrialCount=retrialCount+1)
+                    return False, ValidationResult.BadUserID
+                if resp.status_code != 200:
+                    PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Invalid Response for user {PKUserRegistration().userID}, status: {resp.status_code}", context="PKUserRegistration.validateToken:ValidationResult.BadUserID")
+                    if resp.status_code == 404:
                         PKUserRegistration.resetSavedUserCreds()
                         return False, ValidationResult.UserDoesNotExist
                     if retrialCount <= 3:
@@ -155,6 +171,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         except Exception as e: # pragma: no cover
             if PKUserRegistration.isTrustedRunner():
                 return True, ValidationResult.Success
+            default_logger().warning(f"Login validation failed: {type(e).__name__}: {e}", exc_info=True)
             PKAnalyticsService().track_error(error_type="validateTokenError", error_message=str(e), context=f"PKUserRegistration.validateToken:ValidationResult.BadOTP:{PKUserRegistration().userID}")
             if retrialCount < 2:
                 sleep(2)
@@ -265,6 +282,8 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
             OutputControls().printOutput(f"{colorText.FAIL}[+] Invalid userID!{colorText.END}\n{colorText.WARN}[+] Maybe try entering the {colorText.END}{colorText.GREEN}UserID{colorText.END}{colorText.WARN} instead of username?{colorText.END}\n[+] {colorText.WARN}If you have purchased a subscription and are still not able to login, please reach out to {colorText.END}{colorText.GREEN}@ItsOnlyPK{colorText.END} {colorText.WARN}on Telegram!{colorText.END}\n[+] {colorText.FAIL}Please try again or press Ctrl+C to exit!{colorText.END}")
             return PKUserRegistration.presentTrialOptions()
         otp = OutputControls().takeUserInput(f"[+] {colorText.WARN}OTP received on telegram from {colorText.END}{colorText.GREEN}@nse_pkscreener_bot (Use command /otp to get OTP): {colorText.END}",enableUserInput=True) or configManager.otp
+        otp = str(otp).strip() if otp is not None and otp is not False else otp
+        username = username.strip() if isinstance(username, str) else username
         invalidOTP = False
         try:
             otpTest = int(otp)
