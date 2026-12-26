@@ -247,6 +247,13 @@ Followin scanners are already implemented.
      42 > Show Last Screened Results   
            	
 ```
+## Web scan launcher (GitHub Pages)
+
+`scans/index.html` is a static, PKScreener-branded page published at <https://pkjmesra.github.io/PKScreener/scans/> by the `gh-pages deployment` workflow (it copies `scans/` from `main` into the Pages artifact). The first tab offers the same choices as the CLI: `X:<index>:<scan>…` (including the `X:12` series), `P:1:n` predefined piped scanners, `P:5:n`, `X:N` and a custom `-o` string. **Run** opens a new tab that dispatches the `8. Generic runner for scan workflows` GitHub Action, follows it, and shows the output there when the job ends.
+
+- Scans run on GitHub Actions, not in the browser. Starting one needs a fine-grained GitHub token with *Actions: Read and write* on the repository, entered under "GitHub connection" (kept in `sessionStorage`, or `localStorage` if you tick "Remember"); it is only sent to `api.github.com`.
+- The menu data is generated from `pkscreener/classes/MenuOptions.py`; after changing menus run `python3 scripts/generate_scans_menu.py` (`test/ScansPage_test.py` fails if the page is stale).
+
 ## Running Piped Scanners
 
 https://github.com/pkjmesra/PKScreener/assets/1358101/9e579371-1035-400a-9f65-139d8407f6c7

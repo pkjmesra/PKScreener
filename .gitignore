@@ -51,3 +51,7 @@ results
 *.txt
 !pkscreener.ini
 !requirements.txt
+# Static web scan launcher published to GitHub Pages
+!scans/
+!scans/index.html
+!scans/logo.png
