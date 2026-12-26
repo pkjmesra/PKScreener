@@ -55,7 +55,7 @@ xlsxwriter>=3.2.0
 pefile>=2023.2.7,<2024.8.26
 
 # Image processing
-Pillow>=9.5.0
+Pillow>=13.0.0
 
 # Imported directly by pkscreener (or needed at runtime inside the one-file binary) - declared explicitly
 # so a build never depends on them arriving transitively.
@@ -112,3 +112,4 @@ pyasn1>=0.6.2
 tornado>=6.5.3
 vaderSentiment>=3.3.2
 zipp>=3.19.1
+soupsieve>=4.0 # not directly required, pinned by Snyk to avoid a vulnerability
