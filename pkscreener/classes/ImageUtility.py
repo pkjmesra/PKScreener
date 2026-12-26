@@ -806,12 +806,12 @@ class PKImageTools:
         )
         legendText += (
             "***6.volume***: This shows the relative volume in the most recent trading "
-            "day /today with respect to last 20 trading periods moving average of Volume. "
+            "day /today with respect to the average daily volume of the previous 7 trading sessions. "
             "For example, 8.5x would mean today's volume so far is 8.5 times the average "
-            "volume traded in the last 20 trading sessions. Volume in green means that "
-            "volume for the date so far has been at least 2.5 times more than the average "
-            "volume of last 20 sessions. If the volume is in red, it means the given date's "
-            "volume is less than 2.5 times the avg volume of the last 20 sessions."
+            "volume traded in the previous 7 trading sessions. Volume in green means that "
+            "volume for the date so far has been at least 2.5 times (the configured volume ratio) the average "
+            "volume of the previous 7 sessions. If the volume is in red, it means the given date's "
+            "volume is less than 2.5 times the avg volume of the previous 7 sessions."
             "***7.MA-Signal***: It shows the price trend of the given stock by analyzing "
             "various 50-200 moving/exponential averages crossover strategies. Perform a "
             "Google search for the shown MA-Signals to learn about them more. If it is "

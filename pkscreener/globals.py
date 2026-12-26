@@ -609,7 +609,8 @@ def showSendConfigInfo(defaultAnswer=None, user=None):
     Returns:
         None
     """
-    configData = configManager.showConfigFile(defaultAnswer=('Y' if user is not None else defaultAnswer))
+    with pktui.report("Y · Your configuration"):   # full-width Final Results window (no-op without the multi-window UI)
+        configData = configManager.showConfigFile(defaultAnswer=('Y' if user is not None else defaultAnswer))
     if user is not None:
         for dumpCard in TelegramUI.pre_dump_cards("Your configuration", "⚙️", ImageUtility.PKImageTools.removeAllColorStyles(configData)):
             sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)
@@ -627,7 +628,8 @@ def showSendHelpInfo(defaultAnswer=None, user=None):
     Returns:
         None
     """
-    helpData = ConsoleUtility.PKConsoleTools.showDevInfo(defaultAnswer=('Y' if user is not None else defaultAnswer))
+    with pktui.report("H · Help / About PKScreener"):
+        helpData = ConsoleUtility.PKConsoleTools.showDevInfo(defaultAnswer=('Y' if user is not None else defaultAnswer))
     if user is not None:
         for dumpCard in TelegramUI.pre_dump_cards("About PKScreener", "ℹ️", ImageUtility.PKImageTools.removeAllColorStyles(helpData)):
             sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)

@@ -133,6 +133,15 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.backtestPeriodFactor = 1
         self.vcpVolumeContractionRatio = 0.4
         self.maxDashboardWidgetsPerRow = 7
+        # Market monitor (-m): keep the widget that was rendered last in focus (thick border, scrolled into
+        # view); make a symbol that shows up in a widget for the first time blink and beep.
+        self.monitorAutoFocusLatestWidget = True
+        self.monitorAlertOnNewArrivals = True
+        self.monitorNewArrivalBeeps = 3
+        self.monitorNewArrivalBlinkSeconds = 5
+        # Console background: a colour name (black, navy, white ...), #rrggbb or rgb(r,g,b). Text colours
+        # are adjusted for readability on whatever is chosen.
+        self.consoleBackground = "black"
         self.maxNumResultRowsInMonitor = 3
         self.calculatersiintraday = False
         self.defaultMonitorOptions = "X:12:9:2.5:>|X:0:31:>|X:0:23:>|X:0:27:~X:12:9:2.5:>|X:0:31:>|X:0:27:~X:12:9:2.5:>|X:0:31:~X:12:9:2.5:>|X:0:27:~X:12:9:2.5:>|X:0:29:~X:12:9:2.5:>|X:0:27:>|X:12:30:1:~X:12:9:2.5:>|X:12:30:1:~X:12:27:>|X:0:31:~X:12:31:>|X:0:30:1:~X:12:27:>|X:0:30:1:~X:12:7:8:>|X:12:7:9:1:1:~X:12:7:4:>|X:12:7:9:1:1:~X:12:2:>|X:12:7:8:>|X:12:7:9:1:1:~X:12:30:1:>|X:12:7:8:~X:12:7:9:5:>|X:12:21:8:~X:12:7:4:~X:12:7:9:7:>|X:0:9:2.5:~X:12:7:9:7:>|X:0:31:>|X:0:30:1:~X:12:7:3:0.008:4:>|X:0:30:1:~X:12:7:3:0.008:4:>|X:12:7:9:7:>|X:0:7:3:0.008:4:~X:12:9:2.5~X:12:23~X:12:28~X:12:31~|{1}X:0:23:>|X:0:27:>|X:0:31:~|{2}X:0:31:~|{3}X:0:27:~X:12:7:3:.01:1~|{5}X:0:5:0:35:~X:12:7:6:1~X:12:11:~X:12:12:i 5m~X:12:17~X:12:24~X:12:6:7:1~X:12:6:3~X:12:6:8~X:12:6:9~X:12:2:>|X:12:7:8:>|X:12:7:9:1:1:~X:12:6:10:1~X:12:7:4:>|X:12:30:1:~X:12:7:3:.02:1~X:12:13:i 1m~X:12:2~|{1}X:0:29:"
@@ -307,6 +316,11 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "marketClose", str(self.marketClose))
             parser.set("config", "maxBacktestWindow", str(self.maxBacktestWindow))
             parser.set("config", "maxDashboardWidgetsPerRow", str(self.maxDashboardWidgetsPerRow))
+            parser.set("config", "monitorAutoFocusLatestWidget", str(self.monitorAutoFocusLatestWidget))
+            parser.set("config", "monitorAlertOnNewArrivals", str(self.monitorAlertOnNewArrivals))
+            parser.set("config", "monitorNewArrivalBeeps", str(self.monitorNewArrivalBeeps))
+            parser.set("config", "monitorNewArrivalBlinkSeconds", str(self.monitorNewArrivalBlinkSeconds))
+            parser.set("config", "consoleBackground", str(self.consoleBackground))
             parser.set("config", "maxdisplayresults", str(self.maxdisplayresults))
             parser.set("config", "maxNetworkRetryCount", str(self.maxNetworkRetryCount))
             parser.set("config", "maxNumResultRowsInMonitor", str(self.maxNumResultRowsInMonitor))
@@ -633,6 +647,11 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("config", "marketClose", str(self.marketClose))
                 parser.set("config", "maxBacktestWindow", str(self.maxBacktestWindow))
                 parser.set("config", "maxDashboardWidgetsPerRow", str(self.maxDashboardWidgetsPerRow))
+                parser.set("config", "monitorAutoFocusLatestWidget", str(self.monitorAutoFocusLatestWidget))
+                parser.set("config", "monitorAlertOnNewArrivals", str(self.monitorAlertOnNewArrivals))
+                parser.set("config", "monitorNewArrivalBeeps", str(self.monitorNewArrivalBeeps))
+                parser.set("config", "monitorNewArrivalBlinkSeconds", str(self.monitorNewArrivalBlinkSeconds))
+                parser.set("config", "consoleBackground", str(self.consoleBackground))
                 parser.set("config", "maxdisplayresults", str(self.maxdisplayresults))
                 parser.set("config", "maxNetworkRetryCount", str(self.maxNetworkRetryCount))
                 parser.set("config", "maxNumResultRowsInMonitor", str(self.maxNumResultRowsInMonitor))
@@ -873,6 +892,17 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.marketOpen = str(parser.get("config", "marketOpen"))
                 self.marketClose = str(parser.get("config", "marketClose"))
                 self.maxDashboardWidgetsPerRow = int(parser.get("config", "maxDashboardWidgetsPerRow"))
+                self.monitorAutoFocusLatestWidget = self._flag(parser, "monitorAutoFocusLatestWidget", True)
+                self.monitorAlertOnNewArrivals = self._flag(parser, "monitorAlertOnNewArrivals", True)
+                try:
+                    self.monitorNewArrivalBeeps = max(0, int(parser.get("config", "monitorNewArrivalBeeps", fallback="3")))
+                except ValueError:
+                    self.monitorNewArrivalBeeps = 3
+                try:
+                    self.monitorNewArrivalBlinkSeconds = max(0, float(parser.get("config", "monitorNewArrivalBlinkSeconds", fallback="5")))
+                except ValueError:
+                    self.monitorNewArrivalBlinkSeconds = 5
+                self.consoleBackground = str(parser.get("config", "consoleBackground", fallback="black")).strip() or "black"
                 self.maxNumResultRowsInMonitor = int(parser.get("config", "maxNumResultRowsInMonitor"))
                 self.myMonitorOptions = str(parser.get("config", "myMonitorOptions"))
                 self.vcpLegsToCheckForConsolidation = int(parser.get("config", "vcpLegsToCheckForConsolidation"))
@@ -911,6 +941,16 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.setConfig(parser, default=True, showFileCreatedText=False)
         else:
             self.setConfig(parser, default=True, showFileCreatedText=False)
+
+    @staticmethod
+    def _flag(parser, key, default):
+        """A y/n/true/false option that is allowed to be missing from an older ini file."""
+        value = str(parser.get("config", key, fallback="")).strip().lower()
+        if value in ("y", "yes", "true", "1", "on"):
+            return True
+        if value in ("n", "no", "false", "0", "off"):
+            return False
+        return default
 
     # Toggle the duration and period for use in intraday and swing trading
     def toggleConfig(self, candleDuration, clearCache=True):

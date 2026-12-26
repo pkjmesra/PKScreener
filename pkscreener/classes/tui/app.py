@@ -44,8 +44,10 @@ from pkscreener.classes.tui.live import format_jit_row, jit_header
 from pkscreener.classes.tui.menu_model import (MenuList, is_confirm_prompt, parse_default,
                                                parse_listed_items, parse_yes_no, strip_ansi)
 from pkscreener.classes.tui import upiqr
+from pkscreener.classes.tui import userinfo
 from pkscreener.classes.tui import winconsole
-from pkscreener.classes.tui.panels import CommandView, ScrollView, WithSideImage
+from pkscreener.classes.tui.panels import CommandView, Overlay, ScrollView, WithSideImage, wrap_tooltip
+from pkscreener.classes.tui import glossary, scandesc, theme
 from pkscreener.classes.tui.pinning import final_pins, jit_pins, main_pins
 from pkscreener.classes.tui.router import OutputRouter, marker
 from pkscreener.classes.tui.scrolling import ScrollState
@@ -85,7 +87,7 @@ class _LogHandler(logging.Handler):
 
 
 class PKTui:
-    def __init__(self, logs_enabled=False, console=None, key_reader=None, use_threads=True):
+    def __init__(self, logs_enabled=False, console=None, key_reader=None, use_threads=True, background="black"):
         self.logs_enabled = logs_enabled
         # one buffer per window; "results" is the historical name of the final-results window
         self.cmd = AnsiBuffer(max_lines=2000)
@@ -110,6 +112,19 @@ class PKTui:
         self.cur_phase = "command"  # routing phase in program order (restored after progress blocks)
         self.results_mode = False   # results on screen: the top windows collapse to the banner height
         self.banner_rows = 0
+        self.monitor_mode = False       # market monitor (-m): the dashboard owns the Final window, no Live Results window
+        self.monitor_live_hook = None
+        self.monitor_prompt_hook = None      # -m: answers a scan's question with its default
+        self.monitor_stages_hook = None      # -m: how many scans the running option chains
+        self.background = background
+        self.bg_rgb = theme.parse_background(background)
+        self.tooltip = None             # {"key", "lines", "x", "y"} while the pointer rests on a scan code
+        self._final_visible, self._final_hscroll = [], 0
+        self.blink_until = 0.0
+        self._blinker_alive = False
+        self.dashboard_text = ""        # the monitor dashboard as last drawn; restored if the window is ever emptied   # callable(rows): repaint the dashboard while a scan runs
+        self._live_rows, self._live_at = [], 0.0
+        self.userinfo = userinfo.UserInfo(on_change=self.mark_dirty)   # login/plan/alerts balance beside the QR
         self.main_w_user = None  # width the current banner needs (user resizing clears it)
         self._scan_t0 = None
         # A piped scan runs several scans, each on the previous one's (smaller) result. Its summary
@@ -168,6 +183,68 @@ class PKTui:
     def _scroll_for(self, window):
         return self.scroll[self.side_name() if window == "side" else window]
 
+    def set_dashboard(self, text, span=None, blink=0):
+        """The monitor dashboard replaces the Final window's content atomically (not through the output
+        stream, where clears, cursor moves and channel switches of the running scan could wipe it).
+        ``span`` {top, bottom, left, right}: the widget rendered last - scrolled into view. ``blink``:
+        seconds the rows marked blinking keep blinking (0: none)."""
+        self.dashboard_text = text or ""
+        self.final.set_text(self.dashboard_text)
+        if span:
+            self._scroll_into_view(span)
+        if blink and blink > 0:
+            self.blink_until = time.monotonic() + float(blink)
+            if self._use_threads and not self._blinker_alive:
+                self._blinker_alive = True
+                self._spawn(self._blink_loop, "pk-tui-blink")
+        self.mark_dirty()
+
+    def blink_state(self):
+        """None: nothing blinks any more; else True/False for the current half-second."""
+        if time.monotonic() >= self.blink_until:
+            return None
+        return int(time.monotonic() * 2) % 2 == 0
+
+    def _blink_loop(self):
+        try:
+            while self._running and self.blink_state() is not None:
+                time.sleep(0.5)
+                self.mark_dirty()
+        finally:
+            self._blinker_alive = False
+            self.mark_dirty()
+
+    def _scroll_into_view(self, span):
+        """Scroll the Final window (both ways) so the latest widget is on screen; if it is bigger than the
+        window, its top-left corner is."""
+        st = self.scroll["final"]
+        height, width = st.height or 0, st.width or 0
+        if height:
+            top, bottom = span["top"], span["bottom"]
+            if top < st.top or bottom - top + 1 > height:
+                st.top = top
+            elif bottom >= st.top + height:
+                st.top = bottom - height + 1
+            st.following = False
+        if width:
+            left, right = span["left"], span["right"]
+            if left < st.hscroll or right - left + 1 > width:
+                st.hscroll = left
+            elif right >= st.hscroll + width:
+                st.hscroll = right - width + 1
+
+    def bell(self):
+        """Ring the terminal bell (on the real terminal, not into a window)."""
+        out = self._out or getattr(self, "_orig_stdout", None)
+        if out is None:
+            return False
+        try:
+            out.write("\a")
+            out.flush()
+            return True
+        except Exception:
+            return False
+
     def _on_cleared(self, name):
         self.scroll[name].reset()
 
@@ -220,7 +297,7 @@ class PKTui:
             return
         try:
             out = self._out or self._orig_stdout
-            out.write("\x1b[?1000h\x1b[?1002h\x1b[?1006h" if on else "\x1b[?1006l\x1b[?1002l\x1b[?1000l")
+            out.write("\x1b[?1000h\x1b[?1003h\x1b[?1006h" if on else "\x1b[?1006l\x1b[?1003l\x1b[?1000l")
             out.flush()
         except Exception:
             pass
@@ -438,6 +515,23 @@ class PKTui:
         with self.suspended():
             return self._saved["system"](command)
 
+    def run_in_windows(self, command, title="", activity="monitor"):
+        """Run a long-lived console command (a child PKScreener such as the market monitor) *inside* the
+        windows instead of handing it the whole terminal: its output - cursor-up redraws and clears
+        included - fills the Final Results window under ``title``, the controls offer "Stop <activity>"
+        (SIGINT, same as Ctrl+C) and the UI stays on screen. Returns the command's exit status."""
+        self.begin_report(title)
+        previous, self.activity = self.activity, activity
+        self.emit("ch", "final")
+        try:
+            return (self._saved.get("system") or os.system)(command)
+        finally:
+            self.emit("ch", "")
+            self.emit("phase", "command")
+            self.sync(timeout=2.0)          # the command's last output reaches its window before we move on
+            self.activity = previous
+            self.mark_dirty()
+
     class _Suspend:
         def __init__(self, ui):
             self.ui = ui
@@ -593,8 +687,11 @@ class PKTui:
             else:
                 self._pipe_total, self._pipe_t0, self._pipe_stages = total, self._scan_t0, 1
         self.jit.write(jit_header() + "\n")
+        self.status = ""
         self.in_final = False
-        self.results_mode = False   # a scan needs room for banner/progress and live results again
+        self._live_rows, self._live_at = [], 0.0
+        self.results_mode = self.monitor_mode   # a scan needs room for banner/progress and live results again
+                                                # (the monitor keeps its dashboard big instead)
         self.defer_results = False
         self._geom = None
         self.emit("phase", "scan")
@@ -616,6 +713,7 @@ class PKTui:
             except Exception:
                 self.router.write("\n" + self.scan_summary() + "\n")
             self.emit("ch", "")
+            self.status = self.scan_summary().strip()   # stays visible in the header once the banner window shrinks
             self._scan_t0 = None
         self._in_pipe = bool(defer)
         if not defer:
@@ -623,7 +721,8 @@ class PKTui:
         if defer:
             self.emit("phase", "command")
             return
-        self.emit("clear", "final")
+        if not self.monitor_mode:       # the monitor's dashboard stays on screen between scans
+            self.emit("clear", "final")
         # The Final window holds only the "You chose" line and the result tables (no banner).
         self.results_mode = True    # results get the screen: top windows shrink to the banner height
         self.top_h_user = None
@@ -632,11 +731,43 @@ class PKTui:
         # is static text of the Command window.
         self.emit("phase", "command")
 
+    def begin_report(self, title=""):
+        """Information (help, config, update check ...) is about to be shown: it gets the full-width Final
+        Results window - like the result tables of a scan - and the top windows shrink to the banner."""
+        self.in_final = True
+        self.defer_results = False
+        self.emit("clear", "final")
+        self.results_mode = True
+        self.top_h_user = None
+        self._geom = None
+        self.status = title
+        self.mark_dirty()
+
     def jit_result(self, row, n=None):
         """A stock was found: add one line to the live-results window."""
         self.jit_count = n if n is not None else self.jit_count + 1
         self.jit.write(format_jit_row(row, self.jit_count) + "\n")
+        if self.monitor_mode and self.monitor_live_hook is not None and self._last_stage():
+            # live results merge into the dashboard in the Final window, at most twice a second
+            self._live_rows.append(dict(row or {}))
+            now = time.monotonic()
+            if now - self._live_at >= 0.5:
+                self._live_at = now
+                try:
+                    self.monitor_live_hook(list(self._live_rows))
+                except Exception:
+                    pass
         self.mark_dirty()
+
+    def _last_stage(self):
+        """False while an earlier scan of a piped chain runs: its stocks are only candidates for the next
+        step, not the result the dashboard widget stands for."""
+        if self.monitor_stages_hook is None:
+            return True
+        try:
+            return max(1, self._pipe_stages) >= int(self.monitor_stages_hook())
+        except Exception:
+            return True
 
     def publish_menu(self, title, items, default=None):
         """Called by the menu renderer right before the app asks for a choice."""
@@ -651,6 +782,10 @@ class PKTui:
         """Replacement for builtins.input - answered inside the Command window."""
         if not self.active:
             return self._saved.get("input", input)(prompt)
+        if self.monitor_mode and self.monitor_prompt_hook is not None:
+            answer = self.monitor_prompt_hook(prompt)        # -m runs unattended: take the default
+            if answer is not NotImplemented:
+                return answer
         plain = strip_ansi(prompt).strip()
         # everything printed before this prompt is instruction text for it: route it to the
         # command window and wait until the (asynchronous) reader has caught up.
@@ -762,9 +897,11 @@ class PKTui:
                 self.on_stop()
                 return
             if key.startswith("MOUSE:"):
-                self._mouse(key)
-                self.mark_dirty()
+                if self._mouse(key) != "hover":           # a plain pointer move redraws only if the tooltip changed
+                    self.mark_dirty()
                 return
+            if self.tooltip:
+                self._set_tooltip(None)
             if self.mode != "keypress" and self._help_key(key):
                 self.mark_dirty()
                 return
@@ -778,6 +915,8 @@ class PKTui:
                 return
             if key in ("F1", "F2", "F3", "F4"):
                 self.focus = WINDOWS[int(key[1]) - 1]
+                if self.focus == "side" and self.monitor_mode:
+                    self.focus = "final"            # the live results live in the Final window now
             elif key in ("TAB", "BACKTAB"):
                 self._cycle_focus(-1 if key == "BACKTAB" else 1)
             elif key == "CTRL_L":
@@ -797,9 +936,13 @@ class PKTui:
     def _toggle_side(self):
         self.side_mode = "jit" if self.side_mode == "logs" else "logs"
 
+    def _windows(self):
+        return tuple(w for w in WINDOWS if not (self.monitor_mode and w == "side"))
+
     def _cycle_focus(self, step):
-        i = WINDOWS.index(self.focus) if self.focus in WINDOWS else 0
-        self.focus = WINDOWS[(i + step) % len(WINDOWS)]
+        order = self._windows()
+        i = order.index(self.focus) if self.focus in order else 0
+        self.focus = order[(i + step) % len(order)]
 
     def _window_key(self, key):
         """Arrow/page/home/end keys scroll the focused (non-command) window; Esc returns."""
@@ -869,7 +1012,7 @@ class PKTui:
     def window_at(self, x, y):
         m = self._geometry()
         if 3 <= y < 3 + m["top_h"]:
-            return "cmd" if x < m["cmd_w"] else ("main" if x < m["cmd_w"] + m["main_w"] else "side")
+            return "cmd" if x < m["cmd_w"] else ("main" if (x < m["cmd_w"] + m["main_w"] or self.monitor_mode) else "side")
         if 3 + m["top_h"] <= y < 3 + m["top_h"] + m["final_h"]:
             return "final"
         return None
@@ -882,6 +1025,10 @@ class PKTui:
         except ValueError:
             return
         m = self._geometry()
+        if b & 32 and b & 3 == 3 and not b & 64:              # the pointer moved, no button held
+            self._hover(x, y)
+            return "hover"
+        self._set_tooltip(None)
         if b & 64:                                            # wheel
             win = self.window_at(x, y)
             base = b & 67
@@ -912,6 +1059,36 @@ class PKTui:
                     self.focus = win
                 elif win:
                     self.focus = win
+
+    def _set_tooltip(self, tip):
+        old = self.tooltip["key"] if self.tooltip else None
+        if (tip["key"] if tip else None) == old:
+            return
+        self.tooltip = tip
+        self.mark_dirty()
+
+    def _hover(self, x, y):
+        """Rest the pointer on a scan code (P_1_1_12, X_12_9 ...) in the Final window: say what it means."""
+        tip = None
+        try:
+            if self.window_at(x, y) == "final":
+                m = self._geometry()
+                row = y - (3 + m["top_h"]) - 1                # inside the border
+                if 0 <= row < len(self._final_visible):
+                    plain = strip_ansi(self._final_visible[row])
+                    col = x - 2 + self._final_hscroll
+                    code = scandesc.code_at(plain, col)
+                    text = scandesc.describe(code) if code else None
+                    if text:
+                        tip = {"key": (code, row), "lines": [code] + wrap_tooltip(text), "x": x + 1, "y": y + 1}
+                    else:       # not a scan code: a short code / header that is not industry standard (BO:, 2.5x, NR4 ...)
+                        found = glossary.entry_at(plain, col)
+                        if found:
+                            title, text, span = found
+                            tip = {"key": (title, row, span[0]), "lines": [title] + wrap_tooltip(text), "x": x + 1, "y": y + 1}
+        except Exception:
+            tip = None
+        self._set_tooltip(tip)
 
     def _drag_to(self, x, y):
         m = self._geometry()
@@ -1062,8 +1239,10 @@ class PKTui:
         body = height - 3 - 1                       # minus header and footer
         top_h = self.top_h_user
         if top_h is None and self.results_mode:
-            top_h = max(8, (self.banner_rows or 10) + 4)      # banner + borders + 2 progress lines at most
-            if body >= self.QR_MIN_BODY:                      # a slightly taller banner window keeps the whole QR code
+            # results get the screen: the banner window is just the banner (art, UPI id, NSE/BSE status,
+            # version line) plus its two borders, never shorter than the QR code beside it
+            top_h = (self.banner_rows or 10) + 2 + (2 if self.monitor_mode else 0)   # monitor: 2 progress lines
+            if body >= self.QR_MIN_BODY:
                 top_h = max(top_h, upiqr.size()[1] + 2)
         if top_h is None:
             top_h = max(12, body - max(10, int(height * 0.48)))
@@ -1076,10 +1255,22 @@ class PKTui:
             cmd_w = 30 if self.mode in ("busy", "hold") else min(54, max(40, int(width * 0.27)))
         cmd_w = min(max(22, cmd_w), max(22, width - 44))
         rest = width - cmd_w
-        main_w = self.main_w_user if self.main_w_user else int(rest * self.main_frac)
-        main_w = min(max(20, main_w), rest - 20)
+        if self.monitor_mode:
+            main_w = rest                                   # no Live Results window: its room goes to the banner/progress
+        elif self.main_w_user:
+            main_w = self.main_w_user + self._info_cols()   # the banner, the QR and the text block beside it
+        else:
+            main_w = int(rest * self.main_frac)
+        main_w = rest if self.monitor_mode else min(max(20, main_w), rest - 20)
         return {"top_h": top_h, "final_h": final_h, "cmd_w": cmd_w, "main_w": main_w, "side_w": rest - main_w,
                 "final_cols": max(20, width - 4), "final_rows": max(5, final_h - 2)}
+
+    def _info_cols(self):
+        """Columns the UPI/user/plan/alerts text block needs beside the QR code (0 without a QR)."""
+        if not self.qr_fits():
+            return 0
+        _, width = userinfo.render_rows(self.userinfo.snapshot())
+        return width + 1
 
     def _sync_pty_size(self):
         """Tell libraries (progress bars, tabulate) the width they really have: the final window."""
@@ -1092,6 +1283,9 @@ class PKTui:
             self._pty_size = dims
             self._fdcap.set_size(*dims)
 
+    def _final_layout_seen(self, visible, hscroll):
+        self._final_visible, self._final_hscroll = visible, hscroll
+
     def _panel(self, content, title, name, subtitle=""):
         focused = self.focus == name
         return Panel(content, title=title, subtitle=subtitle or None,
@@ -1099,10 +1293,18 @@ class PKTui:
                      title_align="left", subtitle_align="right", padding=(0, 1))
 
     def render(self):
+        root = self._render_root()
+        if self.tooltip and not self.show_help:
+            root = Overlay(root, self.tooltip["lines"], self.tooltip["x"], self.tooltip["y"])
+        return theme.Themed(root, self.bg_rgb)
+
+    def _render_root(self):
         size = self._console.size if self._console else None
         width, height = (size.width, size.height) if size else (160, 48)
         if self.show_help:
             return render_help()
+        if self.monitor_mode and self.dashboard_text and not any(l.strip() for l in self.final.snapshot()):
+            self.final.set_text(self.dashboard_text)       # the dashboard is never left empty by stray output
         m = self.metrics(width, height)
         self._geom = m
         root = Layout()
@@ -1117,26 +1319,37 @@ class PKTui:
         root["header"].update(Panel(header, border_style="grey42", padding=(0, 0)))
 
         top = root["top"]
-        top.split_row(Layout(name="cmd", size=m["cmd_w"]), Layout(name="main", size=m["main_w"]), Layout(name="side"))
+        if self.monitor_mode:
+            top.split_row(Layout(name="cmd", size=m["cmd_w"]), Layout(name="main"))
+        else:
+            top.split_row(Layout(name="cmd", size=m["cmd_w"]), Layout(name="main", size=m["main_w"]), Layout(name="side"))
         title = {"menu": "Command", "text": "Input", "keypress": "Time Travel", "hold": "Finished"}.get(self.mode, "Controls")
         top["cmd"].update(self._panel(CommandView(self), f"[b]{title}[/b] [grey62]F1[/]", "cmd",
                                       self.scroll["cmd"].describe() if self.mode in ("menu", "text") else ""))
         main_view = ScrollView(self.main, self.scroll["main"],
-                               lambda ls: main_pins(ls, self.banner_text), min_body=2)
+                               lambda ls: main_pins(ls, self.banner_text),
+                               min_body=0 if (self.results_mode and not self.monitor_mode) else 2)
         qr_w, qr_h = upiqr.size()
         if self.qr_fits() and m["main_w"] - 4 >= qr_w + 1 + 24 and m["top_h"] - 2 >= qr_h:
-            main_view = WithSideImage(main_view, upiqr.render_rows(), qr_w)
+            info, info_w = userinfo.render_rows(self.userinfo.snapshot())
+            if m["main_w"] - 4 < qr_w + 1 + 12 + info_w + 1:          # too narrow for the text block: QR only
+                info, info_w = [], 0
+            main_view = WithSideImage(main_view, upiqr.render_rows(), qr_w, info_rows=info, info_width=info_w)
         top["main"].update(self._panel(main_view,
                                        "[b]Banner & Progress[/b] [grey62]F2[/]", "main", self.scroll["main"].describe()))
         side = self.side_name()
         side_title = ("Debug Logs" if side == "logs"
                       else f"Live Results ({self.jit_count} found)")
-        top["side"].update(self._panel(ScrollView(getattr(self, side), self.scroll[side],
-                                                  jit_pins if side == "jit" else None),
-                                       f"[b]{side_title}[/b] [grey62]F3[/]", "side", self.scroll[side].describe()))
+        if not self.monitor_mode:
+            top["side"].update(self._panel(ScrollView(getattr(self, side), self.scroll[side],
+                                                      jit_pins if side == "jit" else None),
+                                           f"[b]{side_title}[/b] [grey62]F3[/]", "side", self.scroll[side].describe()))
+        final_title = ("Market Monitor  (live + final results)" if self.monitor_mode
+                       else "Final Results")
         root["final"].update(self._panel(ScrollView(self.final, self.scroll["final"],
-                                         final_pins),
-                                         "[b]Final Results[/b] [grey62]F4[/]", "final", self.scroll["final"].describe()))
+                                         (lambda ls: [[]]) if self.monitor_mode else final_pins,
+                                         blink=self.blink_state, on_layout=self._final_layout_seen),
+                                         f"[b]{final_title}[/b] [grey62]F4[/]", "final", self.scroll["final"].describe()))
         root["footer"].update(Text(self._hints(), style="grey62", no_wrap=True, overflow="ellipsis"))
         return root
 

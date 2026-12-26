@@ -181,7 +181,8 @@ def test_should_use_tui_gating():
     from pkscreener.pkscreenercli import _should_use_tui
     assert _should_use_tui(NS(), environ={}) is True
     assert _should_use_tui(NS(classic=True), environ={}) is False
-    assert _should_use_tui(NS(monitor="X"), environ={}) is False
+    assert _should_use_tui(NS(monitor="X"), environ={}) is True       # -m: the dashboard lives in the Final window
+    assert _should_use_tui(NS(monitor="X", telegram=True), environ={}) is False
     assert _should_use_tui(NS(), environ={"RUNNER": "1"}) is False
     assert _should_use_tui(NS(prodbuild=True), environ={}) is False
     # --systemlaunched (what predefined piped scans pass) no longer forces the classic console
@@ -510,7 +511,7 @@ def test_final_window_has_no_banner_and_results_collapse_the_top_windows(monkeyp
     from pkscreener.classes.tui import upiqr
     assert m["top_h"] == upiqr.size()[1] + 2 < auto and m["final_h"] > m["top_h"]   # results get the screen, QR kept
     ui.banner_rows = 20
-    assert ui.metrics(180, 60)["top_h"] == 24                             # banner + borders + 2 lines
+    assert ui.metrics(180, 60)["top_h"] == 22                             # exactly the banner + its two borders
     ui.begin_scan(total=5)
     assert ui.metrics(180, 48)["top_h"] == auto                           # a new scan expands them again
 
@@ -619,10 +620,10 @@ def test_banner_window_fits_the_banner_and_user_resize_overrides_until_next_bann
     m = ui.metrics(180, 48)
     from pkscreener.classes.tui import upiqr
     qr = upiqr.size()[0] + 1                       # the UPI QR code always sits at the right of the window
-    assert m["main_w"] == len("NIFTY 50 (1 | 2) | SENSEX (3 | 4)") + 4 + qr
+    assert m["main_w"] == len("NIFTY 50 (1 | 2) | SENSEX (3 | 4)") + 4 + qr + ui._info_cols()   # + UPI/user/plan text beside the QR
     ui.main_w_user = None
-    ui.set_banner("X" * 60 + "\nstatus")
-    assert ui.metrics(180, 48)["main_w"] == 64 + qr
+    ui.set_banner("X" * 40 + "\nstatus")
+    assert ui.metrics(180, 48)["main_w"] == 44 + qr + ui._info_cols()
     ui.handle_key("F2"); ui._geom = ui.metrics(180, 48)
     ui.handle_key("MRIGHT")                       # the user resizes: their size wins
     assert ui.main_w_user is None
@@ -773,16 +774,16 @@ def test_piped_scan_summary_reports_the_full_universe_not_the_previous_stage(mon
 
 
 # ---------------------------------------------------------------- UPI QR code
-def test_upi_qr_matrix_is_a_well_formed_version_2_code():
+def test_upi_qr_matrix_is_a_well_formed_version_3_code():
     from pkscreener.classes.tui import upiqr
     m = upiqr.matrix()
-    assert len(m) == upiqr.MODULES == 25 and all(len(r) == 25 for r in m)
+    assert len(m) == upiqr.MODULES == 29 and all(len(r) == 29 for r in m)
     finder = ["1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111"]
-    for top, left in ((0, 0), (0, 18), (18, 0)):                      # the three position patterns
+    for top, left in ((0, 0), (0, 22), (22, 0)):                      # the three position patterns
         assert ["".join("1" if m[top + y][left + x] else "0" for x in range(7)) for y in range(7)] == finder
-    assert all(m[6][c] == (c % 2 == 0) for c in range(8, 17))         # timing patterns
-    assert all(m[r][6] == (r % 2 == 0) for r in range(8, 17))
-    assert m[17][8] is True                                           # the fixed dark module
+    assert all(m[6][c] == (c % 2 == 0) for c in range(8, 21))         # timing patterns
+    assert all(m[r][6] == (r % 2 == 0) for r in range(8, 21))
+    assert m[21][8] is True                                           # the fixed dark module
     assert "PKScreener@APL" in upiqr.UPI_URI and upiqr.UPI_URI.startswith("upi://pay?")
 
 
@@ -790,7 +791,7 @@ def test_upi_qr_renders_dark_on_light_half_blocks_with_a_quiet_zone():
     from pkscreener.classes.tui import upiqr
     cols, rows = upiqr.size()
     lines = upiqr.render_rows()
-    assert (cols, rows) == (27, 14) and len(lines) == rows and all(len(l.plain) == cols for l in lines)
+    assert (cols, rows) == (33, 17) and len(lines) == rows and all(len(l.plain) == cols for l in lines)
     assert all(set(l.plain) == {"\u2580"} for l in lines)
     first = lines[0].spans[0].style
     assert "#ffffff" in str(first) and "#000000" not in str(first)   # the quiet zone is white

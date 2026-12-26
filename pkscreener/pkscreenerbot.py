@@ -290,6 +290,7 @@ from pkscreener.classes.MenuOptions import MenuRenderStyle, menu, menus,MAX_MENU
 from pkscreener.classes.WorkflowManager import run_workflow
 import pkscreener.classes.AlertSubscriptions as AlertSubs
 import pkscreener.classes.ScanEntitlements as Entitlements
+from pkscreener.classes import FreeScanOfTheDay
 from pkscreener.classes import TelegramUI
 import pkscreener.classes.ConfigManager as ConfigManager
 from pkscreener.classes.PKAnalytics import PKAnalyticsService, AnalyticsCategory, AnalyticsAction, AnalyticsLabel
@@ -900,6 +901,7 @@ def start(update: Update, context: CallbackContext, updatedResults=None, monitor
         menuText = TelegramUI.welcome_card(
             user.first_name, menuCommands, version=VERSION,
             subscription_enabled=is_subscription_enabled, piped_only=isPipedMenu,
+            free_scan_html=freeScanNotice(not isUserSubscribed(user)),
         )
     else:
         if not isUserSubscribed(user):
@@ -1403,13 +1405,19 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
         planDetails = AlertSubs.otpPlanDetails(
             user, OWNER_USER, subscriptionModelName, alertUser.balance if alertUser is not None else 0,
             scannerJobsSubscribed, subscriptionModelNames)
+        onFreePlan = (str(subscriptionModelName).startswith(PKSubscriptionModel.No_Subscription.name)
+                      and not (alertUser is not None and len(alertUser.scannerJobs) > 0))
+        freeScans = freeScanNotice(onFreePlan)
         if sendOTP:
             if otpValue == 0:
                 updatedResults = TelegramUI.otp_unavailable_card(user.id)
             else:
-                updatedResults = TelegramUI.otp_card(user.id, otpValue, planDetails)
+                updatedResults = TelegramUI.otp_card(user.id, otpValue, planDetails, free_scan_html=freeScans)
         else:
-            updatedResults = TelegramUI.card("Your subscription", icon="💳", lines=[planDetails.strip("\n")]) if planDetails and planDetails.strip() else TelegramUI.status_card("info", "Your subscription", "No plan details to show right now.")
+            infoLines = [planDetails.strip("\n")] if planDetails and planDetails.strip() else []
+            if freeScans:
+                infoLines += ([""] if infoLines else []) + [freeScans]
+            updatedResults = TelegramUI.card("Your subscription", icon="💳", lines=infoLines) if infoLines else TelegramUI.status_card("info", "Your subscription", "No plan details to show right now.")
         
         #Add new buttons with alert subscription options to cancel
         if alertSubscriptionsAvailable(user) and alertUser is not None:
@@ -2799,6 +2807,16 @@ def sendUpdatedMenu(menuText, update: Update, context, reply_markup, replaceWhit
         start(update, context)
 
 
+def freeScanNotice(isFreePlanUser):
+    """Today's free scans as Telegram HTML for free-plan users while subscriptions are on, else ''."""
+    try:
+        if isFreePlanUser and bool(int(PKEnvironment().SUBSCRIPTION_ENABLED)):
+            return FreeScanOfTheDay.message_html()
+    except Exception as e:  # pragma: no cover
+        logger.error(e)
+    return ""
+
+
 def isUserSubscribed(user):
     """
     Check if a user has an active subscription.
@@ -3637,6 +3655,62 @@ def _shouldAvoidResponse(update):
     return False
 
 
+_command_application = None      # the dispatcher the menu commands were registered on (see isRegisteredCommand)
+_registered_commands = None
+
+
+def isRegisteredCommand(name):
+    """Has the bot registered ``/name`` (lower case, no slash)? Used to suggest only commands that exist."""
+    global _registered_commands
+    if _registered_commands is None:
+        names = set()
+        try:
+            for group in _command_application.handlers.values():
+                for handler in group:
+                    if isinstance(handler, CommandHandler):
+                        names.update(str(c).lower() for c in handler.command)
+        except Exception:
+            return False
+        _registered_commands = names
+    return str(name).lower() in _registered_commands
+
+
+def natural_language_handler(update: Update, context: CallbackContext) -> None:
+    """
+    Free text (not a /command): map it onto what PKScreener offers and answer with tappable commands.
+
+    Nothing is run from here: the user taps the suggested command, which goes through ``command_handler`` like any typed
+    command (entitlements and all). Text that cannot be mapped gets the normal help. A user in the middle of a multi-step
+    admin entry keeps going to ``help_command``, which owns that flow.
+    """
+    if _shouldAvoidResponse(update):
+        return
+    try:
+        message = update.effective_message
+        user = message.from_user
+        if user is None or user.id in user_states:
+            return help_command(update, context)
+        from pkscreener.classes import NaturalLanguageCommands as NL
+        free = []
+        try:
+            from pkscreener.classes import FreeScanOfTheDay
+            free = [(f"/{scan}", FreeScanOfTheDay.label(scan)) for scan in FreeScanOfTheDay.todays()]
+        except Exception:
+            pass
+        result = NL.interpret(message.text, is_valid=isRegisteredCommand, free_scans=free)
+        reply = NL.reply_html(result)
+    except Exception as e:
+        default_logger().debug(e, exc_info=True)
+        return help_command(update, context)
+    if not reply:
+        sendAnalytics("nl_unmatched", user.id)
+        message.reply_text("🤷 I couldn't match that to a scan. Here is what I can do - or tap a menu button:")
+        return help_command(update, context)
+    sendAnalytics(f"nl_{result.kind}", user.id)
+    message.reply_text(sanitiseTexts(reply), parse_mode="HTML", disable_web_page_preview=True)
+    return START_ROUTES
+
+
 def addCommandsForMenuItems(application):
     """
     Register all menu command handlers with the application.
@@ -3646,6 +3720,8 @@ def addCommandsForMenuItems(application):
     Args:
         application: Telegram application/dispatcher instance
     """
+    global _command_application, _registered_commands
+    _command_application, _registered_commands = application, None
     # Add commands for x_0, x_0_0 and f_0
     application.add_handler(CommandHandler("X_0", command_handler))
     application.add_handler(CommandHandler("X_0_0", command_handler))
@@ -3799,7 +3875,7 @@ def runpkscreenerbot(availability=True) -> None:
     # dispatcher.add_handler(CommandHandler("check", matchUTR))
     dispatcher.add_handler(CommandHandler("help", help_command))
     dispatcher.add_handler(
-        MessageHandler(Filters.text & ~Filters.command, help_command)
+        MessageHandler(Filters.text & ~Filters.command, natural_language_handler)
     )
     dispatcher.add_handler(CommandHandler("trigger_scans", manual_trigger))
     dispatcher.add_handler(CommandHandler("stop_trigger_scans", stop_trigger))

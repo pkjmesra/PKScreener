@@ -113,6 +113,7 @@ jobs:
             TARGET: Windows
             CMD_BUILD: |
               pyinstaller --onefile `
+                --noupx `
                 --hidden-import imageio `
                 --hidden-import imageio.v2 `
                 --hidden-import imageio.plugins `
@@ -152,6 +153,7 @@ jobs:
                 --collect-all setuptools `
                 --collect-all pkg_resources `
                 --collect-all apscheduler `
+                $(python3 scripts/pyi_splash_args.py) `
                 pkscreener\pkscreenercli.py
             DEP_BUILD: |
               python3 -m pip install --upgrade pip
@@ -186,6 +188,7 @@ jobs:
             TARGET: Linux
             CMD_BUILD: |
               pyinstaller --onefile \
+                --noupx \
                 --hidden-import imageio \
                 --hidden-import imageio.v2 \
                 --hidden-import imageio.plugins \
@@ -231,6 +234,7 @@ jobs:
                 --hidden-import keras \
                 --collect-submodules keras \
                 --collect-all tensorflow.keras \
+                $(python3 scripts/pyi_splash_args.py) \
                 pkscreener/pkscreenercli.py
               mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
               chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
@@ -259,6 +263,7 @@ jobs:
             TARGET: Linux
             CMD_BUILD: |
               pyinstaller --onefile \
+                --noupx \
                 --hidden-import imageio \
                 --hidden-import imageio.v2 \
                 --hidden-import imageio.plugins \
@@ -304,6 +309,7 @@ jobs:
                 --hidden-import keras \
                 --collect-submodules keras \
                 --collect-all tensorflow.keras \
+                $(python3 scripts/pyi_splash_args.py) \
                 pkscreener/pkscreenercli.py
               mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
               chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin

@@ -22,6 +22,14 @@
     SOFTWARE.
 
 """
+import os as _os
+
+# GitPython (imported by PKDevTools for its backup/restore helpers) raises ImportError *at import time*
+# when no `git` executable is installed - which killed the Windows .exe before it could even start. The
+# app itself does not need git to run, so make that import silent; only a feature that really runs git
+# fails, and only when it is used. An explicit user setting wins.
+_os.environ.setdefault("GIT_PYTHON_REFRESH", "quiet")
+
 from importlib.util import find_spec
 
 Imports = {

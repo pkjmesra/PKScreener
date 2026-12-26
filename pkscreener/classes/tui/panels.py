@@ -37,11 +37,21 @@ class ScrollView:
 
     MIN_BODY = 4
 
-    def __init__(self, buffer, state, pin_fn=None, min_body=None):
-        self.min_body = min_body or self.MIN_BODY
+    def __init__(self, buffer, state, pin_fn=None, min_body=None, blink=None, on_layout=None):
+        self.blink = blink              # () -> None | True | False : state of blinking rows (SGR 5)
+        self.on_layout = on_layout      # (visible raw lines, hscroll): what is on screen (tooltips)
+        self.min_body = self.MIN_BODY if min_body is None else min_body
         self.buffer = buffer
         self.state = state
         self.pin_fn = pin_fn
+
+    @staticmethod
+    def _blinked(raw, phase):
+        """Rows marked blinking (SGR 5): reverse video on/off in step with ``phase``; plain once it is None.
+        Done here, not left to the terminal, because many terminals never blink."""
+        if "\x1b[5m" not in raw:
+            return raw
+        return raw.replace("\x1b[5m", "\x1b[7m" if phase else "").replace("\x1b[25m", "\x1b[27m" if phase else "")
 
     def _choose_pins(self, lines, height):
         if not self.pin_fn:
@@ -67,11 +77,17 @@ class ScrollView:
         body = [l for i, l in enumerate(lines) if i not in pinset] if pins else lines
         body_h = height - len(pins)
         start = self.state.resolve(len(body), body_h, width, max_w)
-        for i in pins:                       # headers: scroll sideways with the body, never up/down
-            yield _h(Text.from_ansi(lines[i]), self.state.hscroll, width)
+        phase = self.blink() if self.blink else None
         shown = body[start:start + body_h]
+        if self.on_layout:
+            try:
+                self.on_layout([lines[i] for i in pins] + shown, self.state.hscroll)
+            except Exception:
+                pass
+        for i in pins:                       # headers: scroll sideways with the body, never up/down
+            yield _h(Text.from_ansi(self._blinked(lines[i], phase)), self.state.hscroll, width)
         for raw in shown:
-            yield _h(Text.from_ansi(raw), self.state.hscroll, width)
+            yield _h(Text.from_ansi(self._blinked(raw, phase)), self.state.hscroll, width)
         for _ in range(body_h - len(shown)):
             yield Text("")
 
@@ -256,27 +272,81 @@ class CommandView:
 
 
 class WithSideImage:
-    """``view`` on the left, a fixed-size block of pre-rendered rows (e.g. the QR code) on the right.
+    """``view`` on the left, then an optional text block, then a fixed-size image (e.g. the QR code).
 
-    The image keeps its place while the view scrolls, so it is always visible.
+    The text block (``info_rows``, e.g. UPI id / user / plan / alerts balance) sits right beside the
+    image; both keep their place while the view scrolls, so they are always visible.
     """
 
-    def __init__(self, view, image_rows, image_width, gap=1):
+    def __init__(self, view, image_rows, image_width, gap=1, info_rows=None, info_width=0):
         self.view, self.image_rows, self.image_width, self.gap = view, image_rows, image_width, gap
+        self.info_rows, self.info_width = list(info_rows or []), (info_width if info_rows else 0)
+
+    def _cell(self, console, row, width, options):
+        row_opts = options.update(width=width, max_width=width, height=1)
+        return console.render_lines(row, row_opts, pad=True, new_lines=False)[0]
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         height = options.height or options.max_height or 20
-        left_w = max(1, options.max_width - self.image_width - self.gap)
+        info_cols = self.info_width + self.gap if self.info_width else 0
+        left_w = max(1, options.max_width - self.image_width - self.gap - info_cols)
         left = console.render_lines(self.view, options.update(width=left_w, max_width=left_w, height=height),
                                     pad=True, new_lines=False)
         blank = Segment(" " * self.image_width)
+        blank_info = Segment(" " * self.info_width)
         for y in range(height):
             yield from (left[y] if y < len(left) else [Segment(" " * left_w)])
             yield Segment(" " * self.gap)
+            if self.info_width:
+                if y < len(self.info_rows):
+                    yield from self._cell(console, self.info_rows[y], self.info_width, options)
+                else:
+                    yield blank_info
+                yield Segment(" " * self.gap)
             if y < len(self.image_rows):
-                row_opts = options.update(width=self.image_width, max_width=self.image_width, height=1)
-                yield from console.render_lines(self.image_rows[y], row_opts, pad=True, new_lines=False)[0]
+                yield from self._cell(console, self.image_rows[y], self.image_width, options)
             else:
                 yield blank
             if y < height - 1:
                 yield Segment.line()
+
+
+class Overlay:
+    """``base`` with a small bordered text box drawn over it at (x, y) - a tooltip."""
+
+    STYLE = "bold black on bright_yellow"
+
+    def __init__(self, base, lines, x, y):
+        self.base, self.lines, self.x, self.y = base, lines, x, y
+
+    def __rich_console__(self, console, options):
+        from rich.style import Style
+        width = options.max_width
+        height = options.height or console.size.height
+        rows = console.render_lines(self.base, options.update(height=height), pad=True, new_lines=False)
+        inner = max(cell_len(l) for l in self.lines)
+        box = ["┌" + "─" * (inner + 2) + "┐"]
+        box += ["│ " + l + " " * (inner - cell_len(l)) + " │" for l in self.lines]
+        box += ["└" + "─" * (inner + 2) + "┘"]
+        bw = inner + 4
+        x = max(0, min(self.x, width - bw))
+        y = self.y if self.y + len(box) <= len(rows) else max(0, self.y - len(box) - 1)
+        style = Style.parse(self.STYLE)
+        for i, text in enumerate(box):
+            r = y + i
+            if 0 <= r < len(rows):
+                before, _, after = Segment.divide(rows[r], [x, x + bw, width])
+                rows[r] = before + [Segment(text, style)] + after
+        for i, row in enumerate(rows):
+            yield from row
+            if i < len(rows) - 1:
+                yield Segment.line()
+
+
+def wrap_tooltip(text, width=64):
+    """Tooltip text -> lines no wider than ``width`` (explicit newlines kept)."""
+    import textwrap
+    out = []
+    for para in str(text).splitlines():
+        out += textwrap.wrap(para, width=width) or [""]
+    return out

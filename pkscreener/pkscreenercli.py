@@ -49,9 +49,16 @@ os.environ['PROTOBUF_PYTHON_SILENT_WARNINGS'] = '1'
 os.environ["PYTHONWARNINGS"] = "ignore::UserWarning"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["AUTOGRAPH_VERBOSITY"] = "0"
+# No git executable (typical on Windows) must not stop the app at import time (GitPython raises then)
+os.environ.setdefault("GIT_PYTHON_REFRESH", "quiet")
 
 import multiprocessing
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+# Splash first: the heavy imports below take seconds. Console logo now; a native splash window (Windows/Linux
+# one-file binaries) is already up by now and is closed once we are ready (see _maybe_start_tui).
+from pkscreener import splash as _splash
+_splash.show()
 
 # =============================================================================
 # PROTOBUF PATCH - MUST BE FIRST
@@ -1026,7 +1033,12 @@ class ApplicationRunner:
             default_logger().debug(e, exc_info=True)
         self.args.options = pending
         self.args.maxdisplayresults = 5000
-        self.results, self.plain_results = main(userArgs=self.args)
+        after, self.args.pending_after = getattr(self.args, "pending_after", None), None
+        try:
+            self.results, self.plain_results = main(userArgs=self.args)
+        finally:
+            if after:       # e.g. the download flags of menu D, so the next menu choice is a normal one
+                after()
 
     def _process_results(self, update_menu_hierarchy, monitor_option_org):
         """Process scan results.
@@ -1065,6 +1077,10 @@ class ApplicationRunner:
                     telegram=self.args.telegram
                 )
                 self.args.pipedtitle = ""
+            elif len(monitor_option_org) > 0:
+                # the scan finished with nothing: it has no widget (a live one it had is removed)
+                MarketMonitor().refresh(screen_df=None, screenOptions=monitor_option_org,
+                                        chosenMenu="", dbTimestamp="", telegram=self.args.telegram)
             
             # Check market close
             self._check_market_close()
@@ -1159,13 +1175,12 @@ def _exit_gracefully(config_manager, arg_parser):
             return
         
         # Clean up monitor output files
-        index = 0
-        while index < config_manager.maxDashboardWidgetsPerRow * config_manager.maxNumResultRowsInMonitor:
+        import glob
+        for stale in glob.glob(f"{file_path}_*.txt"):      # one per monitored scan, however many there are
             try:
-                os.remove(f"{file_path}_{index}.txt")
+                os.remove(stale)
             except:
                 pass
-            index += 1
         
         # Reset config if needed
         argsv = arg_parser.parse_known_args()
@@ -1348,13 +1363,25 @@ def _should_use_tui(a, environ=None):
         return False
     # "systemlaunched" is no blocker: a human may pass it too (it only skips prompts); a child process
     # started by a pipe has no terminal, so ``PKTui.can_run`` already keeps it on the classic console.
-    blockers = ("classic", "prodbuild", "monitor", "telegram", "bot", "testbuild",
+    # "monitor" (-m) is no blocker any more: the dashboard lives in the Final Results window
+    blockers = ("classic", "prodbuild", "telegram", "bot", "testbuild",
                 "download", "runintradayanalysis", "croninterval", "user", "v")
     return not any(getattr(a, b, None) for b in blockers)
 
 
+def _apply_console_background():
+    """Classic console: black unless ``consoleBackground`` says otherwise; colours kept readable on it."""
+    try:
+        from pkscreener.classes.tui import theme
+        theme.apply_terminal(getattr(configManager, "consoleBackground", "black"))
+    except Exception as e:
+        default_logger().debug(e, exc_info=True)
+
+
 def _maybe_start_tui(a):
+    _splash.close()     # everything is imported: the program is ready, take the splash window down
     if not _should_use_tui(a):
+        _apply_console_background()
         return None
     from pkscreener.classes import tui
     if tui.winconsole.is_windows() and getattr(a, "tui", False):
@@ -1372,7 +1399,8 @@ def _maybe_start_tui(a):
         except Exception:
             pass
         return None
-    return tui.start(logs_enabled=bool(a.log or configManager.logsEnabled))
+    return tui.start(logs_enabled=bool(a.log or configManager.logsEnabled),
+                     background=getattr(configManager, "consoleBackground", "black"))
 
 
 def pkscreenercli():
@@ -1475,6 +1503,26 @@ def pkscreenercli():
                 pinnedIntervalWaitSeconds=configManager.pinnedMonitorSleepIntervalSeconds,
                 alertOptions=configManager.soundAlertForMonitorOptions.split("~")
             )
+            _mm = MarketMonitor()
+            _mm.focusLatest = bool(configManager.monitorAutoFocusLatestWidget)
+            _mm.alertNewArrivals = bool(configManager.monitorAlertOnNewArrivals)
+            _mm.newArrivalBeeps = int(configManager.monitorNewArrivalBeeps)
+            _mm.blinkSeconds = float(configManager.monitorNewArrivalBlinkSeconds)
+            from pkscreener.classes import tui as _tui_monitor
+            if _tui_monitor.is_active():
+                # multi-window UI: live and final results merge into the Final window (the dashboard)
+                _tui_monitor.set_monitor_mode(lambda rows: MarketMonitor().refreshLive(rows),
+                                              prompt_hook=lambda prompt: MarketMonitor().defaultAnswer(prompt),
+                                              stages_hook=lambda: MarketMonitor().activeStages())
+            else:
+                # classic console: nobody types in the middle of a monitor run either
+                import builtins as _builtins
+                _real_input = _builtins.input
+
+                def _monitor_input(prompt=""):
+                    answer = MarketMonitor().defaultAnswer(prompt)
+                    return _real_input(prompt) if answer is NotImplemented else answer
+                _builtins.input = _monitor_input
         
         # Setup logging
         if args.log or configManager.logsEnabled:

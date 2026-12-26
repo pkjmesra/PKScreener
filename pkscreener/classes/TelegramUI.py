@@ -139,8 +139,10 @@ def welcome_card(
     version: str = "",
     subscription_enabled: bool = False,
     piped_only: bool = False,
+    free_scan_html: str = "",
 ) -> str:
-    """/start main menu. ``commands`` is a list of (command, label)."""
+    """/start main menu. ``commands`` is a list of (command, label). ``free_scan_html``: the free scans of
+    the day (trusted markup from FreeScanOfTheDay.message_html), shown to free-plan users."""
     ver = f" v{version}" if version else ""
     head_lines = []
     if piped_only:
@@ -150,6 +152,9 @@ def welcome_card(
         head_lines.append(f"👋 Welcome <b>{esc(first_name)}</b>!")
         head_lines.append("🧭 Pick a scanner from the buttons below, or send a command:")
     head_lines.append("")
+    if free_scan_html:
+        head_lines.append(free_scan_html)
+        head_lines.append("")
     head_lines.append(command_line("/otp", "login OTP for the desktop console", "🔐"))
     if subscription_enabled:
         head_lines.append(command_line("/check UPI_UTR_HERE", "share your UPI transaction reference after paying", "💳"))
@@ -186,7 +191,7 @@ def help_card(commands: Sequence[Tuple[str, str]], subscription_enabled: bool = 
                 footer="🔄 We recommend you start with /start")
 
 
-def otp_card(user_id, otp_value, plan_details_html: str = "") -> str:
+def otp_card(user_id, otp_value, plan_details_html: str = "", free_scan_html: str = "") -> str:
     """/otp success. ``plan_details_html`` is trusted markup from AlertSubs.otpPlanDetails."""
     lines = [
         kv("🆔", "UserID", user_id, code=True),
@@ -196,6 +201,9 @@ def otp_card(user_id, otp_value, plan_details_html: str = "") -> str:
     if plan_details_html and plan_details_html.strip():
         lines.append("")
         lines.append(plan_details_html.strip("\n"))
+    if free_scan_html:
+        lines.append("")
+        lines.append(free_scan_html)
     return card("Your PKScreener login", icon="🔐", lines=lines)
 
 

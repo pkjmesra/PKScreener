@@ -67,6 +67,18 @@ class AnsiBuffer:
             self._mw_key, self._mw_val = key, val
             return val
 
+    def set_text(self, text):
+        """Replace the whole content at once with ``text`` (rendered off screen first): readers see the old
+        content or the new, never an empty or half-written buffer, and no output stream can interfere."""
+        fresh = AnsiBuffer(self.max_lines)
+        fresh.write(text or "")
+        with self._lock:
+            self._lines = fresh._lines or [""]
+            self._row = len(self._lines) - 1
+            self._holes, self._stable, self._frozen = set(), None, None
+            self._replace, self._pending = False, ""
+            self.version += 1
+
     def snapshot(self, stable=False):
         """
         Return a copy of all lines (last line may be partial).
