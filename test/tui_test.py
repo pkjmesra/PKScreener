@@ -965,3 +965,22 @@ def test_banner_loop_calls_the_provider_periodically(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     ui._banner_loop()
     assert calls == [False] * 4 and ui.banner_text == "ART\nstatus 3"   # the 4th call came as it stopped
+
+
+def test_ui_swaps_halo_for_noop_while_active_and_restores_it():
+    """Halo binds the original stdout the panels replaced (WinError 1 on Windows): no spinner while the UI is up."""
+    import PKDevTools.classes.PKHalo as pkHalo
+    from pkscreener.classes.tui.app import _NoSpinner, PKTui
+    ui = PKTui.__new__(PKTui)
+    ui._saved = {}
+    original = pkHalo.Halo
+    ui._disable_spinners()
+    try:
+        assert pkHalo.Halo is _NoSpinner
+        calls = []
+        wrapped = pkHalo.PKHalo(text="")(lambda: calls.append(1) or "ok")
+        assert wrapped() == "ok" and calls == [1]
+        assert pkHalo.ENABLE_SPINNER is True  # OutputControls would hide "[+]" lines otherwise
+    finally:
+        ui._restore_spinners()
+    assert pkHalo.Halo is original

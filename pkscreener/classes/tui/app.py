@@ -56,6 +56,26 @@ MIN_COLS, MIN_ROWS = 80, 24
 WINDOWS = ("cmd", "main", "side", "final")   # focus order; "side" = logs or live results
 
 
+
+class _NoSpinner:
+    """Stand-in for ``halo.Halo`` while the multi-window UI owns the terminal."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def start(self, *args, **kwargs):
+        return self
+
+    def stop(self, *args, **kwargs):
+        return self
+
+
 class _TextState:
     def __init__(self, prompt, default=None, confirm=False):
         self.prompt = prompt
@@ -425,7 +445,26 @@ class PKTui:
             sys.stderr = PanelStream(self.logs, self.mark_dirty, fileno=self._tty_fd())
         builtins.input = self.input
         os.system = self._system
+        self._disable_spinners()
         self._attach_logging()
+
+    def _disable_spinners(self):
+        """Halo binds the *original* stdout, which the panels have taken over (on Windows writing to
+        it fails with "[WinError 1] Incorrect function", breaking e.g. the login download). The
+        panels show progress themselves, so ``@PKHalo`` gets a no-op spinner while the UI is up.
+        ENABLE_SPINNER is left alone: OutputControls hides "[+]" progress lines when it is False."""
+        try:
+            import PKDevTools.classes.PKHalo as pkHalo
+        except Exception:
+            return
+        self._saved["halo"] = pkHalo.Halo
+        pkHalo.Halo = _NoSpinner
+
+    def _restore_spinners(self):
+        saved = self._saved.pop("halo", None)
+        if saved is not None:
+            import PKDevTools.classes.PKHalo as pkHalo
+            pkHalo.Halo = saved
 
     def _python_level_streams(self):
         """Pipes report isatty() false, so on Windows sys.stdout is swapped for a tty-looking stream."""
@@ -437,6 +476,7 @@ class PKTui:
             builtins.input = self._saved["input"]
         if "system" in self._saved:
             os.system = self._saved["system"]
+        self._restore_spinners()
         self._detach_logging()
 
     def _attach_logging(self):

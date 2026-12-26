@@ -470,3 +470,15 @@ def test_alertSound():
         tools.alertSound(1)
         # Assert that print() is called with the correct argument
         mock_print.assert_called_once_with("\a", sep=' ', end='\n', flush=False)
+
+
+def test_tryFetchFromServer_survives_unwritable_console():
+    """A console error (e.g. WinError 1) while printing progress must not fail the download."""
+    from unittest.mock import MagicMock, patch
+    from pkscreener.classes.Utility import tools
+    resp = MagicMock(status_code=200, headers={"content-length": "1"})
+    with patch("pkscreener.classes.Utility.OutputControls") as oc, \
+         patch("pkscreener.classes.Utility.requests.get", return_value=resp):
+        oc.return_value.printOutput.side_effect = OSError(1, "Incorrect function")
+        out = tools.tryFetchFromServer("u.pdf", directory="results/Data", hideOutput=False, no_cache=True)
+    assert out is resp

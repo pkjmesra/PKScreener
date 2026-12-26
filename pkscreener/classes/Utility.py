@@ -188,14 +188,19 @@ class tools:
     def tryFetchFromServer(cache_file,repoOwner="pkjmesra",repoName="PKScreener",directory="results/Data",hideOutput=False,branchName="refs/heads/actions-data-download", no_cache=False):
         if not hideOutput:
             if cache_file.endswith(".pdf"):
-                info_message = "[+] Logging in and validating user credentials..."
-                OutputControls().printOutput(colorText.GREEN + info_message + colorText.END)
+                info_message = colorText.GREEN + "[+] Logging in and validating user credentials..." + colorText.END
             else:
-                OutputControls().printOutput(
+                info_message = (
                     colorText.GREEN
                     + f"  [+] Downloading {colorText.END}{colorText.FAIL}{'Intraday' if configManager.isIntradayConfig() else 'Daily'}{colorText.END}{colorText.GREEN} cache from server ({'Primary' if repoOwner=='pkjmesra' else 'Secondary'}) for faster processing, Please Wait.."
                     + colorText.END
                 )
+            try:
+                OutputControls().printOutput(info_message)
+            except OSError as e:
+                # A console that rejects writes (e.g. "[WinError 1] Incorrect function" when stdout is not
+                # a real Windows console) must not abort the download: this is only a progress message.
+                default_logger().debug(f"Could not print download status: {e}")
         # Build URL with cache buster if no_cache is True
         cache_buster = f"?t={int(time.time())}" if no_cache else ""
         cache_url = f"https://raw.githubusercontent.com/{repoOwner}/{repoName}/{branchName}/{directory}/{cache_file}{cache_buster}"
