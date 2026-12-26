@@ -51,14 +51,14 @@ class PKPremiumHandler:
         #             findingPremium = False
         #     else:
         #         isPremium = True
-        return (PKPremiumHandler.showPremiumDemoOptions(mnu) == ValidationResult.Success) or ("RUNNER" in os.environ.keys()) if isPremium else (not isPremium)
+        return (PKPremiumHandler.showPremiumDemoOptions(mnu) == ValidationResult.Success) or PKUserRegistration.isTrustedRunner() if isPremium else (not isPremium)
     
     @classmethod
     def showPremiumDemoOptions(self,mnu):
         from pkscreener.classes import Utility, ConsoleUtility
         result, reason = PKUserRegistration.validateToken()
         ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
-        if result and reason == ValidationResult.Success:
+        if result and reason == ValidationResult.Success and PKUserRegistration.hasPaidPlan():
             return reason
         elif not result and reason == ValidationResult.BadOTP:
             return PKUserRegistration.login(trialCount=1)

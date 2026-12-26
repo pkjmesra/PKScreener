@@ -32,9 +32,16 @@ This module handles the CLI application execution, including:
 - Progress status updates
 - Monitor and piped scan handling
 - Configuration duration management
+
+Classes:
+    PKCliRunner: Main CLI runner for scan execution and result piping
+    IntradayAnalysisRunner: Handles intraday analysis report generation
+    CliConfigManager: Manages CLI-specific configuration and TOS validation
 """
 
 import os
+import re
+import shutil
 import sys
 import traceback
 from time import sleep
@@ -50,17 +57,20 @@ import pkscreener.classes.ConfigManager as ConfigManager
 
 class PKCliRunner:
     """
-    Handles CLI execution flow including application running,
-    piped scans, and monitor modes.
+    Handles CLI execution flow including application running, piped scans, and monitor modes.
+    
+    This class manages the core execution logic for command-line operations including
+    progress tracking, configuration updates, and chaining multiple scans together
+    through pipe operations.
     """
     
     def __init__(self, config_manager, args):
         """
-        Initialize the CLI runner.
+        Initialize the CLI runner with configuration and command line arguments.
         
         Args:
-            config_manager: Configuration manager instance
-            args: Parsed command line arguments
+            config_manager: Configuration manager instance that holds application settings
+            args: Parsed command line arguments from argparse
         """
         self.config_manager = config_manager
         self.args = args
@@ -73,13 +83,19 @@ class PKCliRunner:
     
     def update_progress_status(self, monitor_options=None):
         """
-        Update progress status for display.
+        Update progress status for display in the console or Telegram bot.
+        
+        This method generates a progress status string that shows which scan is
+        currently running, formats the options appropriately, and updates the
+        args object with the current progress information.
         
         Args:
-            monitor_options: Optional monitor options string
-            
+            monitor_options: Optional string of monitor options. If provided,
+                            these override the options from self.args.
+        
         Returns:
-            tuple: (args, choices)
+            tuple: (args, choices) where args is the updated arguments object
+                  and choices is a string representing the menu choices.
         """
         from pkscreener.classes.MenuOptions import PREDEFINED_SCAN_MENU_TEXTS, PREDEFINED_SCAN_MENU_VALUES
         
@@ -100,7 +116,7 @@ class PKCliRunner:
                 choices = f"P_1_{str(index_num + 1)}_{str(selected_index_option)}" if ">|" in choices else choices
                 self.args.progressstatus = f"  [+] {choices} => Running {choices}"
                 self.args.usertag = PREDEFINED_SCAN_MENU_TEXTS[index_num]
-                self.args.maxdisplayresults = 2000
+                self.args.maxdisplayresults = 5000
         except Exception as e:
             default_logger().debug(f"Error handling predefined scan: {e}")
             choices = ""
@@ -109,13 +125,16 @@ class PKCliRunner:
     
     def check_intraday_component(self, monitor_option):
         """
-        Check and handle intraday component in monitor option.
+        Check and handle intraday component in monitor option string.
+        
+        Parses the monitor option to detect intraday scan components and updates
+        the configuration accordingly.
         
         Args:
-            monitor_option: Monitor option string
-            
+            monitor_option: Monitor option string that may contain intraday indicators
+        
         Returns:
-            str: Modified monitor option
+            str: Modified monitor option with intraday component removed if present
         """
         last_component = monitor_option.split(":")[-1]
         if "i" not in last_component:
@@ -136,7 +155,16 @@ class PKCliRunner:
         return monitor_option
     
     def update_config_durations(self):
-        """Update configuration durations based on args options."""
+        """
+        Update configuration durations based on args options.
+        
+        Parses the options string to detect duration specifications and updates
+        the configuration manager with appropriate candle duration settings for
+        either daily or intraday scans.
+        
+        Returns:
+            None
+        """
         if self.args is None or self.args.options is None:
             return
         
@@ -163,13 +191,19 @@ class PKCliRunner:
     
     def pipe_results(self, prev_output):
         """
-        Pipe results from previous scan to next scan.
+        Pipe results from previous scan to next scan for chained analysis.
+        
+        This method enables chaining multiple scans together where the output
+        of one scan becomes the input for the next scan. It parses the options
+        string to determine the next scan configuration and prepares the input
+        for the subsequent scan.
         
         Args:
-            prev_output: Previous scan output dataframe
-            
+            prev_output: Previous scan output dataframe containing stock data
+        
         Returns:
-            bool: Whether to continue with piped scan
+            bool: True if piped scan should continue and has found stocks,
+                 False if no piped scan is configured or no stocks found
         """
         if self.args is None or self.args.options is None:
             return False
@@ -181,6 +215,64 @@ class PKCliRunner:
             monitor_option = next_ones[1]
             if len(monitor_option) == 0:
                 return False
+
+            first_options = next_ones[0].strip().split(":")
+            if (
+                len(first_options) >= 4
+                and first_options[2] == "51"
+            ):
+                from pkscreener.globals import (
+                    _buildNewsOutlookSummaries,
+                    sendMessageToTelegramChannel,
+                )
+
+                outlook_filter = {
+                    "1": "positive",
+                    "2": "negative",
+                }.get(first_options[3])
+                if outlook_filter is None:
+                    message = "Invalid News Outlook sub-option in piped scan."
+                    default_logger().warning(message)
+                    OutputControls().printOutput(message)
+                    return False
+                matching_symbols = []
+                if prev_output is not None and not prev_output.empty:
+                    (
+                        _,
+                        _,
+                        matching_symbols,
+                    ) = _buildNewsOutlookSummaries(
+                        prev_output,
+                        is_news_scan=True,
+                        outlook_filter=outlook_filter,
+                        return_symbols=True,
+                    )
+                matching_symbols = {
+                    str(symbol).strip().upper().split(".", 1)[0]
+                    for symbol in matching_symbols
+                }
+                if prev_output is not None and not prev_output.empty:
+                    stock_values = (
+                        prev_output["Stock"].astype(str)
+                        if "Stock" in prev_output.columns
+                        else prev_output.index.astype(str)
+                    )
+                    normalized_stocks = stock_values.map(
+                        lambda symbol: symbol.strip().upper().split(".", 1)[0]
+                    )
+                    prev_output = prev_output.loc[
+                        normalized_stocks.isin(matching_symbols)
+                    ].copy()
+                if not matching_symbols or prev_output is None or prev_output.empty:
+                    message = (
+                        f"No volume-gainer stocks had a {outlook_filter} news outlook."
+                    )
+                    OutputControls().printOutput(message)
+                    if self.args.user is not None:
+                        sendMessageToTelegramChannel(
+                            message=message, user=self.args.user
+                        )
+                    return False
             
             last_component = ":".join(monitor_option.split(":")[-2:])
             if "i" in last_component and "," not in last_component and " " in last_component:
@@ -234,7 +326,15 @@ class PKCliRunner:
         return False
     
     def update_config(self):
-        """Update configuration based on args."""
+        """
+        Update configuration based on command line arguments.
+        
+        Applies settings from parsed arguments to the configuration manager,
+        including intraday/daily scan settings and period/duration parameters.
+        
+        Returns:
+            None
+        """
         if self.args is None:
             return
         
@@ -256,21 +356,43 @@ class PKCliRunner:
 
 
 class IntradayAnalysisRunner:
-    """Handles intraday analysis report generation."""
+    """
+    Handles intraday analysis report generation and management.
+    
+    This class is responsible for generating comprehensive intraday analysis
+    reports for multiple scan configurations, managing piped scans, and
+    producing final outcome summaries.
+    """
     
     def __init__(self, config_manager, args):
         """
         Initialize the intraday analysis runner.
         
         Args:
-            config_manager: Configuration manager instance
+            config_manager: Configuration manager instance for accessing settings
             args: Parsed command line arguments
         """
         self.config_manager = config_manager
         self.args = args
     
     def generate_reports(self):
-        """Generate intraday analysis reports."""
+        """
+        Generate intraday analysis reports for all configured scans.
+        
+        This method orchestrates the complete intraday analysis process:
+        1. Configures display settings
+        2. Runs multiple scan configurations in sequence
+        3. Handles piped scans between runs
+        4. Processes results and generates final summaries
+        5. Saves and sends final outcome reports
+        
+        Returns:
+            None
+        
+        Raises:
+            KeyboardInterrupt: If user interrupts the process
+            Exception: Other exceptions are caught and logged
+        """
         from pkscreener.globals import (
             main, isInterrupted, closeWorkersAndExit, 
             resetUserMenuChoiceOptions, showBacktestResults
@@ -281,10 +403,17 @@ class IntradayAnalysisRunner:
         )
         import pandas as pd
         from pkscreener.classes import Utility
+
+        import uuid
+        session_id = str(
+            getattr(self.args, "triggertimestamp", None)
+            or uuid.uuid4().hex
+        )
+        os.environ["PKSCREENER_ANALYSIS_SESSION_ID"] = session_id
         
         # Save and set max display results
         max_display_results = self.config_manager.maxdisplayresults
-        self.config_manager.maxdisplayresults = 2000
+        self.config_manager.maxdisplayresults = 5000
         self.config_manager.setConfig(ConfigManager.parser, default=True, showFileCreatedText=False)
         
         run_options = []
@@ -300,23 +429,16 @@ class IntradayAnalysisRunner:
         optional_final_outcome_df = pd.DataFrame()
         cli_runner = PKCliRunner(self.config_manager, self.args)
         
-        # Delete existing data from previous run
-        self.config_manager.deleteFileWithPattern(
-            rootDir=Archiver.get_user_data_dir(), 
-            pattern="stock_data_*.pkl"
-        )
-        
         analysis_index = 1
         for run_option in run_options:
-            try:
-                run_option_name = f"--systemlaunched -a y -e -o '{run_option.replace('C:','X:').replace('D:','')}'"
+            run_option_name = f"--systemlaunched -a y -e -o '{run_option.replace('C:','X:').replace('D:','')}'"
+            if run_option_name in PREDEFINED_SCAN_MENU_VALUES:
                 index_num = PREDEFINED_SCAN_MENU_VALUES.index(run_option_name)
-                run_option_name = f"{'  [+] P_1_'+str(index_num + 1) if '>|' in run_option else run_option}"
-            except Exception as e:
-                default_logger().debug(e, exc_info=True)
-                run_option_name = f"  [+] {run_option.replace('D:','').replace(':D','').replace(':','_').replace('_D','').replace('C_','X_')}"
+                run_option_name = f"P_1_{index_num + 1}"
+            else:
+                run_option_name = run_option
             
-            self.args.progressstatus = f"{run_option_name} => Running Intraday Analysis: {analysis_index} of {len(run_options)}..."
+            self.args.progressstatus = f"  [+] {run_option_name} => Running Intraday Analysis: {analysis_index} of {len(run_options)}..."
             
             # Update analysis options
             analysis_options = run_option.split("|")
@@ -329,7 +451,10 @@ class IntradayAnalysisRunner:
                 
                 if self.args.pipedmenus is not None:
                     while self.args.pipedmenus is not None:
-                        results, plain_results = main(userArgs=self.args)
+                        results, plain_results = main(
+                            userArgs=self.args,
+                            optionalFinalOutcome_df=optional_final_outcome_df,
+                        )
                 
                 if isInterrupted():
                     closeWorkersAndExit()
@@ -345,24 +470,32 @@ class IntradayAnalysisRunner:
                             optionalFinalOutcome_df=optional_final_outcome_df
                         )
                 
-                if (results is not None and 
-                    len(results) >= len(optional_final_outcome_df) and 
-                    not results.empty and 
+                if (results is not None and
+                    not results.empty and
                     len(results.columns) > 5):
-                    import numpy as np
                     if "%Chng" in results.columns and "EoDDiff" in results.columns:
-                        optional_final_outcome_df = results
+                        if optional_final_outcome_df is None or optional_final_outcome_df.empty:
+                            optional_final_outcome_df = results.copy()
+                        else:
+                            optional_final_outcome_df = pd.concat(
+                                [optional_final_outcome_df, results],
+                                axis=0,
+                                ignore_index=False,
+                            )
+                        if "Pattern" in optional_final_outcome_df.columns:
+                            optional_final_outcome_df.drop_duplicates(
+                                subset=["Pattern", "Stock"],
+                                keep="last",
+                                inplace=True,
+                            )
                 
-                if (optional_final_outcome_df is not None and 
+                optional_final_outcome_df = self._ensure_scan_row(optional_final_outcome_df, run_option_name)
+
+                if (optional_final_outcome_df is not None and
                     "EoDDiff" not in optional_final_outcome_df.columns):
-                    # File corrupted, re-download
-                    self.config_manager.deleteFileWithPattern(
-                        rootDir=Archiver.get_user_data_dir(), 
-                        pattern="*stock_data_*.pkl"
-                    )
-                    self.config_manager.deleteFileWithPattern(
-                        rootDir=Archiver.get_user_data_dir(), 
-                        pattern="*intraday_stock_data_*.pkl"
+                    default_logger().warning(
+                        "Intraday analysis did not produce EoDDiff; "
+                        "retaining validated candle caches for this session"
                     )
                 
                 if isInterrupted():
@@ -385,53 +518,129 @@ class IntradayAnalysisRunner:
         
         # Save and send final outcome
         self._save_send_final_outcome(optional_final_outcome_df)
+
+        session_dir = os.path.join(
+            Archiver.get_user_data_dir(),
+            ".pkscreener-analysis-sessions",
+            session_id,
+        )
+        if os.path.isdir(session_dir):
+            shutil.rmtree(session_dir)
+        os.environ.pop("PKSCREENER_ANALYSIS_SESSION_ID", None)
     
+    @staticmethod
+    def _resolve_scan_name(name, fallback=""):
+        """Map a "P_1_<n>" id (or a raw piped option) to the predefined scan's readable name."""
+        from pkscreener.classes.MenuOptions import (
+            PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS,
+            PREDEFINED_SCAN_MENU_TEXTS,
+        )
+        value = "" if name is None or str(name).strip().lower() in ("nan", "none") else str(name).strip()
+        if not value:
+            return fallback
+        match = re.search(r"P_1_(\d+)", value)
+        if match:
+            index = int(match.group(1)) - 1
+            if 0 <= index < len(PREDEFINED_SCAN_MENU_TEXTS):
+                return PREDEFINED_SCAN_MENU_TEXTS[index].strip()
+        for index, piped_option in enumerate(PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS):
+            c_segments = [seg.strip() for seg in piped_option.split("|") if seg.strip().startswith("C:")]
+            if c_segments and any(seg in value for seg in c_segments) and index < len(PREDEFINED_SCAN_MENU_TEXTS):
+                return PREDEFINED_SCAN_MENU_TEXTS[index].strip()
+        return value
+
+    @staticmethod
+    def _ensure_scan_row(outcome_df, scan_name):
+        """Make sure every analysed scan has a BASKET row, even when it produced no stocks."""
+        import pandas as pd
+        scan_name = str(scan_name).strip()
+        if outcome_df is not None and not outcome_df.empty and {"Stock", "Pattern"} <= set(outcome_df.columns):
+            present = (outcome_df["Stock"] == "BASKET") & (outcome_df["Pattern"].astype(str).str.strip() == scan_name)
+            if present.any():
+                return outcome_df
+        placeholder = pd.DataFrame([{"Stock": "BASKET", "Pattern": scan_name}])
+        if outcome_df is None or outcome_df.empty:
+            return placeholder
+        return pd.concat([outcome_df, placeholder], axis=0, ignore_index=True)
+
+    def _build_scan_summary(self, outcome_df):
+        """
+        Build the cross-scan summary: one row per analysed scan, built from the same
+        columns the individual scan analysis reports (basket value at alert / EOD /
+        day-high, absolute and % gain, square-off result), best EOD performer first.
+        """
+        import pandas as pd
+        if outcome_df is None or outcome_df.empty or "Stock" not in outcome_df.columns:
+            return None
+        baskets = outcome_df[outcome_df["Stock"] == "BASKET"].copy()
+        if baskets.empty:
+            return None
+        if "Pattern" not in baskets.columns:
+            baskets["Pattern"] = ""
+        fallback_scan_name = str(getattr(self.args, "options", "") or "").replace("_", ":")
+        baskets["Scan Name"] = [
+            self._resolve_scan_name(p, f"{fallback_scan_name} (#{i + 1})")
+            for i, p in enumerate(baskets["Pattern"])
+        ]
+        baskets = baskets.drop_duplicates(subset=["Scan Name"], keep="last")
+
+        def numeric(column):
+            return pd.to_numeric(baskets[column], errors="coerce") if column in baskets.columns else pd.Series(float("nan"), index=baskets.index)
+
+        alert, eod, high = numeric("LTP@Alert"), numeric("EoDLTP"), numeric("DayHigh")
+        summary = pd.DataFrame(index=baskets.index)
+        summary["Scan Name"] = baskets["Scan Name"]
+        # The scan's identifier exactly as stamped (e.g. P_1_36, P_1_2_12); blank if unknown.
+        summary["Pattern"] = [
+            "" if str(p).strip().lower() in ("nan", "none") else str(p).strip()
+            for p in baskets["Pattern"]
+        ]
+        stocks = (baskets["AlertTime"].astype(str).str.extract(r"(\d+)\s+stocks")[0]
+                  if "AlertTime" in baskets.columns else pd.Series(index=baskets.index, dtype=object))
+        summary["Stocks"] = pd.to_numeric(stocks, errors="coerce").fillna(0).astype(int)
+        summary["Basket Value@Alert"] = alert
+        summary["Basket Value@EOD"] = eod
+        summary["EoDDiff"] = numeric("EoDDiff")
+        summary["EoD %"] = (100 * summary["EoDDiff"] / alert).round(2)
+        summary["Basket Value@DayHigh"] = high
+        summary["DayHighDiff"] = numeric("DayHighDiff")
+        summary["DayHigh %"] = (100 * summary["DayHighDiff"] / alert).round(2)
+        if "SqrOffDiff" in baskets.columns:
+            summary["SqrOffDiff"] = numeric("SqrOffDiff")
+        summary = summary.sort_values(by="EoD %", ascending=False, na_position="last").reset_index(drop=True)
+        # Scans that found no stocks stay listed (so the run is auditable) but show blanks, not NaN.
+        return summary.astype(object).where(summary.notna(), "")
+
     def _save_send_final_outcome(self, optional_final_outcome_df):
         """
-        Save and send final outcome dataframe.
+        Save and send final outcome dataframe as formatted report.
+        
+        This private method processes the aggregated results from all analyses,
+        creates a grouped summary by stock, formats it as a table, and sends
+        it via Telegram if configured.
         
         Args:
-            optional_final_outcome_df: Final outcome dataframe
+            optional_final_outcome_df: Final outcome dataframe containing aggregated
+                                      results from all scan iterations
+        
+        Returns:
+            None
         """
         import pandas as pd
         from pkscreener.classes import Utility
         from pkscreener.globals import sendQuickScanResult, showBacktestResults
+        from pkscreener.classes.MenuOptions import (
+            PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS,
+            PREDEFINED_SCAN_MENU_TEXTS,
+        )
         
         if optional_final_outcome_df is None or optional_final_outcome_df.empty:
             return
         
-        final_df = None
-        try:
-            optional_final_outcome_df.drop('FairValue', axis=1, inplace=True, errors="ignore")
-            df_grouped = optional_final_outcome_df.groupby("Stock")
-            
-            for stock, df_group in df_grouped:
-                if stock == "BASKET":
-                    cols = ["Pattern", "LTP", "LTP@Alert", "SqrOffLTP", "SqrOffDiff", "EoDDiff", "DayHigh", "DayHighDiff"]
-                    if final_df is None:
-                        final_df = df_group[cols]
-                    else:
-                        final_df = pd.concat([final_df, df_group[cols]], axis=0)
-        except Exception as e:
-            default_logger().debug(f"Error processing intraday analysis: {e}")
-        
+        final_df = self._build_scan_summary(optional_final_outcome_df)
         if final_df is None or final_df.empty:
             return
-        
-        with pd.option_context('mode.chained_assignment', None):
-            final_df = final_df[["Pattern", "LTP@Alert", "LTP", "EoDDiff", "DayHigh", "DayHighDiff"]]
-            final_df.rename(
-                columns={
-                    "Pattern": "Scan Name",
-                    "LTP@Alert": "Basket Value@Alert",
-                    "LTP": "Basket Value@EOD",
-                    "DayHigh": "Basket Value@DayHigh",
-                },
-                inplace=True,
-            )
-            final_df.dropna(inplace=True)
-            final_df.dropna(how="all", axis=1, inplace=True)
-        
+
         mark_down = colorText.miniTabulator().tabulate(
             final_df,
             headers="keys",
@@ -459,14 +668,19 @@ class IntradayAnalysisRunner:
 
 
 class CliConfigManager:
-    """Manages CLI-specific configuration and initialization."""
+    """
+    Manages CLI-specific configuration and initialization.
+    
+    This class handles CLI-specific tasks including removing old instance files,
+    validating Terms of Service acceptance, and initializing the CLI environment.
+    """
     
     def __init__(self, config_manager, args):
         """
-        Initialize CLI config manager.
+        Initialize CLI config manager with configuration and arguments.
         
         Args:
-            config_manager: Configuration manager instance
+            config_manager: Configuration manager instance for accessing settings
             args: Parsed command line arguments
         """
         self.config_manager = config_manager
@@ -474,7 +688,16 @@ class CliConfigManager:
     
     @staticmethod
     def remove_old_instances():
-        """Remove old CLI instances."""
+        """
+        Remove old CLI instance files to prevent conflicts.
+        
+        Scans the current directory for files matching the pattern "pkscreenercli*"
+        and removes any that are not the current running instance. This helps
+        prevent conflicts from multiple simultaneous CLI instances.
+        
+        Returns:
+            None
+        """
         import glob
         pattern = "pkscreenercli*"
         this_instance = sys.argv[0]
@@ -490,10 +713,22 @@ class CliConfigManager:
     
     def validate_tos_acceptance(self):
         """
-        Validate Terms of Service acceptance.
+        Validate Terms of Service acceptance before allowing use of the software.
+        
+        This method checks whether the user has accepted the Terms of Service
+        and Disclaimer. If not, it prompts for acceptance or rejects usage.
+        For automated/system-launched modes, it may infer acceptance from
+        command line arguments.
+        
+        The method displays links to the Disclaimer and Terms of Service and
+        requires explicit user confirmation.
         
         Returns:
-            bool: True if TOS accepted, False otherwise
+            bool: True if TOS accepted and validation passes, False otherwise
+            
+        Note:
+            If validation fails, the method prints error messages and the
+            program should exit.
         """
         user_acceptance = self.config_manager.tosAccepted
         
@@ -522,7 +757,8 @@ class CliConfigManager:
                         f"[+]{colorText.GREEN} and accept Terms Of Service {colorText.END}({tos_link}){colorText.GREEN} of PKScreener. {colorText.END}\n"
                         f"[+] {colorText.WARN}If that is not the case, you MUST immediately terminate PKScreener by pressing Ctrl+C now!{colorText.END}"
                     )
-                    sleep(2)
+                    if "RUNNER" not in os.environ.keys():
+                        sleep(2)
                     break
         
         if (not user_acceptance and 
@@ -552,9 +788,3 @@ class CliConfigManager:
                 return False
         
         return True
-
-
-
-
-
-

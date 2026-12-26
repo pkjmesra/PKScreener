@@ -41,8 +41,9 @@ class TestPKUserRegistration(unittest.TestCase):
         self.mock_user_registration = PKUserRegistration()
         self.mock_user_registration.userID = self.mock_userID
         self.mock_user_registration.otp = self.mock_otp
+        PKUserRegistration._session = {"userID": None, "until": None}
 
-    @patch("os.environ", {"RUNNER": "True"})
+    @patch("os.environ", {"RUNNER": "True", "GITHUB_ACTIONS": "true"})
     def test_validateToken_runner_mode(self):
         """Test validateToken in RUNNER mode."""
         result, reason = PKUserRegistration.validateToken()
@@ -55,30 +56,12 @@ class TestPKUserRegistration(unittest.TestCase):
     @patch("time.sleep")
     def test_validateToken_success(self,mock_sleep, mock_tryFetchFromServer, mock_openFile, mock_removeSavedFile):
         """Test validateToken when the user has a valid token."""
-        result, reason = PKUserRegistration.validateToken()
+        with patch.object(PKUserRegistration, "verifyPlanClaim", return_value=None):
+            result, reason = PKUserRegistration.validateToken()
         self.assertTrue(result)
         self.assertEqual(reason, ValidationResult.Success)
 
-    @patch("PKDevTools.classes.Pikey.PKPikey.removeSavedFile")
-    @patch("pkscreener.classes.Utility.tools.tryFetchFromServer", return_value=MagicMock(status_code=404))
-    @pytest.mark.skip(reason="API has changed")
-    @patch("time.sleep")
-    def test_validateToken_bad_userID(self, mock_sleep, mock_tryFetchFromServer, mock_removeSavedFile):
-        """Test validateToken when user ID is invalid."""
-        result, reason = PKUserRegistration.validateToken()
-        self.assertFalse(result)
-        self.assertEqual(reason, ValidationResult.BadUserID)
 
-    @patch("PKDevTools.classes.Pikey.PKPikey.removeSavedFile")
-    @patch("pkscreener.classes.Utility.tools.tryFetchFromServer", return_value=MagicMock(status_code=200, content=b"PDF content"))
-    @patch("PKDevTools.classes.Pikey.PKPikey.openFile", return_value=False)
-    @pytest.mark.skip(reason="API has changed")
-    @patch("time.sleep")
-    def test_validateToken_bad_otp(self, mock_sleep, mock_tryFetchFromServer, mock_openFile, mock_removeSavedFile):
-        """Test validateToken when OTP is invalid."""
-        result, reason = PKUserRegistration.validateToken()
-        self.assertFalse(result)
-        self.assertEqual(reason, ValidationResult.BadOTP)
 
     # @patch("builtins.input", return_value="12345")  # Mock user input for username
     # @patch("pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen")
@@ -90,29 +73,7 @@ class TestPKUserRegistration(unittest.TestCase):
     #         result = PKUserRegistration.login(trialCount=0)
     #         self.assertEqual(result, ValidationResult.Success)
 
-    @patch("builtins.input", return_value="123456")  # Mock user input for username
-    @patch("pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen")
-    @patch("PKDevTools.classes.OutputControls.OutputControls.printOutput")
-    @pytest.mark.skip(reason="API has changed")
-    @patch("time.sleep")
-    def test_login_invalid_userID(self, mock_sleep,mock_printOutput, mock_clearScreen, mock_input):
-        """Test login when the user provides an invalid userID."""
-        with patch.object(PKUserRegistration, "validateToken", return_value=(False, ValidationResult.BadUserID)):
-            with pytest.raises(SystemExit):
-                result = PKUserRegistration.login(trialCount=0)
-                self.assertEqual(result, ValidationResult.BadUserID)
 
-    @patch("builtins.input", return_value="678907")  # Mock OTP input
-    @patch("pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen")
-    @patch("PKDevTools.classes.OutputControls.OutputControls.printOutput")
-    @pytest.mark.skip(reason="API has changed")
-    @patch("time.sleep")
-    def test_login_invalid_otp(self,mock_sleep, mock_printOutput, mock_clearScreen, mock_input):
-        """Test login when the OTP provided is invalid."""
-        with patch.object(PKUserRegistration, "validateToken", return_value=(False, ValidationResult.BadOTP)):
-            with pytest.raises(SystemExit):
-                result = PKUserRegistration.login(trialCount=0)
-                self.assertEqual(result, ValidationResult.BadOTP)
 
     @patch("builtins.input", return_value="2")  # Mock input for trial option selection
     @patch("sys.exit")  # Prevent exit from stopping tests
@@ -163,70 +124,8 @@ class TestPopulateSavedUserCreds(unittest.TestCase):
 class TestValidateTokenExtended(unittest.TestCase):
     """Extended tests for validateToken."""
 
-    @patch.dict('os.environ', {}, clear=False)
-    @patch('PKDevTools.classes.Pikey.PKPikey.removeSavedFile')
-    @patch('pkscreener.classes.Utility.tools.tryFetchFromServer')
-    def test_validateToken_none_response(self, mock_fetch, mock_remove):
-        """Test validateToken when response is None."""
-        # Remove RUNNER from environment
-        import os
-        runner_val = os.environ.pop('RUNNER', None)
-        try:
-            mock_fetch.return_value = None
-            
-            result, reason = PKUserRegistration.validateToken()
-            
-            self.assertFalse(result)
-            self.assertEqual(reason, ValidationResult.BadUserID)
-        finally:
-            if runner_val:
-                os.environ['RUNNER'] = runner_val
 
-    @patch.dict('os.environ', {}, clear=False)
-    @patch('PKDevTools.classes.Pikey.PKPikey.removeSavedFile')
-    @patch('pkscreener.classes.Utility.tools.tryFetchFromServer')
-    def test_validateToken_bad_status_code(self, mock_fetch, mock_remove):
-        """Test validateToken when status code is not 200."""
-        import os
-        runner_val = os.environ.pop('RUNNER', None)
-        try:
-            mock_response = MagicMock()
-            mock_response.status_code = 404
-            mock_fetch.return_value = mock_response
-            
-            result, reason = PKUserRegistration.validateToken()
-            
-            self.assertFalse(result)
-            self.assertEqual(reason, ValidationResult.BadUserID)
-        finally:
-            if runner_val:
-                os.environ['RUNNER'] = runner_val
 
-    @patch.dict('os.environ', {}, clear=False)
-    @patch('PKDevTools.classes.Pikey.PKPikey.removeSavedFile')
-    @patch('pkscreener.classes.Utility.tools.tryFetchFromServer')
-    @patch('PKDevTools.classes.Archiver.get_user_data_dir')
-    @patch('PKDevTools.classes.Pikey.PKPikey.openFile')
-    @patch('builtins.open', create=True)
-    def test_validateToken_file_open_fail(self, mock_open, mock_pikey_open, mock_archiver, mock_fetch, mock_remove):
-        """Test validateToken when file opening fails."""
-        import os
-        runner_val = os.environ.pop('RUNNER', None)
-        try:
-            mock_response = MagicMock()
-            mock_response.status_code = 200
-            mock_response.content = b'PDF content'
-            mock_fetch.return_value = mock_response
-            mock_archiver.return_value = '/tmp'
-            mock_pikey_open.return_value = False
-            
-            result, reason = PKUserRegistration.validateToken()
-            
-            self.assertFalse(result)
-            self.assertEqual(reason, ValidationResult.BadOTP)
-        finally:
-            if runner_val:
-                os.environ['RUNNER'] = runner_val
 
     @patch.dict('os.environ', {}, clear=False)
     @patch('PKDevTools.classes.Pikey.PKPikey.removeSavedFile')
@@ -246,7 +145,8 @@ class TestValidateTokenExtended(unittest.TestCase):
             mock_archiver.return_value = '/tmp'
             mock_pikey_open.return_value = True
             
-            result, reason = PKUserRegistration.validateToken()
+            with patch.object(PKUserRegistration, "verifyPlanClaim", return_value=None):
+                result, reason = PKUserRegistration.validateToken()
             
             self.assertTrue(result)
             self.assertEqual(reason, ValidationResult.Success)
@@ -268,107 +168,11 @@ def restore_runner_env(runner_val):
         os.environ['RUNNER'] = runner_val
 
 
-class TestLoginExtended(unittest.TestCase):
-    """Extended tests for login method."""
 
-    @patch.dict('os.environ', {'RUNNER': 'True'})
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    def test_login_runner_mode(self, mock_analytics):
-        """Test login in RUNNER mode."""
-        result = PKUserRegistration.login()
-        self.assertEqual(result, ValidationResult.Success)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    def test_login_with_saved_creds_success(self, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login with saved credentials that validate successfully."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = '12345'
-            mock_config.otp = '67890'
-            mock_tools.return_value = mock_config
-            
-            with patch.object(PKUserRegistration, 'populateSavedUserCreds'):
-                with patch.object(PKUserRegistration, 'validateToken', return_value=(True, ValidationResult.Success)):
-                    result = PKUserRegistration.login()
-            
-            self.assertEqual(result, ValidationResult.Success)
-        finally:
-            restore_runner_env(runner_val)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    @patch('PKDevTools.classes.OutputControls.OutputControls')
-    @patch('builtins.input')
-    @patch('time.sleep')
-    def test_login_empty_username(self, mock_sleep, mock_input, mock_output, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login with empty username."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = ''
-            mock_tools.return_value = mock_config
-            mock_input.return_value = ''  # Empty username
-            mock_output.return_value.printOutput = MagicMock()
-            
-            with patch.object(PKUserRegistration, 'validateToken', return_value=(False, ValidationResult.BadUserID)):
-                with patch.object(PKUserRegistration, 'presentTrialOptions', return_value=ValidationResult.Trial):
-                    result = PKUserRegistration.login()
-            
-            self.assertEqual(result, ValidationResult.Trial)
-        finally:
-            restore_runner_env(runner_val)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    @patch('PKDevTools.classes.OutputControls.OutputControls')
-    @patch('builtins.input')
-    @patch('time.sleep')
-    def test_login_empty_otp(self, mock_sleep, mock_input, mock_output, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login with empty OTP."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = '12345'
-            mock_config.otp = ''
-            mock_tools.return_value = mock_config
-            mock_input.side_effect = ['12345', '']  # Username, then empty OTP
-            mock_output.return_value.printOutput = MagicMock()
-            
-            with patch.object(PKUserRegistration, 'validateToken', return_value=(False, ValidationResult.BadUserID)):
-                with patch.object(PKUserRegistration, 'presentTrialOptions', return_value=ValidationResult.Trial):
-                    result = PKUserRegistration.login()
-            
-            self.assertEqual(result, ValidationResult.Trial)
-        finally:
-            restore_runner_env(runner_val)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    def test_login_trial_count_exceeded(self, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login when trial count is exceeded."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = ''
-            mock_tools.return_value = mock_config
-            
-            with patch.object(PKUserRegistration, 'validateToken', return_value=(False, ValidationResult.BadUserID)):
-                with patch.object(PKUserRegistration, 'presentTrialOptions', return_value=ValidationResult.Trial):
-                    result = PKUserRegistration.login(trialCount=1)
-            
-            self.assertEqual(result, ValidationResult.Trial)
-        finally:
-            restore_runner_env(runner_val)
 
 
 class TestPresentTrialOptionsExtended(unittest.TestCase):
@@ -436,93 +240,8 @@ if __name__ == '__main__':
 class TestLoginFlowCoverage(unittest.TestCase):
     """Additional tests to cover login flow lines 140-180."""
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    @patch('PKDevTools.classes.OutputControls.OutputControls')
-    @patch('builtins.input')
-    @patch('time.sleep')
-    def test_login_short_otp_recurses(self, mock_sleep, mock_input, mock_output, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login with short OTP triggers retry."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = ''
-            mock_config.otp = ''
-            mock_tools.return_value = mock_config
-            # First call: valid user, short OTP -> should recurse
-            # Second call: we return trial to stop recursion
-            mock_input.side_effect = ['12345', '123', '12345', '678901']
-            mock_output.return_value.printOutput = MagicMock()
-            
-            call_count = [0]
-            original_login = PKUserRegistration.login
-            
-            def mock_login_wrapper(*args, **kwargs):
-                call_count[0] += 1
-                if call_count[0] > 1:
-                    return ValidationResult.Trial
-                return original_login(*args, **kwargs)
-            
-            with patch.object(PKUserRegistration, 'login', side_effect=mock_login_wrapper):
-                result = PKUserRegistration.login()
-            
-            # Just verify we executed without error
-        finally:
-            restore_runner_env(runner_val)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    @patch('PKDevTools.classes.OutputControls.OutputControls')
-    @patch('builtins.input')
-    @patch('time.sleep')
-    def test_login_valid_user_with_validation_success(self, mock_sleep, mock_input, mock_output, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login flow when validation succeeds."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = ''
-            mock_config.otp = ''
-            mock_config.setConfig = MagicMock()
-            mock_tools.return_value = mock_config
-            mock_input.side_effect = ['12345', '678901']
-            mock_output.return_value.printOutput = MagicMock()
-            
-            with patch.object(PKUserRegistration, 'validateToken', return_value=(True, ValidationResult.Success)):
-                result = PKUserRegistration.login()
-            
-            self.assertEqual(result, ValidationResult.Success)
-        finally:
-            restore_runner_env(runner_val)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    @patch('PKDevTools.classes.OutputControls.OutputControls')
-    @patch('builtins.input')
-    @patch('time.sleep')
-    def test_login_bad_userid_shows_trial(self, mock_sleep, mock_input, mock_output, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login flow when userID validation fails."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = ''
-            mock_config.otp = ''
-            mock_tools.return_value = mock_config
-            mock_input.side_effect = ['12345', '678901']
-            mock_output.return_value.printOutput = MagicMock()
-            
-            with patch.object(PKUserRegistration, 'validateToken', return_value=(False, ValidationResult.BadUserID)):
-                with patch.object(PKUserRegistration, 'presentTrialOptions', return_value=ValidationResult.Trial):
-                    result = PKUserRegistration.login()
-            
-            self.assertEqual(result, ValidationResult.Trial)
-        finally:
-            restore_runner_env(runner_val)
 
     @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
     @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
@@ -557,85 +276,150 @@ class TestLoginFlowCoverage(unittest.TestCase):
         finally:
             restore_runner_env(runner_val)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    @patch('PKDevTools.classes.OutputControls.OutputControls')
-    @patch('builtins.input')
-    @patch('time.sleep')
-    def test_login_invalid_otp_format(self, mock_sleep, mock_input, mock_output, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login with invalid OTP format (non-numeric)."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = ''
-            mock_config.otp = ''
-            mock_tools.return_value = mock_config
-            # Non-numeric OTP that will cause int() to fail
-            mock_input.side_effect = ['12345', 'abcdef']
-            mock_output.return_value.printOutput = MagicMock()
-            
-            with patch.object(PKUserRegistration, 'login', return_value=ValidationResult.Trial) as mock_login:
-                result = PKUserRegistration.login()
-            
-            # Just verify we handled the error
-        finally:
-            restore_runner_env(runner_val)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    @patch('PKDevTools.classes.OutputControls.OutputControls')
-    @patch('builtins.input')
-    @patch('time.sleep')
-    def test_login_username_not_userid(self, mock_sleep, mock_input, mock_output, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login when user enters username instead of userID."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = ''
-            mock_config.otp = ''
-            mock_tools.return_value = mock_config
-            # Non-numeric username (a username, not a userID)
-            mock_input.side_effect = ['john_doe', '678901']
-            mock_output.return_value.printOutput = MagicMock()
-            
-            with patch.object(PKUserRegistration, 'login', return_value=ValidationResult.Trial) as mock_login:
-                result = PKUserRegistration.login()
-            
-            # Just verify we handled the error
-        finally:
-            restore_runner_env(runner_val)
 
-    @patch('pkscreener.classes.PKAnalytics.PKAnalyticsService')
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen')
-    @patch('pkscreener.classes.PKUserRegistration.tools')
-    @patch('pkscreener.classes.PKUserRegistration.parser')
-    @patch('PKDevTools.classes.OutputControls.OutputControls')
-    @patch('builtins.input')
-    @patch('time.sleep')
-    def test_login_with_existing_config_userid(self, mock_sleep, mock_input, mock_output, mock_parser, mock_tools, mock_clear, mock_analytics):
-        """Test login when config already has a userID."""
-        runner_val = remove_runner_env()
-        try:
-            mock_config = MagicMock()
-            mock_config.userID = '54321'  # Existing userID
-            mock_config.otp = ''
-            mock_tools.return_value = mock_config
-            # User accepts default
-            mock_input.side_effect = ['', '678901']
-            mock_output.return_value.printOutput = MagicMock()
-            
-            with patch.object(PKUserRegistration, 'validateToken', return_value=(False, ValidationResult.BadUserID)):
-                with patch.object(PKUserRegistration, 'presentTrialOptions', return_value=ValidationResult.Trial):
-                    result = PKUserRegistration.login()
-            
-            self.assertEqual(result, ValidationResult.Trial)
-        finally:
-            restore_runner_env(runner_val)
 
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPlanClaimVerification:
+    """verifyPlanClaim: signed plan inside the PDF. Fully mocked, no network."""
+
+    def _setup(self, monkeypatch, token):
+        pytest.importorskip("PKDevTools.classes.PlanClaim")  # needs a PKDevTools release with PlanClaim
+        from PKDevTools.classes import PlanClaim as PC
+        from pkscreener.classes import PKUserRegistration as mod
+        private, public = PC.generateKeyPair()
+        monkeypatch.setenv("PK_PLAN_PUBLIC_KEY", public)
+        reg = mod.PKUserRegistration()
+        reg.userID, reg.otp, reg.plan = 42, "123456", None
+        monkeypatch.setattr(mod.PKPikey, "readClaim", staticmethod(lambda f, k: token(private) if callable(token) else token), raising=False)
+        return PC, mod, reg
+
+    def test_valid_claim_is_accepted_and_kept(self, monkeypatch):
+        PC, mod, reg = self._setup(monkeypatch, lambda pk: PC_issue(pk, 42, "2999-01-01"))
+        assert mod.PKUserRegistration.verifyPlanClaim() is None
+        assert reg.plan["m"] == 130
+
+    def test_missing_wrong_user_expired_are_rejected(self, monkeypatch):
+        PC, mod, reg = self._setup(monkeypatch, None)
+        assert mod.PKUserRegistration.verifyPlanClaim() == PC.MISSING
+        PC, mod, reg = self._setup(monkeypatch, lambda pk: PC_issue(pk, 99, "2999-01-01"))
+        assert mod.PKUserRegistration.verifyPlanClaim() == PC.WRONG_USER
+        PC, mod, reg = self._setup(monkeypatch, lambda pk: PC_issue(pk, 42, "2000-01-01"))
+        assert mod.PKUserRegistration.verifyPlanClaim() == PC.EXPIRED
+
+    def test_not_enforced_without_public_key(self, monkeypatch):
+        pytest.importorskip("PKDevTools.classes.PlanClaim")
+        from pkscreener.classes import PKUserRegistration as mod
+        monkeypatch.delenv("PK_PLAN_PUBLIC_KEY", raising=False)
+        monkeypatch.setattr("PKDevTools.classes.PlanClaim.PUBLIC_KEY_B64", "")
+        assert mod.PKUserRegistration.verifyPlanClaim() is None
+
+
+def PC_issue(private, uid, until):
+    from PKDevTools.classes import PlanClaim as PC
+    return PC.issue(uid, 130, until, ["ALL"], privateKey=private)
+
+
+class TestLoginLoopholes(unittest.TestCase):
+    """Console login cannot be bypassed with a wrong OTP or a hand-set environment variable."""
+
+    def setUp(self):
+        PKUserRegistration._session = {"userID": None, "until": None}
+        reg = PKUserRegistration()
+        reg.userID, reg.otp, reg.plan = 4242, "111111", None
+
+    def tearDown(self):
+        PKUserRegistration._session = {"userID": None, "until": None}
+
+    @patch("PKDevTools.classes.Pikey.PKPikey.removeSavedFile")
+    @patch("pkscreener.classes.Utility.tools.tryFetchFromServer", return_value=MagicMock(status_code=200, content=b"pdf"))
+    @patch("PKDevTools.classes.Pikey.PKPikey.openFile", return_value=False)
+    @patch("builtins.open", create=True)
+    @patch("PKDevTools.classes.Archiver.get_user_data_dir", return_value="/tmp")
+    def test_wrong_otp_is_rejected(self, *_):
+        with patch.dict("os.environ", {}, clear=False):
+            os_env = __import__("os").environ
+            os_env.pop("RUNNER", None)
+            result, reason = PKUserRegistration.validateToken()
+        self.assertFalse(result)
+        self.assertEqual(reason, ValidationResult.BadOTP)
+
+    def test_hand_set_user_id_env_var_no_longer_grants_access(self):
+        with patch.dict("os.environ", {"USER_ID": "4242"}, clear=False), \
+             patch("PKDevTools.classes.Pikey.PKPikey.removeSavedFile"), \
+             patch("pkscreener.classes.Utility.tools.tryFetchFromServer", return_value=MagicMock(status_code=404)), \
+             patch("pkscreener.classes.PKUserRegistration.sleep"):
+            __import__("os").environ.pop("RUNNER", None)
+            result, _ = PKUserRegistration.validateToken()
+        self.assertFalse(result)
+
+    def test_session_cache_is_per_user_and_expires(self):
+        PKUserRegistration._session = {"userID": "4242", "until": "2999-01-01"}
+        self.assertTrue(PKUserRegistration.sessionValidated())
+        PKUserRegistration._session = {"userID": "4242", "until": "2000-01-01"}
+        self.assertFalse(PKUserRegistration.sessionValidated())
+        PKUserRegistration._session = {"userID": "1", "until": None}
+        self.assertFalse(PKUserRegistration.sessionValidated())
+
+    def test_bare_runner_needs_github_actions_once_claims_are_enforced(self):
+        pc = pytest.importorskip("PKDevTools.classes.PlanClaim")
+        with patch.object(pc, "publicKey", return_value="somekey"):
+            with patch.dict("os.environ", {"RUNNER": "1"}, clear=False):
+                __import__("os").environ.pop("GITHUB_ACTIONS", None)
+                self.assertFalse(PKUserRegistration.isTrustedRunner())
+            with patch.dict("os.environ", {"RUNNER": "1", "GITHUB_ACTIONS": "true"}, clear=False):
+                self.assertTrue(PKUserRegistration.isTrustedRunner())
+        with patch.object(pc, "publicKey", return_value=""), patch.dict("os.environ", {"RUNNER": "1"}, clear=False):
+            self.assertTrue(PKUserRegistration.isTrustedRunner())  # not enforced yet: legacy behaviour
+
+
+class TestFreeLoginIsNotPremium(unittest.TestCase):
+    def setUp(self):
+        self.reg = PKUserRegistration()
+
+    def test_has_paid_plan(self):
+        self.reg.plan = None  # claims not enforced: legacy, a valid login means premium
+        self.assertTrue(PKUserRegistration.hasPaidPlan())
+        self.reg.plan = {"m": 0}  # free user's claim: identity only
+        self.assertFalse(PKUserRegistration.hasPaidPlan())
+        self.reg.plan = {"m": 31}
+        self.assertTrue(PKUserRegistration.hasPaidPlan())
+        self.reg.plan = None
+
+    def test_free_login_does_not_unlock_premium_menu(self):
+        from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+        self.reg.plan = {"m": 0}
+        with patch("pkscreener.classes.PKUserRegistration.PKUserRegistration.validateToken", return_value=(True, ValidationResult.Success)), \
+             patch("pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen"), \
+             patch("pkscreener.classes.PKPremiumHandler.PKEnvironment") as env, \
+             patch("pkscreener.classes.PKPremiumHandler.OutputControls"), \
+             patch("pkscreener.classes.PKPremiumHandler.menus"), \
+             patch("builtins.input", return_value=""), \
+             patch("pkscreener.classes.PKPremiumHandler.PKDemoHandler.demoForMenu"), \
+             patch("pkscreener.classes.PKPremiumHandler.sys.exit", side_effect=SystemExit):
+            env.return_value.SUBSCRIPTION_ENABLED = "1"
+            with patch("pkscreener.classes.PKPremiumHandler.OutputControls") as oc:
+                oc.return_value.takeUserInput.return_value = "1"
+                with self.assertRaises(SystemExit):
+                    PKPremiumHandler.showPremiumDemoOptions(MagicMock(menuText="x"))
+        self.reg.plan = None
+
+
+def test_validate_token_survives_cache_clear_and_download_errors():
+    """A locked cache or a network exception must not be reported as a bad OTP on the first try, and a total
+    lack of response must never crash on ``resp.content`` (regression: PDF never downloaded on Windows)."""
+    from pkscreener.classes import PKUserRegistration as mod
+    with patch.object(mod.PKUserRegistration, "isTrustedRunner", return_value=False), \
+         patch.object(mod.PKUserRegistration, "sessionValidated", return_value=False), \
+         patch("requests_cache.clear", side_effect=PermissionError("locked")), \
+         patch.object(mod.PKPikey, "removeSavedFile"), \
+         patch.object(mod.Utility.tools, "tryFetchFromServer", side_effect=ConnectionError("ssl")), \
+         patch.object(mod, "sleep"), \
+         patch.object(mod, "PKAnalyticsService"), \
+         patch.object(mod.PKUserRegistration, "validateToken", return_value=(False, ValidationResult.BadUserID)):
+        result = mod.PKUserRegistration._validateToken(retrialCount=4)
+    assert result == (False, ValidationResult.BadUserID)

@@ -64,12 +64,16 @@ jobs:
   Download_Sub_Data:
 
     runs-on: ${{ inputs.runson || 'ubuntu-latest'}} #ubuntu-latest #windows-latest
-    permissions: write-all
+    permissions: 
+      contents: write
+      actions: write
 
     steps:
     - uses: actions/checkout@v4
       with:
         ref: SubData
+        fetch-depth: 1  # Keep it shallow, we don't need history
+        token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Set up Python 
       uses: actions/setup-python@v5
@@ -83,6 +87,13 @@ jobs:
         pip3 uninstall -y PKDevTools
         pip3 install PKDevTools
         pip3 install PKNSETools
+        # Without libsql PKDevTools cannot reach the Turso DB and falls back to an empty local
+        # SQLite ("no such table: users"), so no user PDFs/OTPs are ever (re)built.
+        pip3 install setuptools libsql
+        pip3 install libsql-experimental || pip3 install libsql || echo "libsql not available (will use SQLite fallback)"
+        pip3 install requests pikepdf
+        # let git merge results/Data/otp_metadata.json record by record whenever bot and workflow commits meet
+        python3 pkscreener/classes/OTPMetadata.py setup-git "$PWD"
 
     - name: Configure env.dev file
       shell: bash
@@ -110,14 +121,14 @@ jobs:
           KPWD: ${{ secrets.KPWD }}
           KTOTP: ${{ secrets.KTOTP }}
           DB_TYPE: "local"
-          DB_TICKS: ${{ secrets.DB_TICKS }}
+          DB_TICKS: ${{ vars.DB_TICKS || '0' }}
           TBTOKEN: ${{ secrets.TBTOKEN }}
           BBTOKEN: ${{ secrets.BBTOKEN }}
           Tel_API_ID: ${{ secrets.Tel_API_ID }}
           Tel_API_Hash: ${{ secrets.Tel_API_Hash }}
           Tel_Phone_Number: ${{ secrets.Tel_Phone_Number }}
           TEL_SESSION_DATA: ${{ secrets.TEL_SESSION_DATA }}
-          SUBSCRIPTION_ENABLED: ${{ secrets.SUBSCRIPTION_ENABLED }}
+          SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
       run: |
           # Quote all values to handle spaces properly
           cat > .env.dev << EOF
@@ -156,12 +167,19 @@ jobs:
           
           echo "Created .env.dev file with secrets (values quoted)"
           cp .env.dev /home/runner/work/PKScreener/PKScreener/pkscreener/.env.dev
-  
+
+    - name: Install jq (for JSON parsing)
+      shell: bash
+      run: |
+        sudo apt-get update && sudo apt-get install -y jq
+
     - name: Update Sub Data
       shell: bash
-      timeout-minutes: 5
+      timeout-minutes: 50
       continue-on-error: true
       if: ${{ inputs.subtype == 'update' || inputs.subtype == ''}}
+      env:
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
       run: |
         python3 .github/workflows/subworkflows.py --branchname SubData --updatesubscriptions
         ls -l results/Data
@@ -169,9 +187,11 @@ jobs:
 
     - name: Add Sub Data
       shell: bash
-      timeout-minutes: 2
+      timeout-minutes: 20
       continue-on-error: true
       if: ${{ inputs.subtype == 'add' }}
+      env:
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
       run: |
         python3 .github/workflows/subworkflows.py --branchname SubData --addsubscription --subscriptionvalue ${{ inputs.subvalue }} --userid ${{ inputs.userid }}
         ls -l results/Data
@@ -179,36 +199,104 @@ jobs:
   
     - name: Remove Sub Data
       shell: bash
-      timeout-minutes: 2
+      timeout-minutes: 20
       continue-on-error: true
       if: ${{ inputs.subtype == 'remove' }}
+      env:
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
       run: |
         python3 .github/workflows/subworkflows.py --branchname SubData --removesubscription --userid ${{ inputs.userid }}
         ls -l results/Data
         git status
 
-    - name: Push Sub Data
+    - name: Remove PDF files whose OTP is no longer valid (per otp_metadata.json)
+      id: cleanup
+      shell: bash
+      timeout-minutes: 50
       continue-on-error: true
-      timeout-minutes: 5
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        # results/Data/otp_metadata.json records, per user, until when their OTP (= the PDF) is valid:
+        # paid plans keep one OTP for a day / a week (never beyond the plan), free users and users
+        # without a record get one hour. A PDF is deleted only once its record says it has lapsed,
+        # or, with no record at all, an hour after it was committed.
+        python3 pkscreener/classes/OTPMetadata.py setup-git "$PWD"
+        python3 pkscreener/classes/OTPMetadata.py cleanup results/Data
+
+    - name: Stage and commit changes
+      id: commit
       shell: bash
       run: |
-        git config user.name github-actions
-        git config user.email github-actions@github.com
-        git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
-        git config --global http.postBuffer 150000000
-        # git remote update
-        # git fetch
-        git pull -v origin +SubData
-        git add results/Data/*.pdf --force
-        git add results/Data/*.pdf -u
-        git commit -m "GitHub-Action-Workflow-SubData-(Default-Config)"
-        git push -v -u origin +SubData
-      env:
-        GITHUB_TOKEN : ${{secrets.GITHUB_TOKEN}}
+        # Configure git
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
         
+        # Check if there are any changes
+        git status --porcelain > status.txt
+        
+        if [ -s status.txt ]; then
+          echo "📝 Changes detected:"
+          cat status.txt
+          echo ""
+          
+          # Stage ALL changes (including deletions) in the results/Data directory
+          # The -A flag stages all changes, including deletions
+          git add -A results/Data/ -f
+          
+          # Show what's being committed
+          echo ""
+          echo "Files staged for commit:"
+          git status --short
+          echo ""
+          
+          # Count the number of files being committed
+          FILE_COUNT=$(git status --short | wc -l)
+          
+          # Commit the changes
+          git commit -m "OTP sync: $FILE_COUNT PDF/metadata changes"
+          
+          if [ $? -eq 0 ]; then
+            echo "✅ Changes committed successfully"
+            # Set output for this step
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Commit failed"
+            echo "has_changes=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+        else
+          echo "✅ No changes to commit"
+          echo "has_changes=false" >> $GITHUB_OUTPUT
+        fi
+        
+        # Cleanup
+        rm -f status.txt
+
+    - name: Push Sub Data
+      if: steps.commit.outputs.has_changes == 'true'
+      continue-on-error: true
+      timeout-minutes: 50
+      shell: bash
+      run: |
+        git config --global http.postBuffer 150000000
+        
+        # Pull latest changes to avoid conflicts
+        git pull --rebase origin SubData
+        
+        # Push the changes
+        if git push origin SubData; then
+          echo "✅ Successfully pushed cleanup commit"
+        else
+          echo "⚠️ Push failed, trying with force (safe since we're just cleaning old files)"
+          git push --force-with-lease origin SubData
+        fi
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
     - name: Squash Commits (Python)
       shell: bash
-      timeout-minutes: 5
+      timeout-minutes: 50
       continue-on-error: true
       run: |
         git config user.name github-actions
@@ -217,7 +305,7 @@ jobs:
         git pull -v origin +SubData
         python3 .github/workflows/squash.py --b SubData -m "GitHub-Action-Workflow-SubData-(Default-Config)"
       env:
-        GITHUB_TOKEN : ${{secrets.GITHUB_TOKEN}}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Delete this workflow run
       continue-on-error: true
@@ -226,4 +314,4 @@ jobs:
         gh run list --status success --limit 1000 --json databaseId -q '.[].databaseId' | xargs -IID gh api "repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/actions/runs/ID" -X DELETE
         gh run list --status cancelled --limit 1000 --json databaseId -q '.[].databaseId' | xargs -IID gh api "repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/actions/runs/ID" -X DELETE
       env:
-        GH_TOKEN : ${{secrets.GITHUB_TOKEN}}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

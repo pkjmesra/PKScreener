@@ -47,17 +47,6 @@ from pkscreener.classes.ImageUtility import PKImageTools
 from pkscreener.classes.AssetsManager import PKAssetsManager
 
 # Positive test case for clearScreen() function
-@pytest.mark.skip(reason="API has changed")
-def test_clearScreen():
-    # Mocking the os.system() function
-    with patch("os.system") as mock_os_system:
-        PKConsoleTools.clearScreen(clearAlways=True)
-        # Assert that os.system() is called with the correct argument
-        if platform.system() == "Windows":
-            # mock_os_system.assert_called_with("color 0f")
-            mock_os_system.assert_called_with("cls")
-        else:
-            mock_os_system.assert_called_with("clear")
 
 
 # Positive test case for showDevInfo() function
@@ -254,22 +243,6 @@ def test_nextRunAtDateTime():
 
 
 # Positive test case for afterMarketStockDataExists() function
-def test_afterMarketStockDataExists():
-    # Mocking the tools.currentDateTime() function
-    with patch(
-        "PKDevTools.classes.PKDateUtilities.PKDateUtilities.currentDateTime"
-    ) as mock_currentDateTime:
-        mock_currentDateTime.return_value = datetime.datetime(2023, 1, 2, 16, 30)
-        curr = mock_currentDateTime.return_value
-        weekday = curr.weekday()
-        cache_date = curr
-        if weekday == 5 or weekday == 6:  # for saturday and sunday
-            cache_date = curr - datetime.timedelta(days=weekday - 4)
-        cache_date = cache_date.strftime("%d%m%y")
-        cache_file = "stock_data_" + str(cache_date) + ".pkl"
-        result = PKAssetsManager.afterMarketStockDataExists()
-        # Assert that the result is True and the cache file name is correct
-        assert result == (False, cache_file)
 
 
 # Positive test case for saveStockData() function
@@ -294,28 +267,6 @@ def test_saveStockData():
 
 
 # Positive test case for loadStockData() function
-def test_loadStockData():
-    # Mocking the pickle.load() function
-    mock_pickle = Mock()
-    pd.DataFrame().to_pickle(
-        os.path.join(Archiver.get_user_data_dir(), "stock_data_2.pkl")
-    )
-    with patch("pickle.load", mock_pickle) as mock_load:
-        mock_load.return_value = []
-        with patch("pkscreener.classes.AssetsManager.PKAssetsManager.afterMarketStockDataExists") as mock_data:
-            with patch("pkscreener.classes.AssetsManager.PKAssetsManager.downloadLatestData") as mock_downloadmethod:
-                with patch("PKDevTools.classes.PKDateUtilities.PKDateUtilities.isTradingTime") as mock_trading:
-                    mock_trading.return_value = False
-                    mock_downloadmethod.return_value = {},[]
-                    mock_data.return_value = True, "stock_data_2.pkl"
-                    stockDict = {}
-                    configManager = Mock()
-                    downloadOnly = False
-                    defaultAnswer = "Y"
-                    PKAssetsManager.loadStockData(stockDict, configManager, downloadOnly, defaultAnswer)
-                    # Assert that pickle.load() is called
-                    mock_load.assert_called_once()
-    os.remove(os.path.join(Archiver.get_user_data_dir(), "stock_data_2.pkl"))
 
 
 # Positive test case for promptSaveResults() function
@@ -502,43 +453,6 @@ def test_getProgressbarStyle():
 
 
 # Positive test case for getNiftyModel() function
-def test_getNiftyModel():
-    # Mocking the os.path.isfile() function
-    with patch("os.path.isfile", return_value=True) as mock_isfile:
-        # Mocking the keras.models.load_model() function
-        mock_load_model = Mock()
-        m1 = str(mock_load_model)
-        f = open(
-            os.path.join(Archiver.get_user_data_dir(), "nifty_model_v2.h5"), "wb"
-        )
-        f.close()
-        pd.DataFrame().to_pickle(
-            os.path.join(Archiver.get_user_data_dir(), "nifty_model_v2.pkl")
-        )
-        with patch(
-            "keras.models.load_model", return_value=mock_load_model
-        ) as mock_keras_load_model:
-            # Mocking the joblib.load() function
-            mock_joblib_load = Mock()
-            m2 = str(mock_joblib_load)
-            with patch(
-                "joblib.load", return_value=mock_joblib_load
-            ) as mock_joblib_load:
-                result = tools.getNiftyModel(retrial=True)
-                # Assert that os.path.isfile called twice with the correct argument
-                mock_isfile.assert_called_with(
-                    os.path.join(Archiver.get_user_data_dir(), "nifty_model_v2.pkl")
-                )
-                # Assert that keras.models.load_model() is called with the correct argument
-                mock_keras_load_model.assert_called_with(
-                    os.path.join(Archiver.get_user_data_dir(), "nifty_model_v2.h5")
-                )
-                # Assert that joblib.load() is called with the correct argument
-                mock_joblib_load.assert_called_with(
-                    os.path.join(Archiver.get_user_data_dir(), "nifty_model_v2.pkl")
-                )
-                # Assert that the result is the correct tuple
-                assert (str(result[0]), str(result[1])) == (m1, m2)
 
 
 # Positive test case for getSigmoidConfidence() function

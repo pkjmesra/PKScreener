@@ -1,0 +1,2 @@
+# OTP metadata is merged record by record instead of line by line, so concurrent bot/workflow commits never conflict.
+results/Data/otp_metadata.json merge=otpmeta

@@ -13,11 +13,11 @@ from PKDevTools.classes.log import default_logger
 
 from pkscreener.classes import ConsoleMenuUtility
 from pkscreener.classes.CandlePatterns import CandlePatterns
-
+import pkscreener.classes.ConfigManager as ConfigManager
 
 def handle_execute_option_3(userPassedArgs, configManager) -> int:
     """Handle execute option 3 - force evaluate all stocks"""
-    userPassedArgs.maxdisplayresults = max(configManager.maxdisplayresults, 2000)
+    userPassedArgs.maxdisplayresults = max(configManager.maxdisplayresults, 5000)
     return configManager.volumeRatio
 
 
@@ -137,6 +137,14 @@ def handle_execute_option_7(
                 maLength = _handle_chart_pattern_6_9(
                     options, userPassedArgs, defaultAnswer, user, selectedMenu, respChartPattern
                 )
+            elif respChartPattern == 7:
+                if len(options) >= 5:
+                    insideBarToLookback = options[4] if options[4] != "D" else '0'
+                    maLength = options[4] if options[4] != "D" else '0'
+                    selectedChoice["4"] = options[4] if options[4] != "D" else '0'
+                # if len(options) >= 6:
+                #     maLength = options[5] if options[5] != "D" else '0'
+                #     selectedChoice["5"] = options[5] if options[5] != "D" else '0'
         else:
             respChartPattern, insideBarToLookback = ConsoleMenuUtility.PKConsoleMenuTools.promptChartPatterns(selectedMenu)
     else:
@@ -157,7 +165,7 @@ def handle_execute_option_7(
         return None, None, None
     
     userPassedArgs.maxdisplayresults = (
-        max(configManager.maxdisplayresults, 2000) 
+        max(configManager.maxdisplayresults, 5000) 
         if respChartPattern in [3, 4, 5, 8, 9] 
         else min(
             configManager.maxdisplayresults,
@@ -175,7 +183,7 @@ def handle_execute_option_7(
     
     # Handle candlestick patterns
     if respChartPattern == 7:
-        maLength = _handle_candlestick_patterns(userPassedArgs, m0, selectedChoice)
+        maLength, insideBarToLookback = _handle_candlestick_patterns(configManager, userPassedArgs, m0, selectedChoice, insideBarToLookback=insideBarToLookback, maLength=maLength)
         if maLength is None:
             return None, None, None
     
@@ -244,7 +252,10 @@ def _configure_vcp_filters(configManager, ConfigManager):
             f"  [+] Range percentage from top: [Recommended: 20] "
             f"(Current: {colorText.FAIL}{configManager.vcpRangePercentageFromTop}{colorText.END}): "
         ) or configManager.vcpRangePercentageFromTop
-        
+        configManager.vcp321RulePullbackPercentage = OutputControls().takeUserInput(
+            f"  [+] Pullback percentage for 3-2-1 rule in VCP. (number)({colorText.GREEN}Optimal = 70{colorText.END}, Current: {colorText.FAIL}{configManager.vcp321RulePullbackPercentage}{colorText.END}) (Set to 0 or 100 to disable): "
+        ) or configManager.vcp321RulePullbackPercentage
+
         configManager.vcpLegsToCheckForConsolidation = OutputControls().takeUserInput(
             f"  [+] Number of consolidation legs [Recommended: 3] "
             f"(Current: {colorText.FAIL}{configManager.vcpLegsToCheckForConsolidation}{colorText.END}): "
@@ -283,9 +294,9 @@ def _configure_super_confluence(options, userPassedArgs, configManager, ConfigMa
         configManager.setConfig(ConfigManager.parser, default=True, showFileCreatedText=False)
 
 
-def _handle_candlestick_patterns(userPassedArgs, m0, selectedChoice):
+def _handle_candlestick_patterns(configManager,userPassedArgs, m0, selectedChoice, insideBarToLookback, maLength='0') -> Tuple[Optional[int], Optional[int]]:
     """Handle candlestick pattern selection"""
-    maLength = "0"
+    # maLength = "0"
     if userPassedArgs is None or userPassedArgs.answerdefault is None:
         m0.renderCandleStickPatterns()
         filterOption = OutputControls().takeUserInput(colorText.FAIL + "  [+] Select option: ") or "0"
@@ -296,15 +307,25 @@ def _handle_candlestick_patterns(userPassedArgs, m0, selectedChoice):
                 "[+] Default is to find dynamically using volatility. Press enter to use default.\n"
                 "[+] Enter number of candles to consider for left cup side formation:"
             )) or "0"
+            insideBarToLookback = str(cupnHandleIndex)
+            configManager.cupAndHandle_20EMARetestOrMomentum = True if "n" not in str(input(
+                        f"  [+] For Cup and Handle pattern, consider it a valid pattern if there is a retest of 20 EMA after the breakout or if there is momentum after breakout? (Y/N, {colorText.GREEN}Recommended :Y{colorText.END}, Current: {colorText.FAIL}{'y' if configManager.cupAndHandle_20EMARetestOrMomentum else 'n'}{colorText.END}): "
+                    ) or ('y' if configManager.cupAndHandle_20EMARetestOrMomentum else 'n')
+                ).lower() else False
+            configManager.setConfig(ConfigManager.parser, default=True, showFileCreatedText=False)
         
         if str(filterOption).upper() not in ["0", "M", cupnHandleIndex]:
             maLength = str(filterOption)
         elif str(filterOption).upper() == "M":
-            return None
+            return None, None
         
         selectedChoice["4"] = filterOption
-    
-    return maLength
+    else:
+        if str(selectedChoice["4"]) != '10':  # 10 is for cup and handle which uses dynamic lookback by default
+            maLength = str(selectedChoice["4"])
+        else:
+            maLength = '0'
+    return maLength, insideBarToLookback
 
 
 def handle_execute_option_8(options: List[str], userPassedArgs) -> Tuple[Optional[int], Optional[int]]:
@@ -339,6 +360,8 @@ def handle_execute_option_9(options: List[str], configManager) -> Optional[float
     volumeRatio = configManager.volumeRatio
     
     if len(options) >= 4:
+        if str(options[3]).upper().startswith("P"):
+            return options[3]
         if str(options[3]).isnumeric():
             volumeRatio = float(options[3])
         elif str(options[3]).upper() == "D":
@@ -438,11 +461,53 @@ def handle_execute_option_30(userPassedArgs, configManager, screener) -> None:
             f"({colorText.GREEN}Optimal:200{colorText.END}, Current={configManager.atrTrailingStopEMAPeriod}):"
         ) or configManager.atrTrailingStopEMAPeriod
         configManager.atrTrailingStopEMAPeriod = atrEma
+
+        atrMinStrength = OutputControls().takeUserInput(
+            f"{colorText.WARN}Enter the ATR Trailing Stop Minimum strength for confirmation "
+            f"({colorText.GREEN}Optimal:2{colorText.END}, Current={configManager.atrTrailingStopMinStrengthForConfirmation}):"
+        ) or configManager.atrTrailingStopMinStrengthForConfirmation
+        configManager.atrTrailingStopMinStrengthForConfirmation = atrMinStrength
+
+        atrMinConfidence = OutputControls().takeUserInput(
+            f"{colorText.WARN}Enter the ATR Trailing Stop Minimum confidence percentage for confirmation "
+            f"({colorText.GREEN}Optimal:60{colorText.END}, Current={configManager.atrTrailingStopMinimumConfidencePercentage}):"
+        ) or configManager.atrTrailingStopMinimumConfidencePercentage
+        configManager.atrTrailingStopMinimumConfidencePercentage = atrMinConfidence
+
+        atrConsecutiveConfirmations = OutputControls().takeUserInput(
+            f"{colorText.WARN}Enter the ATR Trailing Stop Consecutive confirmations bars required for stronger confirmation "
+            f"({colorText.GREEN}Optimal:2{colorText.END}, Current={configManager.atrTrailingStopConsecutiveConfirmationBars}):"
+        ) or configManager.atrTrailingStopConsecutiveConfirmationBars
+        configManager.atrTrailingStopConsecutiveConfirmationBars = atrConsecutiveConfirmations
         
+        atrMinBarsBetweenSignals = OutputControls().takeUserInput(
+            f"{colorText.WARN}Enter the ATR Trailing Stop Minimum bars between signals "
+            f"({colorText.GREEN}Optimal:5 for Buy, 0 for Sell{colorText.END}, Current={configManager.atrTrailingStopMinBarsBetweenSignals}):"
+        ) or configManager.atrTrailingStopMinBarsBetweenSignals
+        configManager.atrTrailingStopMinBarsBetweenSignals = atrMinBarsBetweenSignals
+
+        atrTrailingStopBuyThreshold = OutputControls().takeUserInput(
+            f"{colorText.WARN}Enter the ATR Trailing Stop Buy threshold "
+            f"({colorText.GREEN}Optimal:2{colorText.END}, Current={configManager.atrTrailingStopBuyThreshold}):"
+        ) or configManager.atrTrailingStopBuyThreshold
+        configManager.atrTrailingStopBuyThreshold = atrTrailingStopBuyThreshold
+
+        atrTrailingStopSellThreshold = OutputControls().takeUserInput(
+            f"{colorText.WARN}Enter the ATR Trailing Stop Sell threshold "
+            f"({colorText.GREEN}Optimal:3{colorText.END}, Current={configManager.atrTrailingStopSellThreshold}):"
+        ) or configManager.atrTrailingStopSellThreshold
+        configManager.atrTrailingStopSellThreshold = atrTrailingStopSellThreshold
+
+        atrTrailingStopMinStrengthForConfirmation = OutputControls().takeUserInput(
+            f"{colorText.WARN}Enter the ATR Trailing Stop Minimum strength for confirmation "
+            f"({colorText.GREEN}Optimal:2{colorText.END}, Current={configManager.atrTrailingStopMinStrengthForConfirmation}):"
+        ) or configManager.atrTrailingStopMinStrengthForConfirmation
+        configManager.atrTrailingStopMinStrengthForConfirmation = atrTrailingStopMinStrengthForConfirmation
+
         configManager.setConfig(ConfigManager.parser, default=True, showFileCreatedText=False)
     
     screener.shouldLog = userPassedArgs.log
-    screener.computeBuySellSignals(None)
+    # screener.computeBuySellSignals(None)
 
 
 def handle_execute_option_31(userPassedArgs) -> int:
@@ -481,7 +546,7 @@ def handle_execute_option_33(options: List[str], m2, selectedChoice: Dict[str, s
     selectedChoice["3"] = str(maLength)
     
     if maLength == 3:
-        userPassedArgs.maxdisplayresults = max(100, userPassedArgs.maxdisplayresults or 100) * 20
+        userPassedArgs.maxdisplayresults = max(5000, userPassedArgs.maxdisplayresults or 5000) * 20
     
     return maLength
 

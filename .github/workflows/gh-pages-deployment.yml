@@ -54,6 +54,23 @@ jobs:
         with:
           ref: gh-pages
 
+      # The /scans/ page is authored on main (scans/index.html) while this job
+      # publishes the gh-pages branch, so copy it over before uploading.
+      - name: Checkout scans page from main
+        uses: actions/checkout@v4.2.2
+        with:
+          ref: main
+          path: _main
+          sparse-checkout: scans
+
+      - name: Publish scans page
+        shell: bash
+        run: |
+          rm -rf scans
+          cp -r _main/scans scans
+          rm -rf _main
+          ls -la scans
+
       - name: Set up Python 
         uses: actions/setup-python@v5.3.0
         with:

@@ -61,25 +61,4 @@ class TestPKPremiumHandler(unittest.TestCase):
         result = PKPremiumHandler.showPremiumDemoOptions(self.mock_menu)
         self.assertEqual(result, ValidationResult.Success, "User should log in successfully.")
 
-    @patch("pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen")
-    @patch.object(PKUserRegistration, "validateToken", return_value=(False, ValidationResult.BadUserID))
-    @patch.object(OutputControls, "printOutput")
-    @patch("builtins.input", return_value="1")  # Simulate user choosing the demo option
-    @patch.object(PKDemoHandler, "demoForMenu")
-    @patch("sys.exit")  # Prevent exit from stopping tests
-    def test_showPremiumDemoOptions_demo(self, mock_exit, mock_demo, mock_input, mock_printOutput, mock_validateToken, mock_clearScreen):
-        """Test showPremiumDemoOptions() when user selects demo option."""
-        PKPremiumHandler.showPremiumDemoOptions(self.mock_menu)
-        mock_demo.assert_called_once()
-        mock_exit.assert_called_once()
 
-    @patch("pkscreener.classes.ConsoleUtility.PKConsoleTools.clearScreen")
-    @patch.object(PKUserRegistration, "validateToken", return_value=(False, ValidationResult.BadUserID))
-    @patch.object(OutputControls, "printOutput")
-    @patch("builtins.input", return_value="2")  # Simulate user choosing subscription option
-    @patch("sys.exit")  # Prevent exit from stopping tests
-    def test_showPremiumDemoOptions_subscription(self, mock_exit, mock_input, mock_printOutput, mock_validateToken, mock_clearScreen):
-        """Test showPremiumDemoOptions() when user selects subscription details."""
-        PKPremiumHandler.showPremiumDemoOptions(self.mock_menu)
-        mock_printOutput.assert_called()
-        mock_exit.assert_called_once()

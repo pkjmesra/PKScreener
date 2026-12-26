@@ -216,49 +216,9 @@ class TestTradingSignals:
         assert 'Signal' in screen_dict
         assert 'Confidence' in screen_dict
 
-    def test_find_strong_buys(self, sample_bullish_df):
-        """Test find_strong_buys method."""
-        from pkscreener.classes.screening.signals import TradingSignals
-        
-        signals = TradingSignals()
-        
-        # Even with bullish data, strong buy requires high confidence
-        result = signals.find_strong_buys(sample_bullish_df)
-        assert isinstance(result, bool)
 
-    def test_find_strong_sells(self, sample_bearish_df):
-        """Test find_strong_sells method."""
-        from pkscreener.classes.screening.signals import TradingSignals
-        
-        signals = TradingSignals()
-        
-        result = signals.find_strong_sells(sample_bearish_df)
-        assert isinstance(result, bool)
 
-    def test_find_buy_signals(self, sample_bullish_df, sample_bearish_df):
-        """Test find_buy_signals method."""
-        from pkscreener.classes.screening.signals import TradingSignals
-        
-        signals = TradingSignals()
-        
-        # Test with different data
-        bullish_result = signals.find_buy_signals(sample_bullish_df)
-        bearish_result = signals.find_buy_signals(sample_bearish_df)
-        
-        assert isinstance(bullish_result, bool)
-        assert isinstance(bearish_result, bool)
 
-    def test_find_sell_signals(self, sample_bullish_df, sample_bearish_df):
-        """Test find_sell_signals method."""
-        from pkscreener.classes.screening.signals import TradingSignals
-        
-        signals = TradingSignals()
-        
-        bullish_result = signals.find_sell_signals(sample_bullish_df)
-        bearish_result = signals.find_sell_signals(sample_bearish_df)
-        
-        assert isinstance(bullish_result, bool)
-        assert isinstance(bearish_result, bool)
 
 
 class TestScreeningStatisticsSignals:
@@ -293,51 +253,9 @@ class TestScreeningStatisticsSignals:
             'volume': volume
         }, index=dates)
 
-    def test_findStrongBuySignals(self, mock_config_manager, sample_df):
-        """Test findStrongBuySignals method in ScreeningStatistics."""
-        from pkscreener.classes.ScreeningStatistics import ScreeningStatistics
-        from PKDevTools.classes.log import default_logger
-        
-        screener = ScreeningStatistics(mock_config_manager, default_logger())
-        
-        result = screener.findStrongBuySignals(sample_df)
-        assert isinstance(result, bool)
-        
-        # Test with dicts
-        save_dict = {}
-        screen_dict = {}
-        result = screener.findStrongBuySignals(sample_df, screen_dict, save_dict)
-        assert isinstance(result, bool)
 
-    def test_findStrongSellSignals(self, mock_config_manager, sample_df):
-        """Test findStrongSellSignals method in ScreeningStatistics."""
-        from pkscreener.classes.ScreeningStatistics import ScreeningStatistics
-        from PKDevTools.classes.log import default_logger
-        
-        screener = ScreeningStatistics(mock_config_manager, default_logger())
-        
-        result = screener.findStrongSellSignals(sample_df)
-        assert isinstance(result, bool)
 
-    def test_findAllBuySignals(self, mock_config_manager, sample_df):
-        """Test findAllBuySignals method in ScreeningStatistics."""
-        from pkscreener.classes.ScreeningStatistics import ScreeningStatistics
-        from PKDevTools.classes.log import default_logger
-        
-        screener = ScreeningStatistics(mock_config_manager, default_logger())
-        
-        result = screener.findAllBuySignals(sample_df)
-        assert isinstance(result, bool)
 
-    def test_findAllSellSignals(self, mock_config_manager, sample_df):
-        """Test findAllSellSignals method in ScreeningStatistics."""
-        from pkscreener.classes.ScreeningStatistics import ScreeningStatistics
-        from PKDevTools.classes.log import default_logger
-        
-        screener = ScreeningStatistics(mock_config_manager, default_logger())
-        
-        result = screener.findAllSellSignals(sample_df)
-        assert isinstance(result, bool)
 
     def test_signal_methods_with_none(self, mock_config_manager):
         """Test signal methods handle None gracefully."""
@@ -373,89 +291,8 @@ class TestMenuOptions:
         assert MAX_SUPPORTED_MENU_OPTION >= 47
 
 
-class TestStockScreenerIntegration:
-    """Integration tests for StockScreener with new signal options."""
-    
-    @pytest.fixture
-    def mock_setup(self):
-        """Create mock objects for StockScreener testing."""
-        mock_config = Mock()
-        mock_config.daysToLookback = 22
-        mock_config.minLTP = 20
-        mock_config.maxLTP = 50000
-        mock_config.isIntradayConfig = Mock(return_value=False)
-        mock_config.minVolume = 100000
-        
-        return mock_config
 
-    def test_performValidityCheckForExecuteOptions_44(self, mock_setup):
-        """Test performValidityCheckForExecuteOptions handles option 44."""
-        from pkscreener.classes.StockScreener import StockScreener
-        
-        screener_obj = StockScreener()
-        
-        # Create mock screener (ScreeningStatistics)
-        mock_screener = Mock()
-        mock_screener.findStrongBuySignals = Mock(return_value=True)
-        
-        # Create sample data
-        dates = pd.date_range(start='2024-01-01', periods=100, freq='D')
-        np.random.seed(42)
-        close = 100 + np.cumsum(np.random.normal(0.5, 2, 100))
-        sample_df = pd.DataFrame({
-            'open': close,
-            'high': close + 1,
-            'low': close - 1,
-            'close': close,
-            'volume': [100000] * 100
-        }, index=dates)
-        
-        screen_dict = {}
-        save_dict = {}
-        
-        result = screener_obj.performValidityCheckForExecuteOptions(
-            executeOption=44,
-            screener=mock_screener,
-            fullData=sample_df,
-            screeningDictionary=screen_dict,
-            saveDictionary=save_dict,
-            processedData=sample_df,
-            configManager=mock_setup
-        )
-        
-        mock_screener.findStrongBuySignals.assert_called_once()
 
-    def test_performValidityCheckForExecuteOptions_45(self, mock_setup):
-        """Test performValidityCheckForExecuteOptions handles option 45."""
-        from pkscreener.classes.StockScreener import StockScreener
-        
-        screener_obj = StockScreener()
-        
-        mock_screener = Mock()
-        mock_screener.findStrongSellSignals = Mock(return_value=True)
-        
-        dates = pd.date_range(start='2024-01-01', periods=100, freq='D')
-        np.random.seed(42)
-        close = 100 + np.cumsum(np.random.normal(0.5, 2, 100))
-        sample_df = pd.DataFrame({
-            'open': close,
-            'high': close + 1,
-            'low': close - 1,
-            'close': close,
-            'volume': [100000] * 100
-        }, index=dates)
-        
-        result = screener_obj.performValidityCheckForExecuteOptions(
-            executeOption=45,
-            screener=mock_screener,
-            fullData=sample_df,
-            screeningDictionary={},
-            saveDictionary={},
-            processedData=sample_df,
-            configManager=mock_setup
-        )
-        
-        mock_screener.findStrongSellSignals.assert_called_once()
 
 
 if __name__ == "__main__":

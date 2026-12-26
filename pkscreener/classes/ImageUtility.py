@@ -37,7 +37,7 @@ warnings.simplefilter("ignore", FutureWarning)
 from PIL import Image, ImageDraw, ImageFont
 import PIL.Image
 PIL.Image.MAX_IMAGE_PIXELS = None
-from halo import Halo
+from PKDevTools.classes.PKHalo import PKHalo
 
 from PKDevTools.classes import Archiver
 from PKDevTools.classes.ColorText import colorText
@@ -342,7 +342,7 @@ class PKImageTools:
     # Table to Image Conversion
     # ========================================================================
     
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def tableToImage(
         table,
         styledTable,
@@ -385,6 +385,8 @@ class PKImageTools:
         if "PKDevTools_Default_Log_Level" not in os.environ.keys():
             if "RUNNER" in os.environ.keys() and os.environ["RUNNER"] == "LOCAL_RUN_SCANNER":
                 return
+        else:
+            default_logger().debug("PKImageTools.tableToImage: Starting image generation...")
                 
         warnings.filterwarnings("ignore", category=DeprecationWarning)
         ART_FONT_SIZE = 30
@@ -424,7 +426,7 @@ class PKImageTools:
             )
             im = PKImageTools.addQuickWatermark(
                 im, dimensions.get('xVertical', None),
-                dataSrc="Yahoo!finance; Morningstar, Inc; National Stock Exchange of India Ltd;TradingHours.com;",
+                dataSrc="Zerodha;Morningstar;NNSE;TradingHours;",
                 dataSrcFontSize=ART_FONT_SIZE
             )
             im.save(
@@ -437,7 +439,7 @@ class PKImageTools:
         except KeyboardInterrupt:
             raise KeyboardInterrupt
         except Exception as e:
-            default_logger().debug(e, exc_info=True)
+            default_logger().debug(f"PKImageTools.tableToImage: {e}", exc_info=True)
     
     @staticmethod
     def _calculateImageDimensions(table, styledTable, label, backtestSummary, 
@@ -495,7 +497,7 @@ class PKImageTools:
         )
         
         return {
-            'width': im_width,
+            'width': im_width + 200,
             'height': im_height,
             'startColValue': startColValue,
             'xVertical': startColValue,
@@ -521,13 +523,20 @@ class PKImageTools:
         rowPixelRunValue += dimensions['arttext_height'] + 1
         
         # Draw report title
+        label = label.strip() if label is not None else ""
+        if "Scanners >" in label:
+            scanner_labels = label.split("Scanners >")
+            label_updated = str(scanner_labels[0])
+            if label_updated.strip().endswith("|") and len(scanner_labels) >= 2:
+                label = label_updated + scanner_labels[1]
         reportTitle = f"  [+] As of {PKDateUtilities.currentDateTime().strftime('%d-%m-%y %H.%M.%S')} IST > You chose {label}"
-        draw.text((startColValue, rowPixelRunValue), reportTitle, font=stdfont, fill=menuColor)
+        draw.text((startColValue, rowPixelRunValue), reportTitle, font=stdfont, fill=gridColor)
         rowPixelRunValue += dimensions['label_height'] + 1
         
         # Prepare data frames and labels for rendering
         dfs_to_print = [styledTable, backtestSummary, backtestDetail]
         unstyled_dfs = [table, backtestSummary, backtestDetail]
+
         titleLabels = [
             f"  [+] Scan results for {label} :",
             summaryLabel or "  [+] For chosen scan, summary of correctness from past:",
@@ -550,7 +559,7 @@ class PKImageTools:
             colPixelRunValue = startColValue
             draw.text(
                 (colPixelRunValue, rowPixelRunValue),
-                titleLabels[counter], font=stdfont, fill=menuColor
+                titleLabels[counter], font=stdfont, fill=gridColor
             )
             rowPixelRunValue += dimensions['label_height']
             
@@ -564,7 +573,7 @@ class PKImageTools:
         
         # Draw repo and legend text
         repoText = PKImageTools.getRepoHelpText(table, backtestSummary)
-        draw.text((startColValue, rowPixelRunValue + 1), repoText, font=artfont, fill=menuColor)
+        draw.text((startColValue, rowPixelRunValue + 1), repoText, font=artfont, fill=gridColor)
         rowPixelRunValue += 2 * dimensions['label_height'] + 20
         
         legendText = legendPrefixText + PKImageTools.getLegendHelpText(table, backtestSummary)
@@ -797,12 +806,12 @@ class PKImageTools:
         )
         legendText += (
             "***6.volume***: This shows the relative volume in the most recent trading "
-            "day /today with respect to last 20 trading periods moving average of Volume. "
+            "day /today with respect to the average daily volume of the previous 7 trading sessions. "
             "For example, 8.5x would mean today's volume so far is 8.5 times the average "
-            "volume traded in the last 20 trading sessions. Volume in green means that "
-            "volume for the date so far has been at least 2.5 times more than the average "
-            "volume of last 20 sessions. If the volume is in red, it means the given date's "
-            "volume is less than 2.5 times the avg volume of the last 20 sessions."
+            "volume traded in the previous 7 trading sessions. Volume in green means that "
+            "volume for the date so far has been at least 2.5 times (the configured volume ratio) the average "
+            "volume of the previous 7 sessions. If the volume is in red, it means the given date's "
+            "volume is less than 2.5 times the avg volume of the previous 7 sessions."
             "***7.MA-Signal***: It shows the price trend of the given stock by analyzing "
             "various 50-200 moving/exponential averages crossover strategies. Perform a "
             "Google search for the shown MA-Signals to learn about them more. If it is "

@@ -78,7 +78,7 @@ def aset_output(name, value):
 
 def bset_multiline_output(name, value):
     if "GITHUB_OUTPUT" in os.environ.keys():
-        with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             delimiter = uuid.uuid1()
             print(f"{name}<<{delimiter}", file=fh)
             print(value, file=fh)
@@ -187,16 +187,45 @@ def dget_latest_release_url():
             aset_output("DOWNLOAD_URL", url)
         pass
     aset_output("LAST_RELEASE_VERSION", rel_version)
+    aset_output("VERSION", rel_version)
     return url
 
-def whatsNew():
-    url = "https://raw.githubusercontent.com/pkjmesra/PKScreener/main/pkscreener/release.md"
-    md = requests.get(url,timeout=2)
-    txt = md.text
-    txt = txt.split("New?")[1]
-    txt = txt.split("## Older Releases")[0]
+WHATS_NEW_URL = "https://raw.githubusercontent.com/pkjmesra/PKScreener/main/pkscreener/release.md"
+LOCAL_RELEASE_MD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "pkscreener", "release.md")
+
+def extractWhatsNew(txt):
+    """The "What's New?" section of release.md, or None when the text is not a release.md at all
+    (e.g. a rate-limit/404 body from raw.githubusercontent.com)."""
+    if not txt or "New?" not in txt:
+        return None
+    txt = txt.split("New?", 1)[1].split("## Older Releases")[0]
     txt = txt.replace("* ", "- ").replace("`", "").strip()
-    txt = txt + "\n"
+    return (txt + "\n") if "[" in txt else None
+
+def _fetchWhatsNewText(retries=3):
+    import time
+    for attempt in range(retries):
+        try:
+            md = requests.get(WHATS_NEW_URL, timeout=10)
+            if md.status_code == 200 and extractWhatsNew(md.text) is not None:
+                return md.text
+            print(f"release.md fetch attempt {attempt + 1}/{retries}: HTTP {md.status_code}, no What's New section")
+        except Exception as e:
+            print(f"release.md fetch attempt {attempt + 1}/{retries} failed: {e}")
+        time.sleep(2 * (attempt + 1))
+    # The workflow has this repository checked out (and syncReleaseVersion.py already updated it).
+    try:
+        with open(LOCAL_RELEASE_MD, encoding="utf-8") as fh:
+            print("Using the checked-out pkscreener/release.md")
+            return fh.read()
+    except Exception as e:
+        print(f"Could not read local release.md either: {e}")
+    return ""
+
+def whatsNew():
+    txt = extractWhatsNew(_fetchWhatsNewText())
+    if txt is None:
+        raise SystemExit("Could not find the 'What's New?' section in release.md (remote fetch and local file both failed)")
     bset_multiline_output("WHATS_NEW_IN_THIS_RELEASE",txt)
     return txt
 

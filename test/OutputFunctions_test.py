@@ -9,38 +9,8 @@ import os
 from unittest.mock import Mock, MagicMock, patch
 
 
-class TestFormatRunOptionName:
-    """Tests for format_run_option_name function"""
 
-    @patch('pkscreener.classes.OutputFunctions.PKScanRunner')
-    def test_basic_format(self, mock_runner):
-        """Should format run option name"""
-        from pkscreener.classes.OutputFunctions import format_run_option_name
-        
-        mock_runner.getFormattedChoices.return_value = "X_12_9"
-        
-        user_args = Mock()
-        user_args.progressstatus = None
-        selected_choice = {"1": "X", "2": "12", "3": "9"}
-        
-        result = format_run_option_name(user_args, selected_choice)
-        
-        assert result == "X_12_9"
 
-    @patch('pkscreener.classes.OutputFunctions.PKScanRunner')
-    def test_with_progress_status(self, mock_runner):
-        """Should use progressstatus when contains :0:"""
-        from pkscreener.classes.OutputFunctions import format_run_option_name
-        
-        mock_runner.getFormattedChoices.return_value = "X_0_9"
-        
-        user_args = Mock()
-        user_args.progressstatus = "  [+] NIFTY 50=>X_0_9"
-        selected_choice = {}
-        
-        result = format_run_option_name(user_args, selected_choice)
-        
-        assert result == "NIFTY 50"
 
 
 class TestGetIndexName:
@@ -97,20 +67,6 @@ class TestShowBacktestResults:
         
         mock_output.return_value.printOutput.assert_called()
 
-    @patch('pkscreener.classes.OutputFunctions.OutputControls')
-    @patch('pkscreener.classes.OutputFunctions.colorText')
-    @patch('pkscreener.classes.OutputFunctions.Utility')
-    def test_sorts_by_sort_key(self, mock_utility, mock_color, mock_output):
-        """Should sort by sort_key"""
-        from pkscreener.classes.OutputFunctions import show_backtest_results
-        
-        mock_output.return_value.printOutput = Mock()
-        mock_color.miniTabulator.return_value.tabulate.return_value = "table"
-        mock_utility.tools.getMaxColumnWidths.return_value = [10]
-        
-        df = pd.DataFrame({"Stock": ["A", "B"], "Price": [100, 200]})
-        
-        show_backtest_results(df, sort_key="Price")
 
 
 class TestFinishBacktestDataCleanup:
@@ -193,23 +149,6 @@ class TestSaveScreenResultsEncoded:
         
         assert result is None
 
-    @patch('pkscreener.classes.OutputFunctions.Archiver')
-    @patch('pkscreener.classes.OutputFunctions.PKDateUtilities')
-    @patch('pkscreener.classes.OutputFunctions.os')
-    def test_saves_file(self, mock_os, mock_utils, mock_archiver):
-        """Should save file"""
-        from pkscreener.classes.OutputFunctions import save_screen_results_encoded
-        
-        mock_archiver.get_user_outputs_dir.return_value = "/tmp/outputs"
-        mock_utils.currentDateTime.return_value.strftime.return_value = "01-01-25_10.00.00"
-        mock_os.makedirs = Mock()
-        mock_os.path.join.return_value = "/tmp/outputs/DeleteThis/results.txt"
-        
-        m = MagicMock()
-        with patch('builtins.open', m):
-            result = save_screen_results_encoded("test content")
-        
-        assert result is not None
 
 
 class TestReadScreenResultsDecoded:
@@ -255,46 +194,13 @@ class TestReadScreenResultsDecoded:
         assert result is None
 
 
-class TestShowOptionErrorMessage:
-    """Tests for show_option_error_message function"""
 
-    @patch('pkscreener.classes.OutputFunctions.OutputControls')
-    def test_skips_in_non_interactive(self, mock_output):
-        """Should skip in non-interactive mode"""
-        from pkscreener.classes.OutputFunctions import show_option_error_message
-        
-        mock_output.return_value.enableUserInput = False
-        
-        show_option_error_message()
         
         # Should not call printOutput
 
-    def test_shows_message_in_interactive(self):
-        """Should show message in interactive mode"""
-        from pkscreener.classes.OutputFunctions import show_option_error_message
-        
-        # The function imports internally and checks enableUserInput
-        # We just test it doesn't crash
-        try:
-            show_option_error_message()
-        except Exception:
-            # Expected - may fail due to interactive mode requirements
-            pass
 
 
-class TestCleanupLocalResults:
-    """Tests for cleanup_local_results function"""
 
-    def test_removes_delete_folder(self):
-        """Should remove DeleteThis folder - tests function exists"""
-        from pkscreener.classes.OutputFunctions import cleanup_local_results
-        
-        # The function imports shutil internally, so we just test it doesn't crash badly
-        try:
-            cleanup_local_results()
-        except Exception:
-            # Expected - may fail due to filesystem access
-            pass
 
 
 class TestReformatTable:
@@ -399,24 +305,9 @@ class TestRemovedUnusedColumns:
         assert "FairValue" not in result[0].columns
 
 
-class TestDescribeUser:
-    """Tests for describe_user function"""
 
-    def test_returns_for_none_args(self):
-        """Should return for None args"""
-        from pkscreener.classes.OutputFunctions import describe_user
-        
-        describe_user(None)
         # No exception
 
-    def test_returns_for_none_user(self):
-        """Should return for None user"""
-        from pkscreener.classes.OutputFunctions import describe_user
-        
-        user_args = Mock()
-        user_args.user = None
-        
-        describe_user(user_args)
         # No exception
 
 

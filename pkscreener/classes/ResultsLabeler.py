@@ -464,6 +464,16 @@ def label_data_for_printing_impl(
         return screen_results, save_results
     
     try:
+        for frame in (screen_results, save_results):
+            renames = {}
+            for column in frame.columns:
+                normalized = str(column).strip().lower()
+                if normalized == "volume" and column != "volume":
+                    renames[column] = "volume"
+                if normalized == "time" and column != "Time":
+                    renames[column] = "Time"
+            if renames:
+                frame.rename(columns=renames, inplace=True)
         is_trading = PKDateUtilities.isTradingTime() and not PKDateUtilities.isTodayHoliday()[0]
         is_monitor = user_passed_args is not None and user_passed_args.monitor
         calculate_rsi_intraday = config_manager.calculatersiintraday
@@ -483,38 +493,31 @@ def label_data_for_printing_impl(
         )
         ascending = [False if "RSI" not in menu_choice_hierarchy else True]
         
-        # Override based on execute option
-        if execute_option == 21:
-            if reversal_option in [3, 5, 6, 7]:
-                sort_key = ["MFI"]
-                ascending = [reversal_option in [6, 7]]
-            elif reversal_option in [8, 9]:
-                sort_key = ["FVDiff"]
-                ascending = [reversal_option in [9]]
-        elif execute_option == 7:
-            if reversal_option in [3]:
-                if "SuperConfSort" in save_results.columns:
-                    sort_key = ["SuperConfSort"]
-                    ascending = [False]
-                else:
-                    sort_key = ["volume"]
-                    ascending = [False]
-            elif reversal_option in [4]:
-                if "deviationScore" in save_results.columns:
-                    sort_key = ["deviationScore"]
-                    ascending = [True]
-                else:
-                    sort_key = ["volume"]
-                    ascending = [False]
-        elif execute_option == 23:
-            sort_key = ["bbands_ulr_ratio_max5"] if "bbands_ulr_ratio_max5" in screen_results.columns else ["volume"]
-            ascending = [False]
-        elif execute_option == 27:  # ATR Cross
-            sort_key = ["ATR"] if "ATR" in screen_results.columns else ["volume"]
-            ascending = [False]
-        elif execute_option == 31:  # DEEL Momentum
-            sort_key = ["%Chng"]
-            ascending = [False]
+        sort_key = ["volume"]
+        ascending = [False]
+        if "Score" in save_results.columns:
+            sort_key = ["Score"]
+        else:
+            # Override based on execute option
+            if execute_option == 21:
+                if reversal_option in [3, 5, 6, 7]:
+                    sort_key = ["MFI"]
+                    ascending = [reversal_option in [6, 7]]
+                elif reversal_option in [8, 9]:
+                    sort_key = ["FVDiff"]
+                    ascending = [reversal_option in [9]]
+            elif execute_option == 7:
+                if reversal_option in [3]:
+                    if "SuperConfSort" in save_results.columns:
+                        sort_key = ["SuperConfSort"]
+            elif execute_option == 23:
+                sort_key = ["bbands_ulr_ratio_max5"] if "bbands_ulr_ratio_max5" in screen_results.columns else sort_key
+            elif execute_option == 27:  # ATR Cross
+                sort_key = ["ATR"] if "ATR" in screen_results.columns else sort_key
+            elif execute_option == 30:  # ATR Trailing Stop
+                sort_key = ["Confidence"] if "Confidence" in screen_results.columns else sort_key
+            elif execute_option == 31:  # DEEL Momentum
+                sort_key = ["%Chng"]
         
         # Apply sorting
         try:
@@ -545,6 +548,10 @@ def label_data_for_printing_impl(
             columns_to_be_deleted.extend(["SuperConfSort"])
         if "deviationScore" in save_results.columns:
             columns_to_be_deleted.extend(["deviationScore"])
+        if "Confidence" in save_results.columns:
+            columns_to_be_deleted.extend(["Confidence"])
+        if "Score" in save_results.columns:
+            columns_to_be_deleted.extend(["Score"])
         if (user_passed_args is not None and 
             user_passed_args.options is not None and 
             user_passed_args.options.upper().startswith("C")):
@@ -556,6 +563,7 @@ def label_data_for_printing_impl(
         for column in columns_to_be_deleted:
             if column in save_results.columns:
                 save_results.drop(column, axis=1, inplace=True, errors="ignore")
+            if column in screen_results.columns:
                 screen_results.drop(column, axis=1, inplace=True, errors="ignore")
         
         # Set index
@@ -598,4 +606,10 @@ def label_data_for_printing_impl(
     screen_results.dropna(how="all" if menu_option not in ["F"] else "any", axis=1, inplace=True)
     save_results.dropna(how="all" if menu_option not in ["F"] else "any", axis=1, inplace=True)
     
+    columns_to_be_deleted = []
+    for col in save_results.columns:
+        if col not in screen_results.columns:
+            columns_to_be_deleted.append(col)
+    for col in columns_to_be_deleted:
+        save_results.drop(col, axis=1, inplace=True, errors="ignore")
     return screen_results, save_results

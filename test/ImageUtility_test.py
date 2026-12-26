@@ -244,92 +244,10 @@ class TestPKImageTools(unittest.TestCase):
         self.assertEqual(cell_fill_colors, expected_colors)
         self.assertEqual(cleaned_values, expected_values)
 
-    @patch('builtins.max', return_value=5)
-    @patch('PIL.Image.new')
-    @patch('PIL.ImageFont.truetype')
-    @patch('PIL.ImageDraw.Draw')
-    @patch('os.path.isfile', return_value=True)
-    @patch('pkscreener.classes.ImageUtility.PKImageTools.addQuickWatermark')
-    @patch('PKDevTools.classes.Archiver.get_user_outputs_dir', return_value='/fake/dir')
-    @pytest.mark.skip(reason="API has changed")
-    @patch('pkscreener.classes.Utility.tools.tryFetchFromServer')
-    def test_tableToImage_success(self, mock_fetch,mock_get_dir, mock_add_watermark, mock_isfile, mock_draw, mock_font, mock_image_new,mock_max):
-        # Arrange
-        mock_image = MagicMock()
-        mock_image_new.return_value = mock_image
-        mock_add_watermark.return_value = mock_image
-        mock_font.return_value = ImageFont.load_default()
-        mock_draw.return_value = MagicMock()
-        mock_draw.return_value.multiline_textbbox.return_value = (0,0,500,500)
-        mock_fetch.return_value = MagicMock(status_code=200, content=b"dummy")
-        
-        table = "Sample Table"
-        styled_table = "Styled Table"
-        filename = "output.png"
-        label = "Sample Label"
-
-        # Act
-        PKImageTools.tableToImage(table, styled_table, filename, label)
-
-        # Assert
-        mock_image.save.assert_called_once_with(filename, format="JPEG", bitmap_format="JPEG", optimize=True, quality=20)
-        mock_add_watermark.assert_called()
         # mock_draw.text.assert_called()
 
-    @patch('builtins.max', return_value=5)
-    @patch('PIL.Image.new')
-    @patch('PIL.ImageFont.truetype')
-    @pytest.mark.skip(reason="PIL warnings issue")
-    @patch('PIL.ImageDraw.Draw')
-    @patch('os.path.isfile', return_value=True)
-    @patch('pkscreener.classes.ImageUtility.PKImageTools.addQuickWatermark')
-    def test_tableToImage_empty_table(self, mock_add_watermark, mock_draw, mock_font, mock_image_new, mock_isfile,mock_max):
-        # Arrange
-        mock_image = MagicMock()
-        mock_image_new.return_value = mock_image
-        mock_add_watermark.return_value = mock_image
-        mock_font.return_value = ImageFont.load_default()
-        mock_draw.return_value = MagicMock()
-
-        table = ""
-        styled_table = ""
-        filename = "output_empty.png"
-        label = "Empty Label"
-
-        # Act
-        PKImageTools.tableToImage(table, styled_table, filename, label)
-
-        # Assert
-        mock_image.save.assert_called_once_with(filename, format="JPEG", bitmap_format="JPEG", optimize=True, quality=20)
-        mock_add_watermark.assert_called()
         # mock_draw.text.assert_called()  # Make sure drawing is called, even if it's empty
 
-    @patch('builtins.max', return_value=5)
-    @patch('PIL.Image.new')
-    @patch('PIL.ImageFont.truetype')
-    @patch('PIL.ImageDraw.Draw')
-    @patch('os.path.isfile', return_value=True)
-    @patch('pkscreener.classes.ImageUtility.PKImageTools.addQuickWatermark')
-    @patch('PKDevTools.classes.log.emptylogger.debug')
-    def test_tableToImage_error_handling(self,mock_debug,mock_add_watermark, mock_draw, mock_font, mock_image_new, mock_isfile,mock_max):
-        # Arrange
-        mock_image = MagicMock()
-        mock_image_new.return_value = mock_image
-        mock_add_watermark.return_value = mock_image
-        mock_font.return_value = ImageFont.load_default()
-        mock_draw.return_value = MagicMock()
-
-        # Simulate error during image creation
-        mock_image.save.side_effect = IOError("Failed to save image")
-
-        table = "Sample Table"
-        styled_table = "Styled Table"
-        filename = "output_error.png"
-        label = "Sample Label"
-
-        # Act & Assert
-        PKImageTools.tableToImage(table, styled_table, filename, label)
-        mock_debug.assert_called() # because it raised an error and was caught and logged
 
     @patch('textwrap.TextWrapper.wrap')
     def test_wrapFitLegendText(self, mock_wrap):

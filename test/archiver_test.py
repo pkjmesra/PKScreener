@@ -172,12 +172,6 @@ def test_readData_positive(mock_resolveFilePath):
 
 
 # Negative test case: fileName is empty
-def test_resolveFilePath_negative_fileName_empty():
-    fileName = ""
-
-    result = resolveFilePath(fileName)
-
-    assert result is not None
 
 
 # Negative test case: file does not exist

@@ -10,7 +10,8 @@ This document provides detailed documentation for each scan category and their e
 3. [Index Selection (Level 1)](#index-selection-level-1)
 4. [Scanner Options (Level 2)](#scanner-options-level-2)
 5. [Piped Scanners](#piped-scanners)
-6. [Adding New Scanners](#adding-new-scanners)
+6. [Scan Reports and News Outlook](#scan-reports-and-news-outlook)
+7. [Adding New Scanners](#adding-new-scanners)
 
 ---
 
@@ -272,11 +273,9 @@ Workflow:
 ### Volume Gainers (9)
 **Method**: `ScreeningStatistics.validateVolumeSpread()`
 **Parameter**: volumeRatio (default 2.5)
-**Logic**:
-```python
-# Current volume > volumeRatio * average volume
-# Indicates unusual trading activity
-```
+**Logic**: The latest session's volume is compared with the average volume of the
+previous seven trading sessions. A ratio at or above `volumeRatio` indicates
+unusual trading activity.
 
 ---
 
@@ -480,6 +479,27 @@ Users can define custom pipes using the format:
 ```
 X:12:criteria1:>|X:0:criteria2:>|X:0:criteria3:
 ```
+
+## Scan Reports and News Outlook
+
+Scan reports show the screened technical results in the console and, for
+Telegram-delivered scans, as an image/media group. For non-empty reports, the
+console includes a recent Google News summary, and Telegram attaches a branded,
+sortable HTML news-outlook report covering every symbol in the scan results.
+The report includes up to two headlines per symbol. Headline tone is classified
+as positive, neutral, or negative; it describes headline wording and is not a
+price forecast or investment advice.
+
+News lookups run concurrently with short request timeouts and use a 15-minute
+in-memory cache. If a lookup fails, scan results remain available and the
+outlook marks the affected symbol as unavailable.
+
+The **News Outlook** scan (menu option 51) first runs the selected index's
+volume-gainers scan at a 2.5x volume ratio, then pipes only symbols with the
+chosen positive or negative outlook into `X:0:9:2.5` for the final results.
+Unlike the report addendum, this scan checks every result from the initial
+volume-gainers scan. Telegram receives the outlook links for every matching
+symbol in the final scan results as part of the HTML report attachment.
 
 ---
 

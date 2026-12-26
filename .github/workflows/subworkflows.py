@@ -37,6 +37,22 @@ from PKDevTools.classes import Archiver
 from PKDevTools.classes.PKDateUtilities import PKDateUtilities
 from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher
 
+import importlib.util
+
+
+def _loadOTPMetadata():
+    """Load pkscreener/classes/OTPMetadata.py straight from its path (stdlib only, no package install)."""
+    root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    path = os.path.join(root, "pkscreener", "classes", "OTPMetadata.py")
+    spec = importlib.util.spec_from_file_location("OTPMetadata", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.__file__ = path
+    return module
+
+
+otpMeta = _loadOTPMetadata()
+
 MORNING_ALERT_HOUR = 9
 MORNING_ALERT_MINUTE = 13
 
@@ -242,22 +258,136 @@ if __name__ == '__main__':
             dbManager = DBManager()
             dbManager.resetScannerJobs()
 
+    def metadataPath():
+        return os.path.join(Archiver.get_user_data_dir(), otpMeta.METADATA_FILE)
+
+    def pdfOpensWith(userid, otp):
+        """True if <userid>.pdf already exists and its password is this OTP (never deletes anything)."""
+        try:
+            import pikepdf
+            from PKDevTools.classes.Pikey import PKPikey
+            path = PKPikey.savedFilePath(str(userid))
+            if not os.path.exists(path):
+                return False
+            with pikepdf.Pdf.open(path, password=str(otp)):
+                return True
+        except BaseException:
+            return False
+
+    def pdfHasClaim(userid, otp):
+        """True if <userid>.pdf (opened with this OTP) carries a signed plan claim."""
+        try:
+            from PKDevTools.classes.Pikey import PKPikey
+            return bool(PKPikey.readClaim(str(userid), str(otp)))
+        except BaseException:
+            return False
+
+    def dbUsersOrNone(dbManager):
+        """The users, or None when the database cannot be read (an empty answer is treated as down)."""
+        try:
+            users = dbManager.getUsers()
+        except BaseException as e:
+            print(f"Could not read users: {e}")
+            return None
+        return users if users else None
+
+    def userRow(user):
+        validity = str(user.otpvaliduntil or "").strip()
+        return {"userid": str(user.userid), "model": str(user.subscriptionmodel or "0"),
+                "plan_valid_until": validity if len(validity) > 1 else ""}
+
+    def commitOTPFiles(options, delete):
+        """Commit the PDFs and the metadata; git merges concurrent metadata changes with the merge driver."""
+        otpMeta.ensure_git_merge_driver(os.getcwd(), otpMeta.__file__)
+        tryCommitOutcomes(options=options, pathSpec=f"{os.path.join(Archiver.get_user_data_dir(),'*.pdf')}", delete=delete)
+        tryCommitOutcomes(options=f"{options}-metadata", pathSpec=metadataPath(), delete=False)
+
     def triggerSubscriptionsUpdate():
-        PKUserSusbscriptions.updateSubscriptions()
-        pathSpec = f"{os.path.join(Archiver.get_user_data_dir(),'*.pdf')}"
-        tryCommitOutcomes(options="UpdateSubscriptions",pathSpec=pathSpec,delete=True)
+        """Keep every user's OTP/PDF for as long as otp_metadata.json says it is valid.
+
+        Only users whose record is missing/lapsed (or whose plan changed) get a new OTP and PDF.
+        Paid users whose plan has ended are expired; with the database down no PDF is touched and
+        the records are extended by the window of their plan instead.
+        """
+        now = otpMeta.now_utc()
+        doc = otpMeta.load(metadataPath())
+        dbManager = DBManager()
+        users = dbUsersOrNone(dbManager)
+        rows = [userRow(u) for u in users] if users else []
+        needClaim = otpMeta.claims_enforced()
+        doc, actions = otpMeta.reconcile(rows, doc, db_up=users is not None, now=now, need_claim=needClaim)
+        if users is None:
+            print("Database unavailable: treating otp_metadata.json as the source of truth and extending OTP windows.")
+        byId = {str(u.userid): u for u in (users or [])}
+        for uid, action, model, planEnd in actions:
+            user = byId.get(uid)
+            if action == otpMeta.EXPIRE:
+                from PKDevTools.classes.Pikey import PKPikey
+                PKPikey.removeSavedFile(uid)
+                if user is not None and otpMeta.is_paid_model(model):
+                    # the plan is over: let PKDevTools downgrade the user in the database as well
+                    PKUserSusbscriptions.updateUserSubscription(user, dbManager)
+                print(f"OTP expired for user {uid}; PDF removed")
+            elif action == otpMeta.ISSUE and user is not None:
+                if not planEnd:
+                    planEnd = otpMeta.default_plan_end(model, now)
+                    user.otpvaliduntil = planEnd
+                claim = PKUserSusbscriptions.claimFor(user, dbManager)
+                if needClaim and not claim:
+                    print(f"No signed plan claim for user {uid} (is PK_PLAN_SIGNING_KEY set?); "
+                          "leaving the PDF as it is and retrying on the next run")
+                    continue
+                if pdfOpensWith(uid, user.lastotp) and (not needClaim or pdfHasClaim(uid, user.lastotp)):
+                    print(f"Adopted the existing OTP/PDF of user {uid}")     # no rotation needed
+                elif pdfOpensWith(uid, user.lastotp):
+                    # opens with the OTP the user already has but carries no claim, so consoles reject
+                    # it: rebuild it with the SAME OTP (nothing for the user to do)
+                    if not PKPikey_create(uid, user.lastotp, claim):
+                        print(f"Could not republish the PDF of user {uid}; will retry on the next run")
+                        continue
+                    print(f"Republished the PDF of user {uid} with a plan claim (same OTP)")
+                else:
+                    created, otp = dbManager.refreshOTPForUser(user)
+                    if not created or not PKPikey_create(uid, otp, claim):
+                        print(f"Could not issue OTP for user {uid}; will retry on the next run")
+                        continue
+                doc = otpMeta.upsert(doc, uid, otpMeta.make_entry(model, planEnd, now, claim=bool(claim)))
+                print(f"OTP valid until {doc['users'][uid]['otp_valid_until']} for user {uid}")
+        otpMeta.save(doc, metadataPath())
+        commitOTPFiles("UpdateSubscriptions", delete=True)
+
+    def PKPikey_create(uid, otp, claim=None):
+        from PKDevTools.classes.Pikey import PKPikey
+        if claim:
+            return PKPikey.createFile(str(uid), str(otp), "PKScreener", claim=claim)
+        return PKPikey.createFile(str(uid), str(otp), "PKScreener")
+
+    def recordUserInMetadata(userid, remove=False):
+        """Reflect an explicit add/remove of a subscription in otp_metadata.json."""
+        now = otpMeta.now_utc()
+        doc = otpMeta.load(metadataPath())
+        entry = otpMeta.get_entry(doc, userid)
+        if remove:
+            if entry is not None:
+                doc = otpMeta.upsert(doc, userid, otpMeta.expire_entry(entry, now))
+        else:
+            users = DBManager().getUserByID(userID=int(userid))
+            if users:
+                row = userRow(users[0])
+                doc = otpMeta.upsert(doc, userid, otpMeta.make_entry(row["model"], row["plan_valid_until"], now))   # claim unknown here: the hourly run republishes if needed
+        otpMeta.save(doc, metadataPath())
 
     def triggerAddSubscription():
         PKUserSusbscriptions.updateSubscription(userID=args.userid,subscription=PKUserSusbscriptions.subscriptionModelFromValue(int(float(args.subscriptionvalue))),subValue=int(float(args.subscriptionvalue)))
-        pathSpec = f"{os.path.join(Archiver.get_user_data_dir(),'*.pdf')}"
-        tryCommitOutcomes(options=f"AddSubscriptionFor-{args.userid}",pathSpec=pathSpec,delete=False)
+        recordUserInMetadata(args.userid)
+        commitOTPFiles(f"AddSubscriptionFor-{args.userid}", delete=False)
         print("Added Sub Data")
 
     def triggerRemoveSubscription():
         print("Removing Sub data now")
         PKUserSusbscriptions.updateSubscription(userID=args.userid,subscription=PKSubscriptionModel.No_Subscription)
-        pathSpec = f"{os.path.join(Archiver.get_user_data_dir(),'*.pdf')}"
-        tryCommitOutcomes(options=f"RemoveSubscriptionFor-{args.userid}",pathSpec=pathSpec,delete=True)
+        recordUserInMetadata(args.userid, remove=True)
+        commitOTPFiles(f"RemoveSubscriptionFor-{args.userid}", delete=True)
         print("Removed Sub Data")
 
     if args.updatesubscriptions:
