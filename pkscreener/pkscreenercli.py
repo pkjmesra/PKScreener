@@ -1009,6 +1009,10 @@ class ApplicationRunner:
                     if org_args.exit:
                         sys.exit(0)
         
+        if getattr(self, "_queued_status", False) and self.args is not None:
+            self.args.progressstatus = None     # the P_1_n_idx label belongs to that chain only
+            self._queued_status = False
+
         # Process results
         self._process_results(update_menu_hierarchy, monitor_option_org)
     
@@ -1023,6 +1027,7 @@ class ApplicationRunner:
         if not pending:
             return
         self.args.pending_piped = None
+        self._queued_status = getattr(self.args, "progressstatus", None) is not None   # label set by queue_piped_scan
         # The P menu left its own sub-menus in m1..m4; a scan chain needs the X menus (e.g. the index
         # menu that knows "12"), so let them be loaded afresh.
         try:
@@ -1400,7 +1405,8 @@ def _maybe_start_tui(a):
             pass
         return None
     return tui.start(logs_enabled=bool(a.log or configManager.logsEnabled),
-                     background=getattr(configManager, "consoleBackground", "black"))
+                     background=getattr(configManager, "consoleBackground", "black"),
+                     show_qr=bool(getattr(configManager, "showQrCode", False)))
 
 
 def pkscreenercli():

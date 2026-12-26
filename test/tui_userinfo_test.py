@@ -24,7 +24,7 @@ def _reset_ui():
 
 
 def _ui(w=180, h=50):
-    return PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=w, height=h), use_threads=False)
+    return PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=w, height=h), use_threads=False, show_qr=True)
 
 
 def _plain(ui, w=200, h=60):

@@ -92,7 +92,7 @@ def test_slide_time_window_drives_ui():
 
 
 def _ui():
-    return PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False)
+    return PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False, show_qr=True)
 
 
 def _ask(ui, prompt):
@@ -1002,3 +1002,22 @@ def test_fd_stream_follows_dup2():
     assert os.read(r2, 10) == b"b\n"
     for x in (r1, w1, r2, w2, fd):
         os.close(x)
+
+
+def test_predefined_progress_status_restores_the_p_code():
+    from pkscreener.classes.tui import predefined_progress_status as f
+    assert f("X:12:9:2.5:>|X:0:31:>|X:0:23:>|X:0:27:").startswith("  [+] P_1_1_12 ")
+    assert "P_1_4_1" in f("X:1:9:2.5:>|X:0:27:")
+    assert f("X:12:1") is None
+
+
+def test_scan_code_description_is_memoised():
+    from pkscreener.classes.tui import scandesc
+    assert scandesc.describe("P_1_1_12") is scandesc.describe("P_1_1_12")
+
+
+def test_qr_is_hidden_unless_the_config_flag_is_on():
+    from pkscreener.classes.tui.app import PKTui
+    off = PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False)
+    on = PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False, show_qr=True)
+    assert off.qr_fits() is False and on.qr_fits() is True

@@ -474,6 +474,7 @@ onlystagetwostocks = y
 useema = n
 showunknowntrends = y
 logsenabled = n
+showqrcode = n         # y shows the UPI QR code in the multi-window UI (--tui); default n hides it
 generaltimeout = 2.0
 longtimeout = 4.0
 maxnetworkretrycount = 10

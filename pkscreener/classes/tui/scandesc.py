@@ -121,8 +121,27 @@ def _scan_step(step):
     return out
 
 
+def prewarm():
+    """Import the (large) menu tables now, so the first hover does not stall - slow in a frozen Windows exe."""
+    try:
+        from pkscreener.classes.MenuOptions import INDICES_MAP, level2_X_MenuDict  # noqa: F401
+    except Exception:
+        pass
+
+
+_CACHE = {}
+
+
 def describe(code):
-    """Tooltip text for a scan code, or None when it is not one we understand."""
+    """Tooltip text for a scan code (memoised: hover events arrive on every pointer move)."""
+    if code not in _CACHE:
+        if len(_CACHE) > 512:
+            _CACHE.clear()
+        _CACHE[code] = _describe(code)
+    return _CACHE[code]
+
+
+def _describe(code):
     from pkscreener.classes.MenuOptions import INDICES_MAP, PREDEFINED_SCAN_MENU_TEXTS, PREDEFINED_SCAN_MENU_VALUES
     code = str(code or "").strip().replace(":", "_")
     m = re.fullmatch(r"P_1_(\d+)_(\d+)", code)

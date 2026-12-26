@@ -114,8 +114,9 @@ def _fd_stream(fd):
 
 
 class PKTui:
-    def __init__(self, logs_enabled=False, console=None, key_reader=None, use_threads=True, background="black"):
+    def __init__(self, logs_enabled=False, console=None, key_reader=None, use_threads=True, background="black", show_qr=False):
         self.logs_enabled = logs_enabled
+        self.show_qr = bool(show_qr)    # config flag showQrCode; off by default
         # one buffer per window; "results" is the historical name of the final-results window
         self.cmd = AnsiBuffer(max_lines=2000)
         self.main = AnsiBuffer(max_lines=5000)
@@ -468,6 +469,7 @@ class PKTui:
         os.system = self._system
         self._disable_spinners()
         self._attach_logging()
+        threading.Thread(target=scandesc.prewarm, name="pk-tui-prewarm", daemon=True).start()
 
     def _disable_spinners(self):
         """Halo binds the *original* stdout, which the panels have taken over (on Windows writing to
@@ -651,8 +653,9 @@ class PKTui:
     QR_MIN_BODY = 28    # smaller terminals cannot spare 16 rows for the QR window and still show results
 
     def qr_fits(self):
-        """The UPI QR code is always shown; the Banner window is made tall enough for it (see metrics)."""
-        return True
+        """The UPI QR code is shown only when the ``showQrCode`` config flag is on; the Banner window is then
+        made tall enough for it (see metrics)."""
+        return self.show_qr
 
     BANNER_REFRESH_SECS = float(os.environ.get("PKSCREENER_BANNER_REFRESH", "60"))
     BANNER_ART_EVERY = 5     # every 5th refresh also picks a new random banner art
@@ -1303,11 +1306,11 @@ class PKTui:
             # results get the screen: the banner window is just the banner (art, UPI id, NSE/BSE status,
             # version line) plus its two borders, never shorter than the QR code beside it
             top_h = (self.banner_rows or 10) + 2 + (2 if self.monitor_mode else 0)   # monitor: 2 progress lines
-            if body >= self.QR_MIN_BODY:
+            if self.qr_fits() and body >= self.QR_MIN_BODY:
                 top_h = max(top_h, upiqr.size()[1] + 2)
         if top_h is None:
             top_h = max(12, body - max(10, int(height * 0.48)))
-            if body >= self.QR_MIN_BODY:
+            if self.qr_fits() and body >= self.QR_MIN_BODY:
                 top_h = max(top_h, upiqr.size()[1] + 2)
         top_h = min(max(6, top_h), max(6, body - 6))
         final_h = body - top_h

@@ -177,6 +177,31 @@ def piped_chain_options(command):
     return chain.strip() or None
 
 
+def predefined_progress_status(chain):
+    """``  [+] P_1_<scan>_<index> => Running ...`` when ``chain`` is one of the predefined scans, else None.
+
+    The child-process launch carried this label (``--systemlaunched``), so the result summary said
+    "You chose: P_1_1_12". Run in-process, the chain has no label and the summary would name only its last
+    step (X_0_27); this restores it.
+    """
+    import re
+    try:
+        from pkscreener.classes.MenuOptions import PREDEFINED_SCAN_MENU_VALUES
+        parts = str(chain).split(":")
+        if len(parts) < 2 or not parts[1].isnumeric():
+            return None
+        index = parts[1]
+        wanted = re.sub(r"^X:\d+:", "X:12:", str(chain), count=1)
+        for position, value in enumerate(PREDEFINED_SCAN_MENU_VALUES, start=1):
+            quoted = re.search(r"'([^']+)'", value)
+            if quoted and quoted.group(1) == wanted:
+                code = f"P_1_{position}_{index}"
+                return f"  [+] {code} => Running {code}"
+    except Exception:
+        pass
+    return None
+
+
 def queue_piped_scan(user_args, command):
     """With the multi-window UI active: queue the command's chain for the CLI loop to run in-process.
 
@@ -188,6 +213,9 @@ def queue_piped_scan(user_args, command):
     if chain is None:
         return False
     user_args.pending_piped = chain
+    status = predefined_progress_status(chain)
+    if status:
+        user_args.progressstatus = status
     return True
 
 
