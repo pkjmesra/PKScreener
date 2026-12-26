@@ -535,6 +535,10 @@ ruff check pkscreener test
 
 The main code is under `pkscreener/`, automated tests under `test/`, and user/developer documentation is in [`docs/`](docs/). Useful starting points are the [developer guide](docs/DEVELOPER_GUIDE.md), [architecture](docs/ARCHITECTURE.md), [scan workflows](docs/SCAN_WORKFLOWS.md), and [testing guide](docs/docs/book/src/TESTING.md).
 
+See Developer documentation: https://pkjmesra.github.io/PKScreener/help/
+Instrument data lookup: https://pkjmesra.github.io/PKScreener/
+Scans: https://pkjmesra.github.io/PKScreener/scans/
+
 ### GitHub Actions
 
 **Release version sync:** `w1-workflow-build-matrix.yml` runs [`syncReleaseVersion.py`](.github/workflows/syncReleaseVersion.py), which writes the new version into this README and `pkscreener/release.md` and fails if a download link has another version or names an asset the build matrix does not produce (currently `pkscreenercli.exe`, `_x64.bin`, `_arm64.bin`; macOS = `pip install`). Run `python3 .github/workflows/syncReleaseVersion.py --check` locally. Re-enable the macOS matrix entries and you can link their `.run` files again.
