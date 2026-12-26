@@ -536,7 +536,13 @@ def _issueOtpForUser(user, dbOtp, subsModel, subsValidity, otpInterval, subscrip
             except Exception:
                 dbAvailable = False
             cached = LocalOTPCache().get_cached_user(user.id) or {}
-            deps = OTPIssuer.default_deps(token, issueFreeOtp)
+            def claimFor(userid, model, validity):
+                try:
+                    dbManager = DBManager()
+                except Exception:
+                    dbManager = None
+                return OTPIssuer.plan_claim_for(userid, model, validity, dbManager)
+            deps = OTPIssuer.default_deps(token, issueFreeOtp, claim_for=claimFor)
             otpValue, action = OTPIssuer.resolve_otp(
                 user.id, subsModel, subsValidity, dbOtp, dbAvailable, deps, cached_otp=cached.get("lastotp"))
             logger.info(f"OTP for user {user.id}: {action} (db available: {dbAvailable})")

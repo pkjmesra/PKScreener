@@ -116,6 +116,7 @@ class PKTui:
         # reports the stock universe the first scan started from and the time of the whole chain.
         self._in_pipe, self._pipe_total, self._pipe_t0, self._pipe_stages = False, None, None, 0
         self.banner_text = ""   # copied to the top of the Final Results window
+        self.banner_provider = None   # callable(new_art) -> banner text; set by the app that renders banners
         # user-adjustable layout (None = automatic)
         self.cmd_w_user = None
         self.top_h_user = None
@@ -208,6 +209,7 @@ class PKTui:
         if self._use_threads:
             self._spawn(self._render_loop, "pk-tui-render")
             self._spawn(self._key_loop, "pk-tui-keys")
+            self._spawn(self._banner_loop, "pk-tui-banner")
         atexit.register(self.stop)
         self.mark_dirty()
         return True
@@ -491,9 +493,59 @@ class PKTui:
         self.emit("sync", token)
         return self.router.wait_sync(token, timeout)
 
+    QR_MIN_BODY = 28    # smaller terminals cannot spare 16 rows for the QR window and still show results
+
     def qr_fits(self):
-        """The UPI QR code is never taller than the banner (banner art + status + version lines)."""
-        return bool(self.banner_rows) and upiqr.size()[1] <= self.banner_rows
+        """The UPI QR code is always shown; the Banner window is made tall enough for it (see metrics)."""
+        return True
+
+    BANNER_REFRESH_SECS = float(os.environ.get("PKSCREENER_BANNER_REFRESH", "60"))
+    BANNER_ART_EVERY = 5     # every 5th refresh also picks a new random banner art
+
+    def refresh_banner(self, text):
+        """
+        Re-render the banner at the top of the Banner window in place (market status keeps changing).
+        Same size -> only the lines change, so a window size the user chose stays; a different size
+        (new art) fits the window to the banner again, like any newly rendered banner.
+        """
+        from rich.cells import cell_len
+        from pkscreener.classes.tui.pinning import banner_end, normalised_lines
+        from pkscreener.classes.tui.menu_model import strip_ansi
+        if not text or text == self.banner_text:
+            return False
+        old = self.banner_text
+        new_lines = normalised_lines(text)
+        while new_lines and not strip_ansi(new_lines[-1]).strip():
+            new_lines.pop()
+        count = banner_end(self.main.snapshot(), old)
+        if count:                                           # the old banner is still at the top
+            self.main.replace_head(count, new_lines)
+        old_rows, old_widest = self.banner_rows, max([cell_len(strip_ansi(l)) for l in normalised_lines(old)] + [0])
+        widest = max([cell_len(strip_ansi(l)) for l in new_lines] + [0])
+        if (len(new_lines), widest) == (old_rows, old_widest):
+            self.banner_text = text                         # same footprint: keep the user's sizes
+        else:
+            self.set_banner(text)
+        self.mark_dirty()
+        return True
+
+    def _banner_loop(self):
+        """Every BANNER_REFRESH_SECS ask the provider for a fresh banner (never blocks the UI)."""
+        n = 0
+        waited = 0.0
+        while self._running:
+            time.sleep(0.25)
+            waited += 0.25
+            if waited < self.BANNER_REFRESH_SECS or self._suspended or self.banner_provider is None:
+                continue
+            waited = 0.0
+            n += 1
+            try:
+                text = self.banner_provider(n % self.BANNER_ART_EVERY == 0)
+                if text and self._running:
+                    self.refresh_banner(text)
+            except Exception:
+                pass
 
     def set_banner(self, text):
         """A banner was rendered: remember it (pinned/copied) and fit the Banner window to it."""
@@ -1011,8 +1063,12 @@ class PKTui:
         top_h = self.top_h_user
         if top_h is None and self.results_mode:
             top_h = max(8, (self.banner_rows or 10) + 4)      # banner + borders + 2 progress lines at most
+            if body >= self.QR_MIN_BODY:                      # a slightly taller banner window keeps the whole QR code
+                top_h = max(top_h, upiqr.size()[1] + 2)
         if top_h is None:
             top_h = max(12, body - max(10, int(height * 0.48)))
+            if body >= self.QR_MIN_BODY:
+                top_h = max(top_h, upiqr.size()[1] + 2)
         top_h = min(max(6, top_h), max(6, body - 6))
         final_h = body - top_h
         cmd_w = self.cmd_w_user

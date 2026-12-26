@@ -274,6 +274,14 @@ if __name__ == '__main__':
         except BaseException:
             return False
 
+    def pdfHasClaim(userid, otp):
+        """True if <userid>.pdf (opened with this OTP) carries a signed plan claim."""
+        try:
+            from PKDevTools.classes.Pikey import PKPikey
+            return bool(PKPikey.readClaim(str(userid), str(otp)))
+        except BaseException:
+            return False
+
     def dbUsersOrNone(dbManager):
         """The users, or None when the database cannot be read (an empty answer is treated as down)."""
         try:
@@ -306,7 +314,8 @@ if __name__ == '__main__':
         dbManager = DBManager()
         users = dbUsersOrNone(dbManager)
         rows = [userRow(u) for u in users] if users else []
-        doc, actions = otpMeta.reconcile(rows, doc, db_up=users is not None, now=now)
+        needClaim = otpMeta.claims_enforced()
+        doc, actions = otpMeta.reconcile(rows, doc, db_up=users is not None, now=now, need_claim=needClaim)
         if users is None:
             print("Database unavailable: treating otp_metadata.json as the source of truth and extending OTP windows.")
         byId = {str(u.userid): u for u in (users or [])}
@@ -323,20 +332,34 @@ if __name__ == '__main__':
                 if not planEnd:
                     planEnd = otpMeta.default_plan_end(model, now)
                     user.otpvaliduntil = planEnd
-                if pdfOpensWith(uid, user.lastotp):
+                claim = PKUserSusbscriptions.claimFor(user, dbManager)
+                if needClaim and not claim:
+                    print(f"No signed plan claim for user {uid} (is PK_PLAN_SIGNING_KEY set?); "
+                          "leaving the PDF as it is and retrying on the next run")
+                    continue
+                if pdfOpensWith(uid, user.lastotp) and (not needClaim or pdfHasClaim(uid, user.lastotp)):
                     print(f"Adopted the existing OTP/PDF of user {uid}")     # no rotation needed
+                elif pdfOpensWith(uid, user.lastotp):
+                    # opens with the OTP the user already has but carries no claim, so consoles reject
+                    # it: rebuild it with the SAME OTP (nothing for the user to do)
+                    if not PKPikey_create(uid, user.lastotp, claim):
+                        print(f"Could not republish the PDF of user {uid}; will retry on the next run")
+                        continue
+                    print(f"Republished the PDF of user {uid} with a plan claim (same OTP)")
                 else:
                     created, otp = dbManager.refreshOTPForUser(user)
-                    if not created or not PKPikey_create(uid, otp):
+                    if not created or not PKPikey_create(uid, otp, claim):
                         print(f"Could not issue OTP for user {uid}; will retry on the next run")
                         continue
-                doc = otpMeta.upsert(doc, uid, otpMeta.make_entry(model, planEnd, now))
+                doc = otpMeta.upsert(doc, uid, otpMeta.make_entry(model, planEnd, now, claim=bool(claim)))
                 print(f"OTP valid until {doc['users'][uid]['otp_valid_until']} for user {uid}")
         otpMeta.save(doc, metadataPath())
         commitOTPFiles("UpdateSubscriptions", delete=True)
 
-    def PKPikey_create(uid, otp):
+    def PKPikey_create(uid, otp, claim=None):
         from PKDevTools.classes.Pikey import PKPikey
+        if claim:
+            return PKPikey.createFile(str(uid), str(otp), "PKScreener", claim=claim)
         return PKPikey.createFile(str(uid), str(otp), "PKScreener")
 
     def recordUserInMetadata(userid, remove=False):
@@ -351,7 +374,7 @@ if __name__ == '__main__':
             users = DBManager().getUserByID(userID=int(userid))
             if users:
                 row = userRow(users[0])
-                doc = otpMeta.upsert(doc, userid, otpMeta.make_entry(row["model"], row["plan_valid_until"], now))
+                doc = otpMeta.upsert(doc, userid, otpMeta.make_entry(row["model"], row["plan_valid_until"], now))   # claim unknown here: the hourly run republishes if needed
         otpMeta.save(doc, metadataPath())
 
     def triggerAddSubscription():

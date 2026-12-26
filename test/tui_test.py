@@ -507,7 +507,8 @@ def test_final_window_has_no_banner_and_results_collapse_the_top_windows(monkeyp
     ui.begin_final()
     assert sent == [("clear", "final"), ("phase", "command")] and written == []   # no banner in Final
     m = ui.metrics(180, 48)
-    assert m["top_h"] == 8 < auto and m["final_h"] > m["top_h"]            # results get the screen
+    from pkscreener.classes.tui import upiqr
+    assert m["top_h"] == upiqr.size()[1] + 2 < auto and m["final_h"] > m["top_h"]   # results get the screen, QR kept
     ui.banner_rows = 20
     assert ui.metrics(180, 60)["top_h"] == 24                             # banner + borders + 2 lines
     ui.begin_scan(total=5)
@@ -616,7 +617,8 @@ def test_banner_window_fits_the_banner_and_user_resize_overrides_until_next_bann
     ui = _ui(); ui.active = True; ui.mode = "menu"
     ui.set_banner(BANNER)
     m = ui.metrics(180, 48)
-    qr = 0      # BANNER is shorter than the QR code, which is therefore not shown (never taller than the banner)
+    from pkscreener.classes.tui import upiqr
+    qr = upiqr.size()[0] + 1                       # the UPI QR code always sits at the right of the window
     assert m["main_w"] == len("NIFTY 50 (1 | 2) | SENSEX (3 | 4)") + 4 + qr
     ui.main_w_user = None
     ui.set_banner("X" * 60 + "\nstatus")
@@ -797,20 +799,20 @@ def test_upi_qr_renders_dark_on_light_half_blocks_with_a_quiet_zone():
 TALL_BANNER = "\n".join(f"ART-{i} wide wide wide" for i in range(13)) + "\nPython 3.11 | v1.2\nNIFTY 50 (1 | 2) | SENSEX (3 | 4)"
 
 
-def test_qr_is_never_taller_than_the_banner():
+def test_qr_is_always_shown_and_the_banner_window_grows_to_hold_it():
     from pkscreener.classes.tui import upiqr
     ui = _ui(); ui.active = True; ui.mode = "menu"
-    ui.set_banner(BANNER)                                # 4 rows: shorter than the code -> not shown
-    assert not ui.qr_fits()
-    ui.set_banner(TALL_BANNER)                           # 15 rows >= the code's 14 -> shown
-    assert ui.qr_fits() and upiqr.size()[1] <= ui.banner_rows
+    ui.set_banner(BANNER)                                # a 4-row banner: the code is taller, and still shown
+    assert ui.qr_fits() and ui.main_w_user >= upiqr.size()[0]
+    assert ui.metrics(180, 60)["top_h"] - 2 >= upiqr.size()[1]
     ui.begin_scan(total=1); ui.results_mode = True
     assert ui.metrics(180, 60)["top_h"] - 2 >= upiqr.size()[1]   # collapsed windows still hold all of it
+    assert ui.metrics(180, 28)["top_h"] < upiqr.size()[1] + 2    # too small a terminal: results first
 
 
 def test_banner_window_shows_the_qr_code_when_there_is_room_and_it_survives_scrolling():
     ui = _ui(); ui.active = True; ui.mode = "menu"
-    ui.set_banner(TALL_BANNER)
+    ui.set_banner(BANNER)
     for i in range(40):
         ui.main.write(f"progress line {i}\n")
     out = io.StringIO()
@@ -920,3 +922,45 @@ def test_wincheck_capture_passes_here():
     wincheck.check_capture(mode="pipe")
     bad = [r for r in wincheck.RESULTS if r[1] != "PASS"]
     assert not bad, bad
+
+
+# ------------------------------------------------------------------ banner refresh
+def test_replace_head_keeps_the_cursor_below_the_banner_consistent():
+    from pkscreener.classes.tui.ansi_buffer import AnsiBuffer
+    buf = AnsiBuffer()
+    buf.write("A\nB\nstatus1\nprogress 1\nprogress 2")
+    buf.replace_head(3, ["A", "B", "status2", "extra"])      # the banner grew by one line
+    buf.write("\x1b[1A\x1b[2K\rrewritten")                 # progress bar repaint of 'progress 1'
+    assert buf.snapshot() == ["A", "B", "status2", "extra", "rewritten", "progress 2"]
+
+
+def test_refresh_banner_updates_in_place_and_keeps_user_sizes_when_the_footprint_is_unchanged():
+    ui = _ui(); ui.active = True; ui.mode = "menu"
+    old = "ART-1\nART-2\nNSE open | BSE open"
+    ui.set_banner(old)
+    ui.main.write(old + "\nprogress line\n")
+    ui.main_w_user = 70                                    # user resized the window
+    assert ui.refresh_banner("ART-1\nART-2\nNSE open | BSE clos")
+    snap = [l.rstrip() for l in ui.main.snapshot()]
+    assert snap[:4] == ["ART-1", "ART-2", "NSE open | BSE clos", "progress line"]
+    assert ui.main_w_user == 70 and ui.banner_text.endswith("BSE clos")
+    assert not ui.refresh_banner(ui.banner_text)           # nothing changed: nothing to do
+    assert ui.refresh_banner("A much wider banner art line here\nART-2\nstatus")   # new art refits
+    assert ui.main_w_user != 70
+
+
+def test_banner_loop_calls_the_provider_periodically(monkeypatch):
+    ui = _ui(); ui.active = True
+    ui.set_banner("ART\nstatus 0")
+    calls = []
+
+    def provider(new_art):
+        calls.append(new_art)
+        ui._running = len(calls) < 4
+        return f"ART\nstatus {len(calls)}"
+    ui.banner_provider = provider
+    ui.BANNER_REFRESH_SECS = 0.0
+    ui._running = True
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    ui._banner_loop()
+    assert calls == [False] * 4 and ui.banner_text == "ART\nstatus 3"   # the 4th call came as it stopped

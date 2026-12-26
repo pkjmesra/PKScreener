@@ -58,6 +58,19 @@ class PKConsoleTools:
     # ========================================================================
     
     @staticmethod
+    def _tui_banner_provider(art_text):
+        """Banner source for the multi-window UI's periodic refresh: fresh market status, and every
+        few refreshes a new random art. Runs in the UI's own thread; never prints."""
+        state = {"art": art_text}
+
+        def provider(new_art=False):
+            if new_art:
+                state["art"] = getArtText()
+            text = colorText.GREEN + f"{state['art']}\n" + colorText.END + f"{marketStatus()}"
+            return text.encode('utf-8').decode(STD_ENCODING)
+        return provider
+
+    @staticmethod
     def clearScreen(userArgs=None, clearAlways=False, forceTop=False):
         """
         Clear the console screen and optionally display the application header.
@@ -84,8 +97,10 @@ class PKConsoleTools:
                 tui.clear("cmd")
                 tui.clear("main")
                 try:
-                    art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
+                    art_text = getArtText()
+                    art = colorText.GREEN + f"{art_text}\n" + colorText.END + f"{marketStatus()}"
                     tui.get_ui().set_banner(art.encode('utf-8').decode(STD_ENCODING))
+                    tui.get_ui().banner_provider = PKConsoleTools._tui_banner_provider(art_text)
                     with tui.channel("main"):
                         OutputControls().printOutput(art.encode('utf-8').decode(STD_ENCODING),
                                                      enableMultipleLineOutput=True)

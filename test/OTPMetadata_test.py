@@ -239,8 +239,9 @@ def test_commit_remote_gives_up_without_overwriting_when_the_remote_is_unreadabl
 
 # ------------------------------------------------------------------ the bot's OTP resolution
 class _Deps:
-    def __init__(self, doc=None, publish=True, save=True, free_otp=111111):
+    def __init__(self, doc=None, publish=True, save=True, free_otp=111111, enforced=False):
         self.doc, self.publish, self.save, self.free_otp = doc or m.empty_document(), publish, save, free_otp
+        self.enforced = enforced
         self.saved, self.published, self.free_calls = [], [], 0
 
     def as_dict(self):
@@ -248,14 +249,15 @@ class _Deps:
             self.saved.append((uid, entry))
             return self.save
 
-        def pub(uid, otp):
+        def pub(uid, otp, model=None, plan_valid_until=None):
             self.published.append((uid, otp))
             return self.publish
 
         def free():
             self.free_calls += 1
             return self.free_otp
-        return {"load_metadata": lambda: self.doc, "save_metadata": save, "publish_pdf": pub, "issue_free_otp": free}
+        return {"load_metadata": lambda: self.doc, "save_metadata": save, "publish_pdf": pub, "issue_free_otp": free,
+                "claims_enforced": lambda: self.enforced}
 
 
 def test_paid_user_with_a_valid_record_gets_the_same_otp_and_nothing_is_published():
@@ -345,3 +347,44 @@ def test_real_git_rebase_merges_concurrent_metadata_changes_automatically(tmp_pa
     git("commit", "-am", "b", cwd=b)
     git("pull", "--rebase", "origin", "SubData", cwd=b)
     assert set(m.load(str(b / path))["users"]) == {"1", "2", "3"}
+
+
+# ------------------------------------------------------------------ signed plan claims
+def test_record_without_a_claim_is_not_kept_while_claims_are_enforced():
+    entry = m.make_entry(WEEKLY, "2027-01-30", NOW)                         # published before claims existed
+    assert m.decide(entry, WEEKLY, "2027-01-30", NOW) == m.KEEP
+    assert m.decide(entry, WEEKLY, "2027-01-30", NOW, need_claim=True) == m.ISSUE
+    with_claim = m.make_entry(WEEKLY, "2027-01-30", NOW, claim=True)
+    assert with_claim["claim"] == "1" and m.decide(with_claim, WEEKLY, "2027-01-30", NOW, need_claim=True) == m.KEEP
+
+
+def test_reconcile_reissues_claimless_records_only_when_claims_are_enforced():
+    doc = _doc(**{"7": m.make_entry(WEEKLY, "2027-01-30", NOW)})
+    rows = [{"userid": "7", "model": WEEKLY, "plan_valid_until": "2027-01-30"}]
+    assert m.reconcile(rows, doc, True, NOW)[1] == []
+    assert [a[:2] for a in m.reconcile(rows, doc, True, NOW, need_claim=True)[1]] == [("7", m.ISSUE)]
+
+
+def test_bot_republishes_a_claimless_pdf_with_the_same_otp_and_records_the_claim():
+    d = _Deps(_doc(**{"7": m.make_entry(WEEKLY, "2027-01-30", NOW)}), enforced=True)
+    assert issuer.resolve_otp(7, WEEKLY, "2027-01-30", "424242", True, d.as_dict(), now=NOW) == ("424242", issuer.ISSUED)
+    assert d.published == [(7, "424242")] and d.saved[0][1]["claim"] == "1"
+    d2 = _Deps(_doc(**{"7": m.make_entry(WEEKLY, "2027-01-30", NOW, claim=True)}), enforced=True)
+    assert issuer.resolve_otp(7, WEEKLY, "2027-01-30", "424242", True, d2.as_dict(), now=NOW) == ("424242", issuer.REUSED)
+    assert d2.published == []
+
+
+def test_default_publish_refuses_a_claimless_pdf_while_claims_are_enforced(monkeypatch):
+    import sys, types
+    created = []
+    fake_pk = types.SimpleNamespace(PKPikey=types.SimpleNamespace(
+        createFile=lambda *a, **k: created.append((a, k)) or True, savedFilePath=lambda u: "/nonexistent"))
+    monkeypatch.setitem(sys.modules, "PKDevTools.classes.Pikey", fake_pk)
+    monkeypatch.setitem(sys.modules, "PKDevTools.classes.Committer", types.SimpleNamespace(
+        SafeGitHubCommitter=lambda *a, **k: types.SimpleNamespace(commit_large_binary_file=lambda **kw: {"success": True})))
+    monkeypatch.setattr(m, "claims_enforced", lambda: True)
+    publish = issuer.default_deps("tok", lambda: 1, claim_for=lambda *a: None)["publish_pdf"]
+    assert publish(7, "424242", WEEKLY, "2027-01-30") is False and created == []      # no claim -> nothing published
+    publish = issuer.default_deps("tok", lambda: 1, claim_for=lambda *a: "TOKEN")["publish_pdf"]
+    assert publish(7, "424242", WEEKLY, "2027-01-30") is True
+    assert created[0][1] == {"claim": "TOKEN"}                                          # the claim is embedded

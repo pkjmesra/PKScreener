@@ -39,11 +39,15 @@ def resolve_otp(userid, model, plan_valid_until, db_otp, db_available, deps, cac
     ``deps`` supplies:
       ``load_metadata()``              -> current metadata document (remote, else last known copy)
       ``save_metadata(userid, entry)`` -> True once the record is committed (merged with remote)
-      ``publish_pdf(userid, otp)``     -> True once ``<userid>.pdf`` (password = otp) is on SubData
+      ``publish_pdf(userid, otp, model, plan_valid_until)``
+                                       -> True once ``<userid>.pdf`` (password = otp) is on SubData,
+                                          carrying a signed plan claim where consoles require one
+      ``claims_enforced()`` (optional) -> True when a PDF without a claim is rejected by consoles
       ``issue_free_otp()``             -> OTP (0 on failure) for a PDF built and published by the
                                           emergency path, used for free users
     """
     now = now or meta.now_utc()
+    need_claim = bool(deps.get("claims_enforced", lambda: False)())
     doc = deps["load_metadata"]()
     entry = meta.get_entry(doc, userid)
 
@@ -67,12 +71,12 @@ def resolve_otp(userid, model, plan_valid_until, db_otp, db_available, deps, cac
         return otp, FREE_ISSUED if plan_model == "0" else ISSUED
 
     if meta.decide(None, model, plan_valid_until, now) == meta.ISSUE:     # an active paid plan
-        if meta.decide(entry, model, plan_valid_until, now) == meta.KEEP and _ok(db_otp):
+        if meta.decide(entry, model, plan_valid_until, now, need_claim=need_claim) == meta.KEEP and _ok(db_otp):
             return db_otp, REUSED          # same OTP, same PDF: nothing to publish
-        if not _ok(db_otp) or not deps["publish_pdf"](userid, db_otp):
+        if not _ok(db_otp) or not deps["publish_pdf"](userid, db_otp, model, plan_valid_until):
             return 0, FAILED
         # The PDF is only safe while its record exists: without one the workflow would rotate the OTP.
-        if not deps["save_metadata"](userid, meta.make_entry(model, plan_valid_until, now)):
+        if not deps["save_metadata"](userid, meta.make_entry(model, plan_valid_until, now, claim=need_claim)):
             return 0, FAILED
         return db_otp, ISSUED
 
@@ -92,8 +96,12 @@ def _ok(otp):
 
 
 # --------------------------------------------------------------------------- real dependencies
-def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", branch="SubData"):
-    """Wire ``resolve_otp`` to GitHub: metadata via the contents API, PDFs via the SafeGitHubCommitter."""
+def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", branch="SubData", claim_for=None):
+    """Wire ``resolve_otp`` to GitHub: metadata via the contents API, PDFs via the SafeGitHubCommitter.
+
+    ``claim_for(userid, model, plan_valid_until)`` returns the signed plan claim to embed in the PDF
+    (None without a signing key). While consoles enforce claims a PDF without one is never published:
+    it would open with the OTP and still be refused at login."""
     last = {"doc": None}
 
     def load_metadata():
@@ -111,10 +119,21 @@ def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", bra
             last["doc"] = merged
         return ok
 
-    def publish_pdf(userid, otp):
+    def publish_pdf(userid, otp, model="0", plan_valid_until=""):
         from PKDevTools.classes.Committer import SafeGitHubCommitter
         from PKDevTools.classes.Pikey import PKPikey
-        if not PKPikey.createFile(str(userid), str(otp), str(userid)):
+        claim = None
+        try:
+            claim = claim_for(userid, model, plan_valid_until) if claim_for else None
+        except Exception:
+            claim = None
+        if claim is None and meta.claims_enforced():
+            print(f"[OTP] No signed plan claim for user {userid} (is PK_PLAN_SIGNING_KEY set?): "
+                  "not publishing a PDF that consoles would reject.")
+            return False
+        created = (PKPikey.createFile(str(userid), str(otp), str(userid), claim=claim) if claim
+                   else PKPikey.createFile(str(userid), str(otp), str(userid)))
+        if not created:
             return False
         path = PKPikey.savedFilePath(str(userid))
         res = SafeGitHubCommitter(token, owner).commit_large_binary_file(
@@ -123,4 +142,25 @@ def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", bra
         return bool(res.get("success"))
 
     return {"load_metadata": load_metadata, "save_metadata": save_metadata,
-            "publish_pdf": publish_pdf, "issue_free_otp": issue_free_otp}
+            "publish_pdf": publish_pdf, "issue_free_otp": issue_free_otp,
+            "claims_enforced": meta.claims_enforced}
+
+
+def plan_claim_for(userid, model, plan_valid_until, db_manager=None):
+    """Signed PlanClaim token for a paid user (None when PKDevTools cannot sign: no key / older version)."""
+    try:
+        from types import SimpleNamespace
+        from PKDevTools.classes import PlanClaim
+        from PKDevTools.classes.UserSubscriptions import PKUserSusbscriptions
+    except Exception:
+        return None
+    validity = str(plan_valid_until or "")[:10] or meta.default_plan_end(model)   # claims carry YYYY-MM-DD
+    user = SimpleNamespace(userid=userid, subscriptionmodel=model, otpvaliduntil=validity)
+    token = PKUserSusbscriptions.claimFor(user, db_manager)
+    if token:
+        return token
+    try:   # e.g. the database is down so the user's alert jobs cannot be read: sign without them
+        name = PKUserSusbscriptions().subscriptionValueKeyPairs.get(str(int(float(str(model)))), "")
+        return PlanClaim.issue(userid, int(float(str(model))), validity, [], plan=name)
+    except Exception:
+        return None

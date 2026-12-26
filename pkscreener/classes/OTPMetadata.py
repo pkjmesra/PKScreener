@@ -166,14 +166,29 @@ def _model_str(model):
         return "0"
 
 
-def make_entry(model, plan_valid_until=None, now=None, source="db"):
-    """A fresh record for an OTP that is being issued right now."""
+def claims_enforced():
+    """True when consoles reject a PDF without a signed plan claim (PKDevTools with PlanClaim and a public key).
+
+    Such a console shows "plan claim MISSING" for a PDF that merely opens with the OTP, so every PDF
+    published while this is true must carry a claim (see ``make_entry(claim=True)``)."""
+    try:
+        from PKDevTools.classes import PlanClaim
+        return bool(PlanClaim.publicKey())
+    except Exception:
+        return False
+
+
+def make_entry(model, plan_valid_until=None, now=None, source="db", claim=False):
+    """A fresh record for an OTP that is being issued right now.
+
+    ``claim`` records that the published PDF carries a signed plan claim; a record without it
+    is not trusted while claims are enforced (the PDF is republished with a claim, same OTP)."""
     now = _aware(now or now_utc())
     plan, _ = plan_for_model(model)
     until = otp_window_end(model, plan_valid_until, now)
     if plan != FREE and from_iso(plan_valid_until) is not None and from_iso(plan_valid_until) <= now:
         plan = FREE
-    return {
+    entry = {
         "plan": plan,
         "model": _model_str(model),
         "plan_valid_until": to_iso(from_iso(plan_valid_until)) if from_iso(plan_valid_until) else "",
@@ -182,6 +197,9 @@ def make_entry(model, plan_valid_until=None, now=None, source="db"):
         "source": source,
         "updated_at": to_iso(now),
     }
+    if claim:
+        entry["claim"] = "1"
+    return entry
 
 
 def get_entry(doc, userid):
@@ -274,7 +292,7 @@ def extend_while_db_unavailable(doc, now=None):
 KEEP, ISSUE, EXPIRE = "keep", "issue", "expire"
 
 
-def decide(entry, model, plan_valid_until, now=None):
+def decide(entry, model, plan_valid_until, now=None, need_claim=False):
     """What to do with a user's OTP/PDF, given their record and what the database says.
 
     * ``keep``   - leave the PDF (and the OTP behind it) exactly as it is
@@ -283,6 +301,8 @@ def decide(entry, model, plan_valid_until, now=None):
 
     A paid plan that the database says is active keeps its OTP for the whole window recorded in
     its metadata; a plan that has ended is expired at once, even if the window had time left.
+    With ``need_claim`` a record whose PDF is not known to carry a signed plan claim is not kept:
+    it is issued again (the caller republishes the PDF, normally with the same OTP).
     """
     now = _aware(now or now_utc())
     paid_now = is_paid_model(model)
@@ -290,6 +310,8 @@ def decide(entry, model, plan_valid_until, now=None):
     plan_ok = paid_now and (end is None or end > now)
     if plan_ok:
         if otp_valid(entry, now) and plan_active(entry, now) and str((entry or {}).get("model")) == str(_model_str(model)):
+            if need_claim and str((entry or {}).get("claim")) != "1":
+                return ISSUE
             return KEEP
         return ISSUE
     # free, no plan, or a plan that has ended
@@ -307,7 +329,7 @@ def default_plan_end(model, now=None):
     return (_aware(now or now_utc()).astimezone(IST) + datetime.timedelta(days=days)).strftime("%Y-%m-%d")
 
 
-def reconcile(users, doc, db_up, now=None):
+def reconcile(users, doc, db_up, now=None, need_claim=False):
     """Work out what the Sub Data workflow must do.
 
     ``users`` is a list of dicts with ``userid``, ``model`` and ``plan_valid_until`` as the database
@@ -333,7 +355,7 @@ def reconcile(users, doc, db_up, now=None):
             continue
         seen.add(uid)
         entry = doc["users"].get(uid)
-        action = decide(entry, row.get("model"), row.get("plan_valid_until"), now)
+        action = decide(entry, row.get("model"), row.get("plan_valid_until"), now, need_claim=need_claim)
         if action == EXPIRE:
             if entry is not None and (otp_valid(entry, now) or entry.get("plan", FREE) != FREE):
                 doc["users"][uid] = expire_entry(entry, now)

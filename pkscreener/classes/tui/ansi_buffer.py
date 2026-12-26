@@ -85,6 +85,24 @@ class AnsiBuffer:
         with self._lock:
             return len(self._lines)
 
+    def replace_head(self, count, new_lines):
+        """
+        Replace the first ``count`` lines in place (used to refresh a banner that sits at the top
+        while output keeps arriving below it). The write cursor and pending erase "holes" are
+        shifted by the size difference so a live progress bar below keeps repainting correctly.
+        """
+        with self._lock:
+            count = max(0, min(count, len(self._lines)))
+            delta = len(new_lines) - count
+            self._lines[:count] = list(new_lines)
+            if self._row >= count:
+                self._row += delta
+            else:
+                self._row = min(self._row, max(0, len(new_lines) - 1))
+            self._holes = {r + delta for r in self._holes if r >= count}
+            self._stable = None
+            self.version += 1
+
     # ---------------------------------------------------------------- writing
     def write(self, data):
         if not data:
