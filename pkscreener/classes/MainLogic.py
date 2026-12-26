@@ -536,7 +536,7 @@ def _queue_download_in_window(userPassedArgs, configManager, intraday) -> bool:
         return False
     OutputControls().printOutput(
         f"{colorText.GREEN}  [+] Downloading {'intraday' if intraday else 'daily'} OHLC data in this window. "
-        f"Progress is in Banner & Progress; Ctrl+C stops it.{colorText.END}")
+        f"Progress is in the PKScreener Progress window; Ctrl+C stops it.{colorText.END}")
     return True
 
 

@@ -18,6 +18,7 @@ STD_ERROR_HANDLE = -12
 ENABLE_PROCESSED_INPUT = 0x0001
 ENABLE_QUICK_EDIT_MODE = 0x0040
 ENABLE_EXTENDED_FLAGS = 0x0080
+ENABLE_MOUSE_INPUT = 0x0010
 ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
 ENABLE_PROCESSED_OUTPUT = 0x0001
 ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
@@ -69,7 +70,7 @@ def enable_vt():  # pragma: no cover - windows only
         state = {"in": old_in, "out": old_out, "cp": k32.GetConsoleOutputCP(), "hin": hin, "hout": hout}
         if not k32.SetConsoleMode(hout, old_out | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING):
             return False, None
-        new_in = (old_in | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS) & ~ENABLE_QUICK_EDIT_MODE
+        new_in = (old_in | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT) & ~ENABLE_QUICK_EDIT_MODE
         state["vt_in"] = bool(k32.SetConsoleMode(hin, new_in))   # False: keys fall back to msvcrt codes
         k32.SetConsoleOutputCP(CP_UTF8)
         return True, state

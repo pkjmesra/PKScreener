@@ -248,7 +248,7 @@ P\/_/      \/_/      \_\_\_____\/  \/____________\/_/    \_\ /__________\/______
 """
 
 
-def getArtText() -> str:
+def getArtText(compact=False) -> str:
     """
     Retrieve a randomly selected ASCII art banner with system information and version.
     
@@ -266,6 +266,9 @@ def getArtText() -> str:
     4. Art texts other than the ones listed in this file should be avoided,
        even though the source is released under MIT license.
     
+    Args:
+        compact (bool): True returns the shortest art (``artText_Standard``) instead of a random one.
+
     Returns:
         str: A formatted string containing:
             - Randomly selected ASCII art banner
@@ -289,6 +292,14 @@ def getArtText() -> str:
     # See the terms of usage of these art texts at the top of this file
     # under comments section.
     
+    if compact:
+        # The shortest listed art (5 rows, UPI id and flag included as-is): used while results are on
+        # screen so the Final Results window gets the height. Same version/system suffix.
+        from PKDevTools.classes.System import PKSystem
+        from pkscreener.classes import VERSION
+        sysName, _, _, _, _ = PKSystem.get_platform()
+        return f"{artText_Standard}{sysName} | v{VERSION}"
+
     # Collection of all available ASCII art banners
     artTexts = [
         artText_ansiRegular,

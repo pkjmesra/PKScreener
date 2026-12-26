@@ -1648,6 +1648,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 PKAnalyticsService().send_event(f"{menuOption}_{indexOption}_{executeOption}")
                 if len(runOptionName) > 0:
                     PKAnalyticsService().send_event(runOptionName)
+                    PKAnalyticsService().scan_requested(runOptionName, menuChoiceHierarchy)
                 if menuOption in ["F"]:
                     if "^NSEI" in listStockCodes:
                         listStockCodes.remove("^NSEI")
@@ -3664,6 +3665,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         "result_count": final_count,
         "duration": round(time.time() - start_time, 2)
     })
+    PKAnalyticsService().scan_finished(final_count)
     pngName = f'PKS_{"IA_" if userPassedArgs is not None and userPassedArgs.runintradayanalysis else ""}{runOptionName}_{PKDateUtilities.currentDateTime().strftime("%d-%m-%y_%H.%M.%S")}'
     pngExtension = ".png"
     eligible = is_token_telegram_configured()
@@ -4325,6 +4327,7 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
                 backtest_df = processResults(menuOption, backtestPeriod, result, lstscreen, lstsave, result_df)
                 if len(lstscreen) > _before and menuOption in ["X", "F", "B", "G", "C"]:
                     pktui.jit_result(lstscreen[-1], len(lstscreen))  # live, one-by-one results window
+                    PKAnalyticsService().scan_first_result(len(lstscreen))   # time to the first live result (once per scan)
                 progressbar()
                 progressbar.text(
                     colorText.GREEN

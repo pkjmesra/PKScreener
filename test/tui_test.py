@@ -614,7 +614,7 @@ def test_pins_fall_back_when_the_window_is_too_small():
     assert out[0].startswith("P---K") and st.total > 8      # only the column header is pinned
 
 
-def test_banner_window_fits_the_banner_and_user_resize_overrides_until_next_banner():
+def test_banner_window_fits_the_banner_and_a_user_resize_wins_over_every_later_banner():
     ui = _ui(); ui.active = True; ui.mode = "menu"
     ui.set_banner(BANNER)
     m = ui.metrics(180, 48)
@@ -627,8 +627,9 @@ def test_banner_window_fits_the_banner_and_user_resize_overrides_until_next_bann
     ui.handle_key("F2"); ui._geom = ui.metrics(180, 48)
     ui.handle_key("MRIGHT")                       # the user resizes: their size wins
     assert ui.main_w_user is None
-    ui.set_banner(BANNER)                         # a new banner is rendered: fit again
-    assert ui.main_w_user == len("NIFTY 50 (1 | 2) | SENSEX (3 | 4)") + 4 + qr
+    frac = ui.main_frac
+    ui.set_banner(BANNER)                         # a new banner is rendered: the user's size is kept
+    assert ui.main_w_user is None and ui.main_user_sized and ui.main_frac == frac
 
 
 def test_scan_summary_reports_progress_and_metrics():

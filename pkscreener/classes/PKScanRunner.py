@@ -41,7 +41,7 @@ from PKDevTools.classes.multiprocessing_logging import LogQueueReader
 from PKDevTools.classes.SuppressOutput import SuppressOutput
 from PKDevTools.classes.FunctionTimeouts import exit_after
 
-from pkscreener.classes.PKAnalytics import AnalyticsCategory, track_event, track_performance
+from pkscreener.classes.PKAnalytics import AnalyticsCategory, track_event, track_performance, report_error
 from pkscreener.classes.StockScreener import StockScreener
 from pkscreener.classes.CandlePatterns import CandlePatterns
 from pkscreener.classes.ConfigManager import parser, tools
@@ -777,6 +777,7 @@ class PKScanRunner:
                     future.result()  # This will raise any exception that occurred
                 except Exception as e:
                     default_logger().debug(f"Error starting worker: {e}", exc_info=True)
+                    report_error("PKScanRunner.startWorkersParallel", exc=e)
         
         # elapsed = time.time() - start_time
         # OutputControls().printOutput(f"Started all {total_workers} workers in {elapsed:.2f}s")
@@ -799,6 +800,7 @@ class PKScanRunner:
             except Exception as e:
                 default_logger().debug(f"Worker start attempt {attempt}/{attempts} failed: {e}")
                 if attempt == attempts:
+                    report_error("PKScanRunner._startWorkerWithRetry", exc=e, context=f"after {attempts} attempts")
                     raise
                 time.sleep(delay * attempt)
 

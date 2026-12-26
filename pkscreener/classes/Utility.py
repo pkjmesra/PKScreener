@@ -281,6 +281,12 @@ class tools:
                 default_logger().debug(f"Fetching cache file: {cache_file} from fallback directory, status code: {resp.status_code}, file size: {filesize}")
         if (resp is None or (resp is not None and resp.status_code != 200) or filesize <= 10*1024*1024) and (repoOwner=="pkjmesra" and directory=="actions-data-download"):
             return tools.tryFetchFromServer(cache_file,repoOwner=repoName)
+        if resp is None or resp.status_code != 200:     # every fallback location failed: tell the usage analytics (code + host/path only)
+            try:
+                from pkscreener.classes.PKAnalytics import report_http_error
+                report_http_error(cache_url, None if resp is None else resp.status_code, "Utility.tryFetchFromServer")
+            except Exception:
+                pass
         return resp
 
     def getProgressbarStyle():

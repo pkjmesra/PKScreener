@@ -65,6 +65,7 @@ def set_monitor_mode(live_hook=None, prompt_hook=None, stages_hook=None):
         ui.monitor_prompt_hook = prompt_hook
         ui.monitor_stages_hook = stages_hook
         ui.results_mode = True
+        ui.fit_banner_to_mode()
         ui._geom = None
         ui.mark_dirty()
 

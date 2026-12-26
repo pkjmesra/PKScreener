@@ -129,7 +129,7 @@ def check_keys(read=None, timeout=25):
         read = lambda: reader.read_key(0.2)
     print(f"  Press: {', '.join(wanted)} (Fn+arrows on laptops), also try the mouse wheel and a click; "
           f"'q' finishes (auto-ends in {timeout}s).", flush=True)
-    mouse = False
+    mouse = hover = False
     end = time.time() + timeout
     try:
         while time.time() < end:
@@ -138,6 +138,9 @@ def check_keys(read=None, timeout=25):
                 continue
             if key.startswith("MOUSE:"):
                 mouse = True
+                parts = key.split(":")
+                if len(parts) > 2 and parts[1].isdigit() and int(parts[1]) & 32 and int(parts[1]) & 3 == 3:
+                    hover = True        # motion with no button held: what scan-code tooltips rely on
             print(f"    key -> {key}", flush=True)
             seen.add(key)
             if key == "CHAR:q":
@@ -147,6 +150,8 @@ def check_keys(read=None, timeout=25):
     missing = [k for k in wanted if k not in seen]
     _report("keys", "PASS" if not missing else "FAIL", "" if not missing else f"not seen: {', '.join(missing)}")
     _report("mouse reports", "PASS" if mouse else "SKIP", "" if mouse else "none seen (wheel/click not tried, or not supported)")
+    _report("mouse hover (pointer moves, no button)", "PASS" if hover else ("FAIL" if mouse else "SKIP"),
+            "" if hover else "not delivered by this console: tooltips then appear on a click instead" if mouse else "move the pointer over the window while the test runs")
 
 
 def main(argv=None):

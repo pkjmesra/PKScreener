@@ -60,7 +60,7 @@ from PKDevTools.classes.PKBackupRestore import start_backup
 
 from pkscreener.classes.Fetcher import screenerStockDataFetcher
 import pkscreener.classes.Fetcher as Fetcher
-from pkscreener.classes.PKAnalytics import track_performance
+from pkscreener.classes.PKAnalytics import track_performance, report_http_error
 from pkscreener.classes.PKTask import PKTask
 from pkscreener.classes import Utility, ImageUtility
 import pkscreener.classes.ConfigManager as ConfigManager
@@ -1124,6 +1124,8 @@ class PKAssetsManager:
         try:
             default_logger().debug(f"Attempting to download from: {url}")
             response = requests.get(url, timeout=60)
+            if response.status_code != 200:
+                report_http_error(url, response.status_code, "AssetsManager.downloadPkl")
             
             if response.status_code == 200 and len(response.content) > 10000:
                 temp_path = output_path + ".tmp"

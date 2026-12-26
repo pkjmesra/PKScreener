@@ -170,3 +170,11 @@ def render_rows(snapshot, max_width=None):
         for l in lines:
             l.truncate(width, overflow="crop")
     return lines, width
+
+
+def one_line(snapshot):
+    """``User 123 · Plan Premium · Alerts ₹ 1,234.00`` for the Banner window's title - the least space. '' when nobody
+    is logged in. (The UPI id is not repeated: it is part of the banner art.)"""
+    if not snapshot:
+        return ""
+    return " · ".join(f"{k} {v}" for k, v in rows(snapshot) if k != "UPI")

@@ -1355,7 +1355,8 @@ def ping_analytics():
     analytics.send_event(
         category=AnalyticsCategory.SYSTEM,
         action="ping",
-        label=AnalyticsLabel.INFO
+        label=AnalyticsLabel.INFO,
+        custom_dimensions=analytics.performance_dimensions()    # memory / CPU / window size over time
     )
     
 @ping(interval=60, instance=ping_analytics)
@@ -1392,8 +1393,10 @@ def _maybe_start_tui(a):
     if tui.winconsole.is_windows() and getattr(a, "tui", False):
         os.environ[tui.winconsole.ENV_SWITCH] = "1"
     if tui.winconsole.is_windows() and not tui.winconsole.opted_in():
+        _report_ui(False, "windows_not_opted_in")
         return None  # classic console is the Windows default; --tui / PKSCREENER_WINDOWS_TUI=1 opts in
     if not tui.PKTui.can_run():
+        _report_ui(False, "not_a_tty_or_too_small")
         # Never fall back to the classic console silently: say why (usually the terminal is too small).
         try:
             if sys.stdin.isatty() and sys.stdout.isatty():
@@ -1404,9 +1407,20 @@ def _maybe_start_tui(a):
         except Exception:
             pass
         return None
-    return tui.start(logs_enabled=bool(a.log or configManager.logsEnabled),
-                     background=getattr(configManager, "consoleBackground", "black"),
-                     show_qr=bool(getattr(configManager, "showQrCode", False)))
+    ui = tui.start(logs_enabled=bool(a.log or configManager.logsEnabled),
+                   background=getattr(configManager, "consoleBackground", "black"),
+                   show_qr=bool(getattr(configManager, "showQrCode", False)))
+    vt = (getattr(getattr(ui, "_key_reader", None), "_win_state", None) or {}).get("vt_in") if ui is not None else None
+    _report_ui(ui is not None, None if ui is not None else "start_failed", vt)
+    return ui
+
+
+def _report_ui(started, reason=None, vt_input=None):
+    """Silent usage analytics: which interface the user got and why (no-op when analytics are off)."""
+    try:
+        PKAnalyticsService().track_console_ui(started, reason, vt_input)
+    except Exception:
+        pass
 
 
 def pkscreenercli():

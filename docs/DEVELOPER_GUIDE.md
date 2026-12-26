@@ -351,6 +351,12 @@ print(json.dumps(screenDict, indent=2, default=str))
 
 ---
 
+## Usage Analytics
+
+Events, parameters and the GA4 custom dimensions/metrics to register are documented in [ANALYTICS.md](ANALYTICS.md).
+
+---
+
 ## Next Steps
 - See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed system architecture
 - See [SCAN_WORKFLOWS.md](SCAN_WORKFLOWS.md) for scan category details

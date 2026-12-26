@@ -43,6 +43,8 @@ from pkscreener.classes.tui.help import render_help
 from pkscreener.classes.tui.live import format_jit_row, jit_header
 from pkscreener.classes.tui.menu_model import (MenuList, is_confirm_prompt, parse_default,
                                                parse_listed_items, parse_yes_no, strip_ansi)
+from rich.markup import escape
+from pkscreener.classes.tui import layout_prefs
 from pkscreener.classes.tui import upiqr
 from pkscreener.classes.tui import userinfo
 from pkscreener.classes.tui import winconsole
@@ -114,8 +116,12 @@ def _fd_stream(fd):
 
 
 class PKTui:
-    def __init__(self, logs_enabled=False, console=None, key_reader=None, use_threads=True, background="black", show_qr=False):
+    def __init__(self, logs_enabled=False, console=None, key_reader=None, use_threads=True, background="black", show_qr=False,
+                 persist_layout=None, layout_path=None):
         self.logs_enabled = logs_enabled
+        # window sizes the user chose are remembered across launches (the real UI only: tests stay off the disk)
+        self.persist_layout = bool(use_threads) if persist_layout is None else bool(persist_layout)
+        self._layout_path = layout_path
         self.show_qr = bool(show_qr)    # config flag showQrCode; off by default
         # one buffer per window; "results" is the historical name of the final-results window
         self.cmd = AnsiBuffer(max_lines=2000)
@@ -160,10 +166,16 @@ class PKTui:
         self._in_pipe, self._pipe_total, self._pipe_t0, self._pipe_stages = False, None, None, 0
         self.banner_text = ""   # copied to the top of the Final Results window
         self.banner_provider = None   # callable(new_art) -> banner text; set by the app that renders banners
-        # user-adjustable layout (None = automatic)
+        # user-adjustable layout (None = automatic). The top windows have one height while a scan runs / a menu
+        # is shown and another while results are on screen, so a size chosen for one never disturbs the other.
+        self._top_h = {"scan": None, "results": None}
         self.cmd_w_user = None
-        self.top_h_user = None
         self.main_frac = 0.5
+        self.main_user_sized = False     # the user chose the Banner|Live split: a new banner must not undo it
+        self._banner_compact = False
+        self._input_seen = set()
+        if self.persist_layout:
+            self._load_layout()
         self._drag = None
         self._geom = None
         self.lock = threading.RLock()
@@ -201,6 +213,37 @@ class PKTui:
         self.on_stop = process_control.stop_scan
 
     # ------------------------------------------------------------ properties
+    @property
+    def top_h_user(self):
+        """Height the user gave the top windows for the current phase (None = automatic)."""
+        return self._top_h["results" if self.results_mode else "scan"]
+
+    @top_h_user.setter
+    def top_h_user(self, value):
+        self._top_h["results" if self.results_mode else "scan"] = value
+
+    def _load_layout(self):
+        saved = layout_prefs.load(self._layout_path)
+        self.cmd_w_user = saved.get("cmd_w")
+        if "main_frac" in saved:
+            self.main_frac, self.main_user_sized = saved["main_frac"], True
+        self._top_h = {"scan": saved.get("top_h_scan"), "results": saved.get("top_h_results")}
+
+    def layout_snapshot(self):
+        return {"cmd_w": self.cmd_w_user, "main_frac": self.main_frac if self.main_user_sized else None,
+                "top_h_scan": self._top_h["scan"], "top_h_results": self._top_h["results"]}
+
+    def save_layout(self):
+        """Remember the user's window sizes for the next launch (after a resize; silent, never raises)."""
+        if not self.persist_layout:
+            return
+        layout_prefs.save(self.layout_snapshot(), self._layout_path)
+        try:        # usage analytics (silent; no-op when switched off)
+            from pkscreener.classes.PKAnalytics import PKAnalyticsService
+            PKAnalyticsService().track_window(self.layout_snapshot())
+        except Exception:
+            pass
+
     @property
     def show_logs(self):
         return self.side_mode == "logs"
@@ -717,9 +760,28 @@ class PKTui:
         self.banner_rows = len(rows)
         widest = max([cell_len(strip_ansi(l)) for l in normalised_lines(text)] + [0])
         # border + padding, plus the room the UPI QR code takes at the right of the window
-        self.main_w_user = widest + 4 + (upiqr.size()[0] + 1 if self.qr_fits() else 0) if widest else None
+        if self.main_user_sized:
+            self.main_w_user = None                         # the user's Banner|Live split wins over the banner's width
+        else:
+            self.main_w_user = widest + 4 + (upiqr.size()[0] + 1 if self.qr_fits() else 0) if widest else None
         self._geom = None
         self.mark_dirty()
+
+    def fit_banner_to_mode(self):
+        """Results (or the monitor) on screen -> the shortest banner art, so the Final window gets the height;
+        a scan or a menu -> the regular (random) art again. Needs a ``banner_provider(new_art, compact)``."""
+        provider = self.banner_provider
+        want = bool(self.results_mode)
+        if provider is None or want == self._banner_compact:
+            return False
+        try:
+            text = provider(not want, want)
+        except Exception:
+            return False
+        self._banner_compact = want
+        if text:
+            self.refresh_banner(text)
+        return True
 
     def scan_summary(self):
         """Overall progress/metrics line shown in the Banner & Progress window when a scan ends."""
@@ -756,6 +818,7 @@ class PKTui:
         self._live_rows, self._live_at = [], 0.0
         self.results_mode = self.monitor_mode   # a scan needs room for banner/progress and live results again
                                                 # (the monitor keeps its dashboard big instead)
+        self.fit_banner_to_mode()
         self.defer_results = False
         self._geom = None
         self.emit("phase", "scan")
@@ -789,7 +852,7 @@ class PKTui:
             self.emit("clear", "final")
         # The Final window holds only the "You chose" line and the result tables (no banner).
         self.results_mode = True    # results get the screen: top windows shrink to the banner height
-        self.top_h_user = None
+        self.fit_banner_to_mode()
         self._geom = None
         # Everything that is not a result table (completion notes, "saved to Excel", next menus)
         # is static text of the Command window.
@@ -802,7 +865,7 @@ class PKTui:
         self.defer_results = False
         self.emit("clear", "final")
         self.results_mode = True
-        self.top_h_user = None
+        self.fit_banner_to_mode()
         self._geom = None
         self.status = title
         self.mark_dirty()
@@ -1057,12 +1120,14 @@ class PKTui:
             elif window in ("main", "side"):
                 new_main = m["main_w"] + (dw if window == "main" else -dw) * step_w
                 self.main_frac = min(0.85, max(0.15, new_main / max(1, rest)))
-                self.main_w_user = None            # the user's size wins until the next banner
+                self.main_user_sized = True        # the user's size wins, also over every later banner
+                self.main_w_user = None
                 self.cmd_w_user = self.cmd_w_user or m["cmd_w"]
         if dh:
             delta = dh * step_h * (-1 if window == "final" else 1)
             self.top_h_user = m["top_h"] + delta
         self._geom = None
+        self.save_layout()
 
     def _resize_key(self, key):
         """Shift/Alt/Ctrl+arrows resize the focused window."""
@@ -1090,9 +1155,12 @@ class PKTui:
             return
         m = self._geometry()
         if b & 32 and b & 3 == 3 and not b & 64:              # the pointer moved, no button held
+            self._note_input("hover")
             self._hover(x, y)
             return "hover"
-        self._set_tooltip(None)
+        if kind != "m":                                       # a release must not undo what the press just showed
+            self._set_tooltip(None)
+        self._note_input("wheel" if b & 64 else "click" if kind == "M" and not b & 32 else None)
         if b & 64:                                            # wheel
             win = self.window_at(x, y)
             base = b & 67
@@ -1103,7 +1171,9 @@ class PKTui:
                 (st.scroll_h(amount * 3) if horizontal else st.scroll_v(amount))
             return
         if kind == "m":                                       # release
-            self._drag = None
+            if self._drag:
+                self._drag = None
+                self.save_layout()                            # the border was dragged: remember the new sizes
             return
         in_top = 3 <= y < 3 + m["top_h"]
         if b & 32:                                            # motion with a button held
@@ -1123,6 +1193,21 @@ class PKTui:
                     self.focus = win
                 elif win:
                     self.focus = win
+                if win == "final":
+                    self._hover(x, y)       # a click explains a scan code too: consoles that do not report plain
+                                            # pointer moves (hover) still get the tooltip
+
+    def _note_input(self, kind):
+        """First wheel / click / hover of the session: tell the usage analytics the console delivers it (silent)."""
+        if not kind or kind in self._input_seen:
+            return
+        self._input_seen.add(kind)
+        if self._use_threads:
+            try:
+                from pkscreener.classes.PKAnalytics import PKAnalyticsService
+                PKAnalyticsService().track_console_input(kind)
+            except Exception:
+                pass
 
     def _set_tooltip(self, tip):
         old = self.tooltip["key"] if self.tooltip else None
@@ -1163,6 +1248,7 @@ class PKTui:
         elif self._drag == "v2":
             rest = width - m["cmd_w"]
             self.main_frac = min(0.85, max(0.15, (x - m["cmd_w"]) / max(1, rest)))
+            self.main_user_sized = True
             self.main_w_user = None
             self.cmd_w_user = self.cmd_w_user or m["cmd_w"]
         elif self._drag == "h":
@@ -1394,13 +1480,20 @@ class PKTui:
                                lambda ls: main_pins(ls, self.banner_text),
                                min_body=0 if (self.results_mode and not self.monitor_mode) else 2)
         qr_w, qr_h = upiqr.size()
+        from pkscreener.classes import VERSION
+        main_title = f"[b]PKScreener Progress v{escape(str(VERSION))}[/b] [grey62]F2[/]"
         if self.qr_fits() and m["main_w"] - 4 >= qr_w + 1 + 24 and m["top_h"] - 2 >= qr_h:
             info, info_w = userinfo.render_rows(self.userinfo.snapshot())
             if m["main_w"] - 4 < qr_w + 1 + 12 + info_w + 1:          # too narrow for the text block: QR only
                 info, info_w = [], 0
             main_view = WithSideImage(main_view, upiqr.render_rows(), qr_w, info_rows=info, info_width=info_w)
-        top["main"].update(self._panel(main_view,
-                                       "[b]Banner & Progress[/b] [grey62]F2[/]", "main", self.scroll["main"].describe()))
+        if not isinstance(main_view, WithSideImage):
+            # No QR code (config flag off, or no room): the login, plan and alerts balance still show, on one line in
+            # the window's border title - no extra row, so the results keep every row they can get.
+            line = userinfo.one_line(self.userinfo.snapshot())
+            if line:
+                main_title += f"  [green]{escape(line)}[/]"
+        top["main"].update(self._panel(main_view, main_title, "main", self.scroll["main"].describe()))
         side = self.side_name()
         side_title = ("Debug Logs" if side == "logs"
                       else f"Live Results ({self.jit_count} found)")

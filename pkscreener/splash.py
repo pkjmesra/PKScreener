@@ -17,6 +17,7 @@ number of times and never raises. Set ``PKSCREENER_NO_SPLASH=1`` to switch both 
 import atexit
 import os
 import sys
+import time
 
 UPI_ID = "PKScreener@APL"
 LOGO = (
@@ -29,6 +30,8 @@ LOGO = (
 TAGLINE = f"MADE IN INDIA  (UPI: {UPI_ID})"
 _shown = False
 _closed = False
+_started_at = time.time()   # this module is the first thing the program imports
+_ready_at = None            # when the splash was taken down = the program was ready
 
 
 def disabled(environ=None):
@@ -107,6 +110,13 @@ def _native_splash_available(environ=None):
     return bool(env.get("_PYI_SPLASH_IPC"))
 
 
+def info(environ=None):
+    """What the launch looked like (for the usage analytics): was a splash shown, and how long did start-up take."""
+    return {"console_splash": bool(_shown), "native_splash": _native_splash_available(environ),
+            "disabled": disabled(environ), "startup_secs": round((_ready_at or time.time()) - _started_at, 2),
+            "started_at": _started_at}
+
+
 def update_text(text):
     """Status text on the native splash (no-op unless the binary was built with a text-capable splash)."""
     try:
@@ -120,10 +130,11 @@ def update_text(text):
 
 def close():
     """The program is ready: remove the native splash window. Safe to call any number of times."""
-    global _closed
+    global _closed, _ready_at
     if _closed:
         return False
     _closed = True
+    _ready_at = time.time()
     try:
         if not _native_splash_available():
             return False

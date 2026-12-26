@@ -61,12 +61,19 @@ class PKConsoleTools:
     def _tui_banner_provider(art_text):
         """Banner source for the multi-window UI's periodic refresh: fresh market status, and every
         few refreshes a new random art. Runs in the UI's own thread; never prints."""
-        state = {"art": art_text}
+        state = {"art": art_text, "compact": False}
 
-        def provider(new_art=False):
-            if new_art:
-                state["art"] = getArtText()
-            text = colorText.GREEN + f"{state['art']}\n" + colorText.END + f"{marketStatus()}"
+        def provider(new_art=False, compact=None):
+            """compact=True: shortest art (results on screen); False: a regular art again; None: as it was."""
+            if compact is not None:
+                state["compact"] = bool(compact)
+            if state["compact"]:
+                art = getArtText(compact=True)
+            else:
+                if new_art:
+                    state["art"] = getArtText()
+                art = state["art"]
+            text = colorText.GREEN + f"{art}\n" + colorText.END + f"{marketStatus()}"
             return text.encode('utf-8').decode(STD_ENCODING)
         return provider
 
@@ -101,6 +108,8 @@ class PKConsoleTools:
                     art = colorText.GREEN + f"{art_text}\n" + colorText.END + f"{marketStatus()}"
                     tui.get_ui().set_banner(art.encode('utf-8').decode(STD_ENCODING))
                     tui.get_ui().banner_provider = PKConsoleTools._tui_banner_provider(art_text)
+                    tui.get_ui()._banner_compact = False     # a regular banner was just drawn ...
+                    tui.get_ui().fit_banner_to_mode()        # ... results/monitor on screen: shrink it again
                     with tui.channel("main"):
                         OutputControls().printOutput(art.encode('utf-8').decode(STD_ENCODING),
                                                      enableMultipleLineOutput=True)

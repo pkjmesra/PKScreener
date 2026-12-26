@@ -181,6 +181,12 @@ rm updater.sh
         try:
             resp, _ = OTAUpdater.get_latest_release_info()
             if resp is None or resp.status_code != 200:
+                try:
+                    from pkscreener.classes.PKAnalytics import report_http_error
+                    report_http_error("https://api.github.com/repos/pkjmesra/PKScreener/releases/latest",
+                                      None if resp is None else resp.status_code, "OTAUpdater.check_for_update")
+                except Exception:
+                    pass
                 return False, None, "API request failed"
             
             data = resp.json()

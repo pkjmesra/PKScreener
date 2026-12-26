@@ -5,7 +5,7 @@ from rich.text import Text
 
 HELP_SECTIONS = [
     ("Windows", [
-        ("F1  F2  F3  F4", "focus Command | Banner & Progress | Debug Logs or Live Results | Final Results"),
+        ("F1  F2  F3  F4", "focus Command | PKScreener Progress | Debug Logs or Live Results | Final Results"),
         ("Tab / Shift+Tab", "focus the next / previous window"),
         ("Mouse click", "focus the window under the pointer"),
         ("Esc", "back to the Command window"),
