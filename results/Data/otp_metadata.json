@@ -1,0 +1,15 @@
+{
+ "updated_at": "2026-12-26T00:04:50Z",
+ "users": {
+  "6186237493": {
+   "model": "22000",
+   "otp_issued_at": "2026-12-26T00:04:43Z",
+   "otp_valid_until": "2027-01-02T00:04:43Z",
+   "plan": "yearly",
+   "plan_valid_until": "2027-09-30T18:29:59Z",
+   "source": "db",
+   "updated_at": "2026-12-26T00:04:43Z"
+  }
+ },
+ "version": 1
+}
