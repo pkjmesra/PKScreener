@@ -406,6 +406,8 @@ It also shows you how the chosen scan option has fared in the past. 1-Pd, 2-Pd m
 ![results](https://raw.githubusercontent.com/pkjmesra/PKScreener/main/screenshots/result_analysis.png)
 * Once done, you can also save the results in an excel file.
 
+Release binaries are signed where the platform allows it (Windows Authenticode via SignPath, Sigstore on all platforms) - see [docs/SIGNING.md](docs/SIGNING.md).
+
 ## Growth of 10k
 
 You can see the performance of your stocks and/or at portfolio level using "Growth of 10k".

@@ -98,6 +98,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions: write-all
       # actions: write
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
     outputs:
         version: ${{ steps.vars.outputs.THIS_VERSION }}
         oldVersion: ${{ steps.vars.outputs.CURRENT_VERSION }}
@@ -113,6 +115,7 @@ jobs:
             TARGET: Windows
             CMD_BUILD: |
               $splash = @(python3 scripts/pyi_splash_args.py | Where-Object { $_ -and $_.Trim() })
+              python3 scripts/gen_version_file.py $env:PK_VERSION version_info.txt
               pyinstaller --onefile `
                 --noupx `
                 --hidden-import imageio `
@@ -132,6 +135,7 @@ jobs:
                 --add-data="docs\LICENSE-Others;." `
                 --add-data="Disclaimer.txt;." `
                 --icon=screenshots\icon.ico `
+                --version-file=version_info.txt `
                 --hidden-import cmath `
                 --hidden-import talib.stream `
                 --hidden-import numpy `
@@ -627,6 +631,7 @@ jobs:
         run: ${{ matrix.CMD_BUILD }}
         env:
           TF_ENABLE_ONEDNN_OPTS : 0
+          PK_VERSION: ${{ steps.vars.outputs.THIS_VERSION }}
 
       - name: Test Built Binary for ${{ matrix.TARGET }}
         shell: bash
@@ -635,6 +640,54 @@ jobs:
         run: ${{ matrix.TEST_BUILD }}
         env:
           RUNNER : 1
+
+      # ---- Code signing (all free for open source) -------------------------------------------------------
+      # Windows: SignPath Foundation issues a real Authenticode signature (fixes "Unknown publisher"). It needs
+      # a one-time approval, so these steps stay skipped until SIGNPATH_ORGANIZATION_ID (repo variable) and
+      # SIGNPATH_API_TOKEN (repo secret) exist. See docs/SIGNING.md.
+      - name: Upload unsigned Windows binary for signing
+        id: unsigned
+        if: matrix.TARGET == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkscreenercli-unsigned-exe
+          path: ${{ matrix.OUT_PATH }}
+
+      - name: Sign Windows binary with SignPath
+        if: matrix.TARGET == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'PKScreener' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'initial' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Replace Windows binary with the signed one
+        if: matrix.TARGET == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
+        shell: bash
+        run: cp "signed/${{ matrix.FILE_NAME }}" "dist/${{ matrix.FILE_NAME }}"
+
+      # Every platform: keyless Sigstore signature + GitHub build-provenance attestation. Free, needs no
+      # secrets. It proves where/how the file was built (cosign verify-blob / gh attestation verify) but is
+      # NOT recognised by Windows SmartScreen or macOS Gatekeeper.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        continue-on-error: true
+
+      - name: Sign binary with Sigstore (keyless)
+        shell: bash
+        continue-on-error: true
+        run: cosign sign-blob --yes --bundle "dist/${{ matrix.FILE_NAME }}.sigstore.json" "dist/${{ matrix.FILE_NAME }}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        continue-on-error: true
+        with:
+          subject-path: dist/${{ matrix.FILE_NAME }}
 
       - name: Save Binaries as Artifacts
         uses: actions/upload-artifact@v4
@@ -659,6 +712,17 @@ jobs:
           overwrite: true
           prerelease: false
           make_latest: true
+
+      - name: Upload Sigstore bundle to Release
+        uses: svenstaro/upload-release-action@v2
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/${{ matrix.FILE_NAME }}.sigstore.json
+          asset_name: ${{ matrix.FILE_NAME }}.sigstore.json
+          tag: ${{ steps.vars.outputs.THIS_VERSION }}
+          overwrite: true
 
   README_Update:
     runs-on: ubuntu-latest
