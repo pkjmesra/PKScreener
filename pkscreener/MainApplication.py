@@ -71,7 +71,7 @@ class ApplicationState:
         strategyFilter = []
         test_messages_queue = []
         
-        describeUser()
+        # describeUser()
 
 
 class MenuHandler:
@@ -134,9 +134,18 @@ class MenuHandler:
             self.handle_download_options(selectedMenu, launcher)
         elif menuOption in ["L"]:
             PKAnalyticsService().send_event(f"{menuOption}")
-            OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener to collect logs. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} -a Y -l{colorText.END}\n{colorText.WARN}Press Ctrl + C to exit at any time.{colorText.END}")
+            OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener to collect logs. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} -l{colorText.END}\n{colorText.WARN}Press Ctrl + C to exit at any time.{colorText.END}")
             time.sleep(2)
-            os.system(f"{launcher} -a Y -l")
+            if sys.platform == "win32":
+                # Windows PowerShell/CMD syntax
+                cmd = f'set PK_DEBUG_ALL=1 && set PK_LOG_LEVEL=10 && {launcher} -l'
+                os.system(cmd)
+                sys.exit(0)
+            else:
+                # Unix-like (Linux/macOS)
+                cmd = f'export PK_DEBUG_ALL=1 && export PK_LOG_LEVEL=10 && {launcher} -l'
+                os.system(cmd)
+                sys.exit(0)
         elif menuOption in ["F"]:
             self.handle_favorites_option()
     
@@ -152,8 +161,8 @@ class MenuHandler:
             PKAnalyticsService().send_event(f"{menuOption}_{str(selDownloadOption).upper()}")
             time.sleep(2)
             os.system(f"{launcher} -a Y -e -d")
-            return None, None
-        # ... handle other download options
+            sys.exit(0)
+            # return None, None
     
     def handle_favorites_option(self):
         """Handle favorites menu option"""
@@ -214,7 +223,7 @@ class ScannerHandler:
         volumeRatio = self.configManager.volumeRatio
         
         if executeOption == 3:
-            userPassedArgs.maxdisplayresults = max(self.configManager.maxdisplayresults, 2000)
+            userPassedArgs.maxdisplayresults = max(self.configManager.maxdisplayresults, 5000)
         elif executeOption == 4:
             daysForLowestVolume = self.handle_scanner_execute_option_4(executeOption, options)
         elif executeOption == 5:
@@ -482,6 +491,8 @@ class MainApplication:
         if keyboardInterruptEventFired:
             return None, None
         
+        startupoptions = None if userArgs is None else userArgs.options
+        firstScanKey = startupoptions.split(">|")[0]
         # Handle intraday analysis if requested
         if self.handle_intraday_analysis(userArgs, optionalFinalOutcome_df):
             savedAnalysisDict = analysis_dict.get(firstScanKey)

@@ -25,6 +25,7 @@
 import os
 import platform
 import pandas as pd
+import logging as log
 
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.ColorText import colorText
@@ -57,6 +58,19 @@ class PKConsoleTools:
     # ========================================================================
     
     @staticmethod
+    def _tui_banner_provider(art_text):
+        """Banner source for the multi-window UI's periodic refresh: fresh market status, and every
+        few refreshes a new random art. Runs in the UI's own thread; never prints."""
+        state = {"art": art_text}
+
+        def provider(new_art=False):
+            if new_art:
+                state["art"] = getArtText()
+            text = colorText.GREEN + f"{state['art']}\n" + colorText.END + f"{marketStatus()}"
+            return text.encode('utf-8').decode(STD_ENCODING)
+        return provider
+
+    @staticmethod
     def clearScreen(userArgs=None, clearAlways=False, forceTop=False):
         """
         Clear the console screen and optionally display the application header.
@@ -71,8 +85,33 @@ class PKConsoleTools:
             - Returns early if running as RUNNER or in production build mode
             - Returns early if running intraday analysis
         """
+        from pkscreener.classes import tui
+        if tui.is_active():
+            # Multi-window UI: menus/prompts live in the Command window, the banner goes to the
+            # Banner & Progress window. Results are never wiped by a menu cycle (forceTop); a
+            # new menu cycle only starts a fresh Command transcript.
+            final = tui.in_final()   # a clear issued while tables print must not reroute them
+            if not final:
+                tui.phase("command")
+            if clearAlways:
+                tui.clear("cmd")
+                tui.clear("main")
+                try:
+                    art_text = getArtText()
+                    art = colorText.GREEN + f"{art_text}\n" + colorText.END + f"{marketStatus()}"
+                    tui.get_ui().set_banner(art.encode('utf-8').decode(STD_ENCODING))
+                    tui.get_ui().banner_provider = PKConsoleTools._tui_banner_provider(art_text)
+                    with tui.channel("main"):
+                        OutputControls().printOutput(art.encode('utf-8').decode(STD_ENCODING),
+                                                     enableMultipleLineOutput=True)
+                except Exception as e:
+                    default_logger().debug(e, exc_info=True)
+            elif not final:
+                tui.clear("cmd")
+            return
+
         # Skip clearing in timing/benchmark mode
-        if 'timeit' in os.environ.keys():
+        if 'timeit' in os.environ.keys() or ("PKDevTools_Default_Log_Level" in os.environ.keys() and os.environ["PKDevTools_Default_Log_Level"] == str(log.DEBUG)):
             return
             
         # Skip clearing in RUNNER mode or production builds
@@ -94,7 +133,7 @@ class PKConsoleTools:
         try:
             forceTop = OutputControls().enableMultipleLineOutput
             if forceTop and OutputControls().lines == 0:
-                OutputControls().lines = 9
+                OutputControls().lines = 10
                 OutputControls().moveCursorToStartPosition()
                 
             if clearAlways or OutputControls().enableMultipleLineOutput:
@@ -171,6 +210,7 @@ class PKConsoleTools:
                 "or subscribe to premium.\n[💸] Please donate whatever you can: PKScreener@APL using "
                 "UPI(India) or https://github.com/sponsors/pkjmesra 🙏🏻"
             )
+        documentation = "[📖] Documentation: https://pkjmesra.github.io/PKScreener/help/"
         
         # Fetch download statistics
         totalDownloads = PKConsoleTools._fetchDownloadStats()
@@ -180,6 +220,7 @@ class PKConsoleTools:
         OutputControls().printOutput(colorText.WARN + devInfo + colorText.END)
         OutputControls().printOutput(colorText.WARN + versionInfo + colorText.END)
         OutputControls().printOutput(colorText.GREEN + downloadsInfo + colorText.END)
+        OutputControls().printOutput(documentation + colorText.END)
         OutputControls().printOutput(homePage + colorText.END)
         OutputControls().printOutput(colorText.FAIL + issuesInfo + colorText.END)
         OutputControls().printOutput(colorText.GREEN + communityInfo + colorText.END)
@@ -196,10 +237,29 @@ class PKConsoleTools:
             
         return (
             f"\n{Changelog.changelog()}\n\n{devInfo}\n{versionInfo}\n\n"
-            f"{downloadsInfo}\n{homePage}\n{issuesInfo}\n{communityInfo}\n"
+            f"{downloadsInfo}\n{documentation}\n{homePage}\n{issuesInfo}\n{communityInfo}\n"
             f"{latestInfo}\n{freeInfo}{donationInfo}"
         )
-    
+
+    @staticmethod
+    def _extract_best_match_downloads(html_content):
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html_content, 'html.parser')
+        # Find the span with exact text "Best match"
+        best_match_span = soup.find('span', string='Best match')
+        if not best_match_span:
+            return None
+        # Navigate up to the card container (div with class 'rounded-lg border')
+        card = best_match_span.find_parent('div', class_='rounded-lg')
+        if not card:
+            # fallback: go up multiple levels
+            card = best_match_span.find_parent('div', class_=lambda c: c and 'rounded-lg' in c)
+        if card:
+            download_div = card.find('div', class_='text-2xl font-bold text-primary')
+            if download_div:
+                return download_div.get_text(strip=True)
+        return None
+
     @staticmethod
     def _fetchDownloadStats():
         """
@@ -211,12 +271,12 @@ class PKConsoleTools:
         totalDownloads = "200k+"
         try:
             resp = PKConsoleTools.fetcher.fetchURL(
-                url="https://static.pepy.tech/badge/pkscreener",
+                url="https://pepy.tech/search?q=pkscreener",
                 headers={'user-agent': f'{random_user_agent()}'},
                 timeout=2
             )
             if resp is not None and resp.status_code == 200:
-                totalDownloads = resp.text.split("</text>")[-2].split(">")[-1]
+                totalDownloads = PKConsoleTools._extract_best_match_downloads(resp.text)
         except Exception:
             pass
         return totalDownloads

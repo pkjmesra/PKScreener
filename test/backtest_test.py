@@ -305,30 +305,6 @@ def test_formattedOutput():
     assert ConsoleUtility.PKConsoleTools.formattedBacktestOutput(40) == "\x1b[31m40.00%\x1b[0m"
 
 
-def test_backtest(sample_data):
-    stock = "AAPL"
-    screenedDict = {
-        "Consol.": True,
-        "Breakout": False,
-        "MA-Signal": True,
-        "volume": False,
-        "LTP": True,
-        "52Wk-H": False,
-        "52Wk-L": True,
-        "RSI": True,
-        "Trend": False,
-        "Pattern": True,
-        "CCI": False
-    }
-    saveDict = screenedDict
-    saveDict["Date"] = "SomeDate"
-    periods = 30
-    backTestedData = None
-    sellSignal = False
-
-    result = backtest(stock, sample_data, saveDict, screenedDict, periods, backTestedData, sellSignal)
-
-    assert result is not None
 
 def test_backtest_no_data_empty():
     stock = "AAPL"

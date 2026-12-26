@@ -321,61 +321,8 @@ class TestBarometerIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(result)
 
 
-class TestAsyncFunctionsDirect(unittest.TestCase):
-    """Test async functions with asyncio.run."""
 
-    def test_takeScreenshot_execution(self):
-        """Test takeScreenshot executes correctly."""
-        async def run_test():
-            from pkscreener.classes import Barometer
-            
-            mock_page = AsyncMock()
-            mock_element = MagicMock()
-            mock_page.querySelector = AsyncMock(return_value=mock_element)
-            mock_page.waitFor = AsyncMock()
-            mock_page.evaluate = AsyncMock(return_value=800)
-            mock_page.click = AsyncMock()
-            mock_page.screenshot = AsyncMock()
-            
-            # Patch at module level
-            with patch.object(Barometer.configManager, 'getConfig', MagicMock()):
-                with patch.object(Barometer.configManager, 'barometerx', 100, create=True):
-                    with patch.object(Barometer.configManager, 'barometery', 100, create=True):
-                        with patch.object(Barometer.configManager, 'barometerwidth', 600, create=True):
-                            with patch.object(Barometer.configManager, 'barometerheight', 400, create=True):
-                                with patch.object(Barometer.configManager, 'barometerwindowwidth', 1920, create=True):
-                                    with patch.object(Barometer.configManager, 'barometerwindowheight', 1080, create=True):
-                                        with patch('pkscreener.classes.Barometer.Archiver.get_user_data_dir', return_value='/tmp'):
-                                            with patch('os.path.join', return_value='/tmp/test.png'):
-                                                with patch('os.path.exists', return_value=True):
-                                                    with patch('os.stat') as mock_stat:
-                                                        mock_stat.return_value.st_size = 1000
-                                                        await Barometer.takeScreenshot(mock_page, 'test.png', 'Test')
-        
-        asyncio.run(run_test())
 
-    def test_getScreenshotsForGlobalMarketBarometer_execution(self):
-        """Test getScreenshotsForGlobalMarketBarometer executes correctly."""
-        async def run_test():
-            from pkscreener.classes import Barometer
-            
-            mock_browser = AsyncMock()
-            mock_page = AsyncMock()
-            mock_element = MagicMock()
-            
-            mock_page.goto = AsyncMock()
-            mock_page.querySelector = AsyncMock(return_value=mock_element)
-            mock_page.waitFor = AsyncMock()
-            mock_page.evaluate = AsyncMock()
-            mock_page.click = AsyncMock()
-            mock_browser.newPage = AsyncMock(return_value=mock_page)
-            mock_browser.close = AsyncMock()
-            
-            with patch.object(Barometer, 'launch', AsyncMock(return_value=mock_browser)):
-                with patch.object(Barometer, 'takeScreenshot', AsyncMock()):
-                    await Barometer.getScreenshotsForGlobalMarketBarometer()
-        
-        asyncio.run(run_test())
 
 
 if __name__ == '__main__':

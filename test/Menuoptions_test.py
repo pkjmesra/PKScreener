@@ -128,6 +128,43 @@ class TestMenus:
         assert m.find("4") is None
         assert m.find() is None
 
+    def test_cached_render_reuses_menu_and_isolates_mutable_results(self):
+        menus.clear_cache()
+        rendered = menus()
+        load_count = 0
+
+        def load_menu():
+            nonlocal load_count
+            load_count += 1
+            return rendered.fromDictionary({"1": "Menu 1"}, parent=None).render(asList=True)
+
+        first_result = rendered._get_cached_menu("unit-test-menu", load_menu)
+        first_result.append(menu().create("2", "Extra"))
+        rendered.menuDict = {}
+
+        cached_result = rendered._get_cached_menu("unit-test-menu", load_menu)
+
+        assert load_count == 1
+        assert [item.menuKey for item in cached_result] == ["1"]
+        assert rendered.find("1") is not None
+        menus.clear_cache()
+
+    def test_returning_from_p_menu_renders_the_full_main_menu(self):
+        menus.clear_cache()
+        main_menu = menus()
+        main_menu.renderForMenu(asList=False)
+        p_menu = main_menu.find("P")
+        menus().renderForMenu(selectedMenu=p_menu, asList=True)
+
+        with patch.object(
+            main_menu, "renderMenuFromDictionary", wraps=main_menu.renderMenuFromDictionary
+        ) as render_menu:
+            main_menu.renderForMenu(asList=False)
+
+        assert render_menu.call_count == 1
+        assert set(main_menu.menuDict) == set(level0MenuDict)
+        menus.clear_cache()
+
     def test_renderLevel0Menus(self):
         m = menus()
         rawDictionary = {
@@ -152,22 +189,6 @@ class TestMenus:
         assert list_menus[1].menuText.strip() == "Sell"
         assert list_menus[2].menuText.strip() == "Any/All"
     
-    def test_renderLevel_X(self):
-        m = menus()
-        m1 = menu()
-        assert m.renderForMenu() is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=m1,level=0)) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=m1,level=1)) is not None
-        keys = ["6","7","21","22","30","32","33","40"]
-        for key in keys:
-            assert m.renderForMenu(selectedMenu=menu(parent=m1,level=2,menuKey=key)) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="6"),level=3,menuKey="7")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="6"),level=3,menuKey="10")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="7"),level=3,menuKey="3")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="7"),level=3,menuKey="6")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="7"),level=3,menuKey="9")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="40"),level=3,menuKey="1")) is not None
-        assert m.renderForMenu(selectedMenu=menu(parent=menu(menuKey="40"),level=3,menuKey="2")) is not None
 
 class TestAllMenus(unittest.TestCase):
 

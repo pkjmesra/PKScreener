@@ -78,7 +78,7 @@ def aset_output(name, value):
 
 def bset_multiline_output(name, value):
     if "GITHUB_OUTPUT" in os.environ.keys():
-        with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             delimiter = uuid.uuid1()
             print(f"{name}<<{delimiter}", file=fh)
             print(value, file=fh)
@@ -187,6 +187,7 @@ def dget_latest_release_url():
             aset_output("DOWNLOAD_URL", url)
         pass
     aset_output("LAST_RELEASE_VERSION", rel_version)
+    aset_output("VERSION", rel_version)
     return url
 
 def whatsNew():

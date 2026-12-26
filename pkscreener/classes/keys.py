@@ -143,6 +143,13 @@ import platform
 #     main()
 
 def getKeyBoardArrowInput(message="Use Left / Right arrow keys to slide (going back / forward) the time-window!"):
+    try:  # multi-panel UI owns the keyboard; read through it
+        from pkscreener.classes import tui
+        if tui.is_active():
+            from pkscreener.classes.tui.keys import to_direction
+            return to_direction(tui.get_ui().read_key())
+    except ImportError:
+        pass
     printable = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'
     direction = None
     if message is not None and len(message) > 0:

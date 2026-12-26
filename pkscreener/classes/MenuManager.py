@@ -61,7 +61,7 @@ from PKDevTools.classes.Telegram import (
 from PKNSETools.morningstartools.PKMorningstarDataFetcher import morningstarDataFetcher
 from PKNSETools.Nasdaq.PKNasdaqIndex import PKNasdaqIndexFetcher
 from tabulate import tabulate
-from halo import Halo
+from PKDevTools.classes.PKHalo import PKHalo
 
 import pkscreener.classes.ConfigManager as ConfigManager
 import pkscreener.classes.Fetcher as Fetcher
@@ -83,6 +83,7 @@ from pkscreener.classes.MenuOptions import (
     level2_X_MenuDict,
     level2_P_MenuDict,
     level3_X_ChartPattern_MenuDict,
+    level3_X_NewsOutlook_MenuDict,
     level3_X_PopularStocks_MenuDict,
     level3_X_PotentialProfitable_MenuDict,
     PRICE_CROSS_SMA_EMA_DIRECTION_MENUDICT,
@@ -414,7 +415,13 @@ class MenuManager:
                 else:
                     execute_option = int(execute_option)
                     
-                    if execute_option < 0 or execute_option > MAX_MENU_OPTION:
+                    if (
+                        execute_option < 0
+                        or (
+                            execute_option > MAX_SUPPORTED_MENU_OPTION
+                            and execute_option != MAX_MENU_OPTION
+                        )
+                    ):
                         raise ValueError
             else:
                 execute_option = 0
@@ -504,6 +511,12 @@ class MenuManager:
                         self.menu_choice_hierarchy
                         + f'>{level3_X_PopularStocks_MenuDict[self.selected_choice["3"]].strip()}'
                     )
+
+                elif self.selected_choice["2"] == "51":
+                    self.menu_choice_hierarchy = (
+                        self.menu_choice_hierarchy
+                        + f'>{level3_X_NewsOutlook_MenuDict[self.selected_choice["3"]].strip()}'
+                    )
                     
                 elif self.selected_choice["2"] == "33":
                     self.menu_choice_hierarchy = (
@@ -554,7 +567,8 @@ class MenuManager:
         
         if len(run_option_name) >= 5:
             PKAnalyticsService().send_event(run_option_name)
-            
+        
+        ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
         OutputControls().printOutput(
             colorText.FAIL
             + f"  [+] You chose: {report_title} "
@@ -661,10 +675,11 @@ class MenuManager:
                     slicewindow_param = f" --slicewindow {self.user_passed_args.slicewindow}" if self.user_passed_args.slicewindow else ""
                     fname_param = f" --fname {self.results_contents_encoded}" if self.results_contents_encoded else ""
                     launcher = f"python3.12 {launcher}" if (launcher.endswith(".py\"") or launcher.endswith(".py")) else launcher
-                    
+                    exit_param = " -e" if self.user_passed_args.exit else ''
+                    ans_param = " -a Y" if self.user_passed_args.answerdefault else ''
                     OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener in quick backtest mode. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} --backtestdaysago {int(backtest_days_ago)}{requesting_user}{enable_log}{enable_telegram_mode}{stock_list_param}{slicewindow_param}{fname_param}{colorText.END}\n{colorText.WARN}Press Ctrl + C to exit quick backtest mode.{colorText.END}")
                     sleep(2)
-                    os.system(f"{launcher} --systemlaunched -a Y -e --backtestdaysago {int(backtest_days_ago)}{requesting_user}{enable_log}{enable_telegram_mode}{stock_list_param}{slicewindow_param}{fname_param}")
+                    os.system(f"{launcher} --systemlaunched{ans_param}{exit_param} --backtestdaysago {int(backtest_days_ago)}{requesting_user}{enable_log}{enable_telegram_mode}{stock_list_param}{slicewindow_param}{fname_param}")
                     ConsoleUtility.PKConsoleTools.clearScreen(clearAlways=True, forceTop=True)
                     return None, None
             elif self.user_passed_args is not None and self.user_passed_args.options is not None:
@@ -778,14 +793,6 @@ class ScanExecutor:
     def run_scanners(self, menu_option, items, tasks_queue, results_queue, num_stocks,
                     backtest_period, iterations, consumers, screen_results, save_results,
                     backtest_df, testing=False):
-        # #region agent log
-        # import json
-        # log_path = os.path.join(Archiver.get_user_data_dir(), "pkscreener-logs.txt")
-        # try:
-        #     with open(log_path, 'a') as f:
-        #         f.write(json.dumps({"sessionId":"debug-session","runId":"run1","hypothesisId":"ALL","location":"MenuManager.py:run_scanners:778","message":"run_scanners entry - scan starting","data":{"menu_option":menu_option,"num_stocks":num_stocks},"timestamp":int(__import__('time').time()*1000)}) + '\n')
-        # except: pass
-        # #endregion
         """
         Execute scanning operations with the given parameters.
         
@@ -1433,7 +1440,7 @@ class TelegramNotifier:
                     if caption is not None:
                         caption = f"{caption.replace('&','n')}"
                     send_photo(photo_file_path, (caption if len(caption) <= 1024 else ""), userID=user)
-                    sleep(2)
+                    # sleep(2)
                 except Exception as e:
                     default_logger().debug(e, exc_info=True)
                     
@@ -1442,7 +1449,7 @@ class TelegramNotifier:
                     if caption is not None and isinstance(caption, str):
                         caption = f"{caption.replace('&','n')}"
                     send_document(document_file_path, (caption if len(caption) <= 1024 else ""), userID=user)
-                    sleep(2)
+                    # sleep(2)
                 except Exception as e:
                     default_logger().debug(e, exc_info=True)
         else:
@@ -1607,7 +1614,7 @@ class TelegramNotifier:
                 )
                 os.remove(png_name + png_extension)
         except Exception as e:
-            default_logger().debug(e, exc_info=True)
+            default_logger().debug(f"MenuManager.TelegramNotifier.send_quick_scan_result: {e}", exc_info=True)
             pass
 
 
@@ -1820,12 +1827,12 @@ class DataManager:
             
         return list_stock_codes
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def get_performance_stats(self):
         """Get performance statistics from Morningstar."""
         return self.mstar_fetcher.fetchMorningstarStocksPerformanceForExchange()
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def get_mfi_stats(self, pop_option):
         """
         Get MFI (Money Flow Index) statistics.
@@ -1980,7 +1987,7 @@ class BacktestManager:
         
         return index_option, execute_option, backtest_period
 
-    @Halo(text='', spinner='dots')
+    @PKHalo(text='', spinner='dots')
     def prepare_grouped_x_ray(self, backtest_period, backtest_df):
         """
         Prepare grouped X-ray analysis for backtest results.

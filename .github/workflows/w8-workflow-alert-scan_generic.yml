@@ -86,146 +86,575 @@ jobs:
       with:
         python-version: ${{ inputs.targetPythonVersion || 3.12 }}
 
-    - name: Restore Dependencies from Windows Cache
-      if: startsWith(runner.os, 'Windows')
+    # ============================================================================
+    # CHECK FOR TENSORFLOW REQUIREMENT
+    # ============================================================================
+    - name: Check if TensorFlow is required (X:N pattern)
+      id: check-tensorflow
+      shell: bash
+      run: |
+        PARAMS="${{ inputs.params }}"
+        echo "Checking parameters: $PARAMS"
+        
+        # Look for -o followed by anything containing the literal "X:N"
+        # This will match:
+        #   -o X:N
+        #   -o X:N:
+        #   -o X:N::
+        #   -o X:N:D:D:D:D:D
+        #   -o X:N::D:D:D:D:D
+        #   etc.
+        if [[ "$PARAMS" =~ -o[[:space:]]*[^[:space:]]*X:N[^[:space:]]*([[:space:]]|$) ]]; then
+          MATCHED="${BASH_REMATCH[0]}"
+          echo "✅ X:N pattern detected in: $MATCHED"
+          echo "requires_tensorflow=true" >> $GITHUB_OUTPUT
+          echo "TF_VERSION=2.16.1" >> $GITHUB_OUTPUT
+        else
+          echo "❌ No X:N pattern detected"
+          echo "requires_tensorflow=false" >> $GITHUB_OUTPUT
+        fi
+
+    # ============================================================================
+    # GET LATEST RELEASE VERSION
+    # ============================================================================
+    # Note: The above step depends on releaseurlsetter output.
+    # We need to restructure - let's run githubutilities first
+    - name: Environment setup to get latest EXE
+      shell: bash
+      id: releaseurlsetter
+      run: |
+        pip install requests
+        python3 .github/workflows/githubutilities.py -d
+
+    # ============================================================================
+    # CHECK MARKET HOURS (IST: Monday-Friday 9:15 AM to 3:30 PM)
+    # ============================================================================
+    - name: Check if currently in market hours
+      id: market-hours-check
+      shell: bash
+      run: |
+        # Get current day of week (1=Monday, 5=Friday, 6=Saturday, 7=Sunday)
+        DAY_OF_WEEK=$(TZ='Asia/Kolkata' date +%u)
+        CURRENT_HOUR=$(TZ='Asia/Kolkata' date +%H)
+        CURRENT_MIN=$(TZ='Asia/Kolkata' date +%M)
+        CURRENT_TIME=$((10#$CURRENT_HOUR * 60 + 10#$CURRENT_MIN))
+        
+        # Market hours: 9:15 AM to 3:30 PM IST on weekdays
+        MARKET_OPEN=$((9 * 60 + 15))   # 9:15 AM
+        MARKET_CLOSE=$((15 * 60 + 30)) # 3:30 PM
+        
+        echo "Current IST time: $CURRENT_HOUR:$CURRENT_MIN, Day: $DAY_OF_WEEK"
+        echo "Market hours: Monday-Friday, 9:15 AM to 3:30 PM IST"
+        
+        # Check if it's a weekday (Monday=1 through Friday=5)
+        if [ $DAY_OF_WEEK -ge 1 ] && [ $DAY_OF_WEEK -le 5 ]; then
+          if [ $CURRENT_TIME -ge $MARKET_OPEN ] && [ $CURRENT_TIME -lt $MARKET_CLOSE ]; then
+            echo "🕒 MARKET HOURS ACTIVE - Will NOT use cached data"
+            echo "is_market_hours=true" >> $GITHUB_OUTPUT
+            echo "should_restore_cache=false" >> $GITHUB_OUTPUT
+            echo "should_save_cache=false" >> $GITHUB_OUTPUT
+          else
+            echo "🕒 Non-market hours - Will restore cached data before scan"
+            echo "is_market_hours=false" >> $GITHUB_OUTPUT
+            echo "should_restore_cache=true" >> $GITHUB_OUTPUT
+            echo "should_save_cache=true" >> $GITHUB_OUTPUT
+          fi
+        else
+          echo "🕒 Weekend - Will restore cached data before scan"
+          echo "is_market_hours=false" >> $GITHUB_OUTPUT
+          echo "should_restore_cache=true" >> $GITHUB_OUTPUT
+          echo "should_save_cache=true" >> $GITHUB_OUTPUT
+        fi
+
+    # ============================================================================
+    # RESTORE STOCK DATA CACHE (BEFORE SCAN - Non-market hours only)
+    # ============================================================================
+    - name: Restore Stock Data Cache (before scan)
+      if: steps.market-hours-check.outputs.should_restore_cache == 'true'
+      uses: actions/cache/restore@v4
+      id: stock-data-restore
+      with:
+        path: |
+          results/Data/
+        # Use a consistent key pattern to share cache across runs
+        key: stock-data-${{ runner.os }}-${{ github.run_id }}-${{ github.run_number }}
+        restore-keys: |
+          stock-data-${{ runner.os }}-
+          stock-data-
+
+    - name: Log cache restore status
+      if: steps.market-hours-check.outputs.should_restore_cache == 'true'
+      shell: bash
+      run: |
+        echo "=== Cache Restore Status ==="
+        echo "Cache hit: ${{ steps.stock-data-restore.outputs.cache-hit }}"
+        if [ -d "results/Data" ]; then
+          echo "Files restored from cache:"
+          ls -la results/Data/ 2>/dev/null || echo "Directory empty"
+          # Count files
+          PKL_COUNT=$(find results/Data -name "*.pkl" 2>/dev/null | wc -l)
+          JSON_COUNT=$(find results/Data -name "*.json" 2>/dev/null | wc -l)
+          echo "📊 Restored: $PKL_COUNT .pkl files, $JSON_COUNT .json files"
+        else
+          echo "No cached data restored - will download fresh"
+        fi
+
+    # ============================================================================
+    # SET PLATFORM-SPECIFIC EXECUTABLE NAMES
+    # ============================================================================
+    - name: Set executable names based on platform
+      id: exe-names
+      shell: bash
+      run: |
+        if [ "${{ runner.os }}" == "Linux" ]; then
+          echo "binary_name=pkscreenercli_x64.bin" >> $GITHUB_OUTPUT
+          echo "compressed_name=pkscreenercli_x64.bin.gz" >> $GITHUB_OUTPUT
+        elif [ "${{ runner.os }}" == "Windows" ]; then
+          echo "binary_name=pkscreenercli.exe" >> $GITHUB_OUTPUT
+          echo "compressed_name=pkscreenercli.exe.gz" >> $GITHUB_OUTPUT
+        elif [ "${{ runner.os }}" == "macOS" ]; then
+          echo "binary_name=pkscreenercli_macos" >> $GITHUB_OUTPUT
+          echo "compressed_name=pkscreenercli_macos.gz" >> $GITHUB_OUTPUT
+        fi
+
+    # - name: Get cache version identifier
+    #   id: cache-id
+    #   shell: bash
+    #   run: |
+    #     # Use run_id + run_attempt for uniqueness
+    #     echo "cache_suffix=${{ github.run_id }}-${{ github.run_attempt }}" >> $GITHUB_OUTPUT
+
+    # ============================================================================
+    # RESTORE EXECUTABLE CACHE (BEFORE SCAN)
+    # ============================================================================
+    # RESTORE - Look for any cached version (use restore-keys)
+    # - name: Restore Executable Cache (before scan)
+    #   id: exe-cache-restore
+    #   uses: actions/cache/restore@v4
+    #   with:
+    #     path: ${{ steps.exe-names.outputs.compressed_name }}
+    #     # Try exact match with specific version + run_id first
+    #     key: exe-${{ runner.os }}-${{ steps.releaseurlsetter.outputs.VERSION }}-${{ steps.cache-id.outputs.cache_suffix }}
+    #     # Then fall back to any version of this release
+    #     restore-keys: |
+    #       exe-${{ runner.os }}-${{ steps.releaseurlsetter.outputs.VERSION }}-
+    #       exe-${{ runner.os }}-
+
+    # ============================================================================
+    # CACHE EXECUTABLE - Single action that handles both restore and save
+    # ============================================================================
+    - name: Cache Executable
+      id: exe-cache
       uses: actions/cache@v4
       with:
-        path: ~\AppData\Local\pip\Cache
-        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+        # Cache the raw binary: actions/cache already zstd-compresses, so a
+        # gzip layer only added ~25s per run and no size benefit.
+        path: ${{ steps.exe-names.outputs.binary_name }}
+        # Exact key only. A restore-keys fallback would restore an OLD
+        # release's binary (~800MB, ~5s), report cache-hit=false and then
+        # download the right one anyway.
+        key: exe-${{ runner.os }}-${{ steps.releaseurlsetter.outputs.VERSION }}
+            
+    # - name: Log executable cache restore status
+    #   shell: bash
+    #   run: |
+    #     echo "=== Executable Cache Restore Status ==="
+    #     echo "Cache hit: ${{ steps.exe-cache-restore.outputs.cache-hit }}"
+    #     if [ -f "${{ steps.exe-names.outputs.compressed_name }}" ]; then
+    #       FILE_SIZE=$(stat -c%s "${{ steps.exe-names.outputs.compressed_name }}" 2>/dev/null || stat -f%z "${{ steps.exe-names.outputs.compressed_name }}" 2>/dev/null)
+    #       echo "✅ Compressed executable restored from cache: $FILE_SIZE bytes"
+    #     else
+    #       echo "📦 No cached executable found - will download fresh"
+    #     fi
+
+    # ============================================================================
+    # DOWNLOAD & COMPRESS EXECUTABLE (if not cached)
+    # ============================================================================
+    # DOWNLOAD - ONLY if cache not hit
+    - name: Download and compress executable on Ubuntu
+      id: download-exe-ubuntu
+      if: (steps.exe-cache.outputs.cache-hit != 'true') && startsWith(runner.os, 'Linux') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+      shell: bash
+      env:
+        exe_path: ${{ steps.releaseurlsetter.outputs.DOWNLOAD_URL }}
+      run: |
+        BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
+        COMPRESSED_NAME="${{ steps.exe-names.outputs.compressed_name }}"
+        
+        echo "📦 Downloading executable from: $exe_path"
+        curl -o "$BINARY_NAME" -JL "$exe_path"
+        
+        # Verify download was successful
+        if [ ! -f "$BINARY_NAME" ]; then
+          echo "ERROR: Failed to download executable"
+          exit 1
+        fi
+        
+        # Check file size (should be > 100MB)
+        FILE_SIZE=$(stat -c%s "$BINARY_NAME")
+        if [ $FILE_SIZE -lt 100000000 ]; then
+          echo "ERROR: Downloaded file is too small ($FILE_SIZE bytes). Possible corrupted download."
+          exit 1
+        fi
+        
+        echo "✅ Downloaded executable size: $FILE_SIZE bytes"
+        chmod +x "$BINARY_NAME"
+        
+        # # Compress to save storage (700+ MB -> ~200 MB)
+        # echo "🗜️ Compressing executable..."
+        # gzip -c "$BINARY_NAME" > "$COMPRESSED_NAME"
+        
+        # # Verify compressed file was created
+        # if [ ! -f "$COMPRESSED_NAME" ]; then
+        #   echo "ERROR: Failed to create compressed file"
+        #   exit 1
+        # fi
+        
+        # ORIGINAL_SIZE=$(stat -c%s "$BINARY_NAME")
+        # COMPRESSED_SIZE=$(stat -c%s "$COMPRESSED_NAME")
+        # RATIO=$(echo "scale=1; (1 - $COMPRESSED_SIZE/$ORIGINAL_SIZE) * 100" | bc)
+        # echo "✅ Compression complete: $ORIGINAL_SIZE -> $COMPRESSED_SIZE bytes (${RATIO}% saved)"
+        
+        echo "✅ Executable ready at: $BINARY_NAME"
+
+    - name: Download and compress executable on Windows
+      id: download-exe-windows
+      if: (steps.exe-cache.outputs.cache-hit != 'true') && startsWith(runner.os, 'Windows') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+      shell: bash
+      env:
+        exe_path: ${{ steps.releaseurlsetter.outputs.DOWNLOAD_URL }}
+      run: |
+        BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
+        COMPRESSED_NAME="${{ steps.exe-names.outputs.compressed_name }}"
+
+        echo "📦 Downloading executable from: $exe_path"
+        curl -o "$BINARY_NAME" -JL "$exe_path"
+        
+        # Verify download was successful
+        if [ ! -f "$BINARY_NAME" ]; then
+          echo "ERROR: Failed to download executable"
+          exit 1
+        fi
+        
+        # Check file size
+        FILE_SIZE=$(stat -c%s "$BINARY_NAME")
+        if [ $FILE_SIZE -lt 100000000 ]; then
+          echo "ERROR: Downloaded file is too small ($FILE_SIZE bytes). Possible corrupted download."
+          exit 1
+        fi
+        
+        echo "✅ Downloaded executable size: $FILE_SIZE bytes"
+        
+        # # Compress to save storage
+        # echo "🗜️ Compressing executable..."
+        # gzip -c "$BINARY_NAME" > "$COMPRESSED_NAME"
+        
+        # # Verify compressed file was created
+        # if [ ! -f "$COMPRESSED_NAME" ]; then
+        #   echo "ERROR: Failed to create compressed file"
+        #   exit 1
+        # fi
+        
+        # ORIGINAL_SIZE=$(stat -c%s "$BINARY_NAME")
+        # COMPRESSED_SIZE=$(stat -c%s "$COMPRESSED_NAME")
+        # RATIO=$(echo "scale=1; (1 - $COMPRESSED_SIZE/$ORIGINAL_SIZE) * 100" | bc)
+        # echo "✅ Compression complete: $ORIGINAL_SIZE -> $COMPRESSED_SIZE bytes (${RATIO}% saved)"
+        
+        echo "✅ Executable ready at: $BINARY_NAME"
+
+    # ============================================================================
+    # DECOMPRESS EXECUTABLE FOR USE (if cached)
+    # ============================================================================
+    - name: Prepare cached executable (Ubuntu)
+      if: (steps.exe-cache.outputs.cache-hit == 'true') && startsWith(runner.os, 'Linux') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+      shell: bash
+      run: |
+        BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
+        if [ ! -f "$BINARY_NAME" ]; then
+          echo "ERROR: Cached executable not found: $BINARY_NAME"
+          exit 1
+        fi
+        chmod +x "$BINARY_NAME"
+        FILE_SIZE=$(stat -c%s "$BINARY_NAME")
+        echo "✅ Executable restored from cache: $FILE_SIZE bytes"
+
+    - name: Prepare cached executable (Windows)
+      if: (steps.exe-cache.outputs.cache-hit == 'true') && startsWith(runner.os, 'Windows') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+      shell: bash
+      run: |
+        BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
+        if [ ! -f "$BINARY_NAME" ]; then
+          echo "ERROR: Cached executable not found: $BINARY_NAME"
+          exit 1
+        fi
+        FILE_SIZE=$(stat -c%s "$BINARY_NAME")
+        echo "✅ Executable restored from cache: $FILE_SIZE bytes"
+
+    # ============================================================================
+    # VALIDATE EXECUTABLE INTEGRITY
+    # ============================================================================
+    # - name: Validate executable integrity
+    #   id: validate-exe
+    #   if: steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+    #   shell: bash
+    #   run: |
+    #     if [ "${{ runner.os }}" == "Linux" ]; then
+    #       BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
+    #     else
+    #       BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
+    #     fi
+        
+    #     echo "🔍 Validating executable: $BINARY_NAME"
+        
+    #     if [ ! -f "$BINARY_NAME" ]; then
+    #       echo "ERROR: Executable not found at $BINARY_NAME"
+    #       echo "valid=false" >> $GITHUB_OUTPUT
+    #       exit 1
+    #     fi
+        
+    #     # Check if it's a valid ELF binary (Linux)
+    #     if [ "${{ runner.os }}" == "Linux" ]; then
+    #       if file "$BINARY_NAME" | grep -q "ELF 64-bit"; then
+    #         echo "✅ Valid ELF 64-bit binary detected"
+    #         echo "valid=true" >> $GITHUB_OUTPUT
+    #       else
+    #         echo "❌ Invalid or corrupted binary - not an ELF file"
+    #         file "$BINARY_NAME"
+    #         echo "valid=false" >> $GITHUB_OUTPUT
+    #         # Force cache to be invalidated for next run
+    #         echo "corrupted=true" >> $GITHUB_OUTPUT
+    #         exit 1
+    #       fi
+    #     else
+    #       # Windows - check if it's a valid PE executable
+    #       if file "$BINARY_NAME" | grep -q "PE32\|PE32+"; then
+    #         echo "✅ Valid Windows PE executable detected"
+    #         echo "valid=true" >> $GITHUB_OUTPUT
+    #       else
+    #         echo "❌ Invalid or corrupted Windows executable"
+    #         file "$BINARY_NAME"
+    #         echo "valid=false" >> $GITHUB_OUTPUT
+    #         echo "corrupted=true" >> $GITHUB_OUTPUT
+    #         exit 1
+    #       fi
+    #     fi
+        
+    #     # Test run with --help to ensure it works
+    #     echo "🧪 Testing executable with --help..."
+    #     if "$BINARY_NAME" --help > /dev/null 2>&1; then
+    #       echo "✅ Executable runs successfully"
+    #     else
+    #       echo "⚠️ Executable may be corrupted - run with --help failed"
+    #       echo "corrupted=true" >> $GITHUB_OUTPUT
+    #     fi
+
+    # ============================================================================
+    # CACHING STRATEGY 1: Global pip cache (fast)
+    # ============================================================================
+    - name: Cache pip packages
+      uses: actions/cache@v4
+      id: pip-cache
+      if: steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      with:
+        path: |
+          ~/.cache/pip
+          ~\AppData\Local\pip\Cache
+        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt', '**/requirements-dev.txt', '**/pyproject.toml', '**/setup.py') }}-${{ inputs.targetPythonVersion }}
         restore-keys: |
           ${{ runner.os }}-pip-
 
-    - name: Load Cache for Linux Dependencies
+    # ============================================================================
+    # CACHING STRATEGY 2: Virtual environment (most comprehensive)
+    # ============================================================================
+    - name: Cache Python virtual environment
+      id: venv-cache
       uses: actions/cache@v4
-      if: startsWith(runner.os, 'Linux')
+      if: steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      with:
+        path: .venv
+        key: ${{ runner.os }}-venv-${{ hashFiles('**/requirements.txt', '**/requirements-dev.txt', '**/pyproject.toml', '**/setup.py') }}-${{ inputs.targetPythonVersion }}
+        restore-keys: |
+          ${{ runner.os }}-venv-
+
+    # ============================================================================
+    # CACHING STRATEGY 3: TA-Lib compiled libraries (Linux only)
+    # ============================================================================
+    - name: Load Cache for Linux Dependencies
+      if: startsWith(runner.os, 'Linux') && steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      uses: actions/cache@v4
       with:
         path: |
           /usr/include/ta-lib
           /usr/bin/ta-lib-config
           /usr/lib/libta_lib.la
           /usr/lib/libta_lib.a
-        key: ${{ runner.os }}-talib
+        key: ${{ runner.os }}-talib-${{ inputs.installtalib }}
         restore-keys: |
-          ${{ runner.os }}-talib
-        
-    - name: Restore Dependencies from Ubuntu Cache
-      if: startsWith(runner.os, 'Linux')
-      uses: actions/cache@v4
-      id: cache-venv  # name for referring later
-      with:
-        path: ./.venv/  # what we cache: the virtualenv
-        # The cache key depends on requirements.txt
-        key: ${{ runner.os }}-venv-${{ hashFiles('**/requirements*.txt') }}
-        restore-keys: |
-          ${{ runner.os }}-venv-
+          ${{ runner.os }}-talib-
+
+    # ============================================================================
+    # INSTALLATION STEPS (using caches when available)
+    # ============================================================================
+    
+    # Create virtual environment if cache miss
+    - name: Create virtual environment (if needed)
+      if: steps.venv-cache.outputs.cache-hit != 'true' && steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      run: |
+        rm -rf .venv
+        # The venv module ships with the interpreter installed by actions/setup-python.
+        # (apt has no "python-venv" package; on Debian/Ubuntu it is "python3-venv".)
+        python -m venv .venv
+
+    # Activate virtual environment for all subsequent Python steps
+    - name: Activate virtual environment
+      if: steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      run: |
+        echo "${{ github.workspace }}/.venv/bin" >> $GITHUB_PATH
+        echo "VIRTUAL_ENV=${{ github.workspace }}/.venv" >> $GITHUB_ENV
+        echo "PATH=${{ github.workspace }}/.venv/bin:$PATH" >> $GITHUB_ENV
+
+    # Upgrade pip (always do this, it's fast)
+    - name: Upgrade pip
+      if: steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      run: |
+        python3.12 -m pip install --upgrade pip
 
     - name: Install TA-Lib for Windows
       if: ${{ inputs.installtalib != 'N' && startsWith(runner.os, 'Windows') }}
       shell: bash
       run: |
-        python3 -m pip install --upgrade pip
-        pip3 install requests
+        pip install requests
         cd .github/dependencies/
-        if [[ "${{ inputs.targetPythonVersion }}" == "" ]] ;then
-          pip3 install ta_lib-0.6.0-cp312-cp312-win_amd64.whl
-        elif [[ "${{ inputs.targetPythonVersion }}" == "3.9" ]] ;then
-          pip3 install TA_Lib-0.4.19-cp39-cp39-win_amd64.whl
-        elif [[ "${{ inputs.targetPythonVersion }}" == "3.11" ]] ;then
-          pip3 install TA_Lib-0.4.29-cp311-cp311-win_amd64.whl
-        elif [[ "${{ inputs.targetPythonVersion }}" == "3.12" ]] ;then
-          pip3 install ta_lib-0.6.0-cp312-cp312-win_amd64.whl
+        if [[ "${{ inputs.targetPythonVersion }}" == "" ]] || [[ "${{ inputs.targetPythonVersion }}" == "3.12" ]]; then
+          pip install ta_lib-0.6.0-cp312-cp312-win_amd64.whl
+        elif [[ "${{ inputs.targetPythonVersion }}" == "3.9" ]]; then
+          pip install TA_Lib-0.4.19-cp39-cp39-win_amd64.whl
+        elif [[ "${{ inputs.targetPythonVersion }}" == "3.11" ]]; then
+          pip install TA_Lib-0.4.29-cp311-cp311-win_amd64.whl
         fi
 
     - name: Install TA-Lib for Linux
       if: ${{ inputs.installtalib != 'N' && startsWith(runner.os, 'Linux') }}
       run: |
         cd .github/dependencies/
-        pwd
         sudo dpkg -i ta-lib_0.6.4_amd64.deb
         cd /home/runner/work/PKScreener/PKScreener/
-        pip3 install ta-lib==0.6.0
+        pip install ta-lib==0.6.0
 
-    - name: Environment setup to get latest EXE
-      shell: bash
-      id: releaseurlsetter
+    # Install base Python dependencies (will use pip cache if available)
+    - name: Install base Python dependencies
+      if: steps.check-tensorflow.outputs.requires_tensorflow == 'true'
       run: |
-        pip3 install requests
-        python3 .github/workflows/githubutilities.py -d
+        # Install from requirements first (cached packages will be used)
+        pip install -r requirements.txt
+        # Install the package itself
+        pip install -e .
+        
+    - name: Install TensorFlow and Keras (when required)
+      if: steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      shell: bash
+      run: |
+        echo "📦 Installing TensorFlow ${{ steps.check-tensorflow.outputs.TF_VERSION }}..."
+        
+        # Install TensorFlow with specific version
+        pip install tensorflow==${{ steps.check-tensorflow.outputs.TF_VERSION }}
+        
+        # Verify installation
+        python -c "
+        import tensorflow as tf
+        print(f'✅ TensorFlow {tf.__version__} installed successfully')
+        print(f'   GPU available: {tf.config.list_physical_devices(\"GPU\")}')"
+        
+        # Install Keras
+        pip install keras==3.6.0
+        python -c "
+        import keras
+        print(f'✅ Keras {keras.__version__} installed successfully')"
+
+    # ============================================================================
+    # POST-CACHE: Save virtual environment if it was just created
+    # ============================================================================
+    - name: Save virtual environment to cache
+      if: steps.venv-cache.outputs.cache-hit != 'true' && steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      run: |
+        echo "✅ Virtual environment created and will be cached for future runs"
+        # The cache action will automatically save after this step
 
     # Phase 1: Binary caching to reduce scan latency by 30-60s
-    - name: Cache PKScreener Binary (Linux)
-      if: startsWith(runner.os, 'Linux')
-      uses: actions/cache@v4
-      id: binary-cache-linux
-      with:
-        path: /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin
-        key: ${{ runner.os }}-pkscreener-bin-${{ steps.releaseurlsetter.outputs.VERSION }}
-        restore-keys: |
-          ${{ runner.os }}-pkscreener-bin-
+    # - name: Cache PKScreener Binary (Linux)
+    #   if: startsWith(runner.os, 'Linux')
+    #   uses: actions/cache@v4
+    #   id: binary-cache-linux
+    #   with:
+    #     path: /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin
+    #     key: ${{ runner.os }}-pkscreener-bin-${{ steps.releaseurlsetter.outputs.VERSION }}
+    #     restore-keys: |
+    #       ${{ runner.os }}-pkscreener-bin-
 
-    - name: Cache PKScreener Binary (Windows)
-      if: startsWith(runner.os, 'Windows')
-      uses: actions/cache@v4
-      id: binary-cache-windows
-      with:
-        path: pkscreenercli.exe
-        key: ${{ runner.os }}-pkscreener-bin-${{ steps.releaseurlsetter.outputs.VERSION }}
-        restore-keys: |
-          ${{ runner.os }}-pkscreener-bin-
+    # - name: Cache PKScreener Binary (Windows)
+    #   if: startsWith(runner.os, 'Windows')
+    #   uses: actions/cache@v4
+    #   id: binary-cache-windows
+    #   with:
+    #     path: pkscreenercli.exe
+    #     key: ${{ runner.os }}-pkscreener-bin-${{ steps.releaseurlsetter.outputs.VERSION }}
+    #     restore-keys: |
+    #       ${{ runner.os }}-pkscreener-bin-
 
-    - name: Download latest executable on Windows
-      shell: cmd
-      if: startsWith(runner.os, 'Windows') && steps.binary-cache-windows.outputs.cache-hit != 'true'
-      env:
-        exe_path: ${{ steps.releaseurlsetter.outputs.DOWNLOAD_URL }}
-      run: |
-        curl -o pkscreenercli.exe -JL %exe_path%
+    # - name: Download latest executable on Windows
+    #   shell: cmd
+    #   if: startsWith(runner.os, 'Windows') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+    #   env:
+    #     exe_path: ${{ steps.releaseurlsetter.outputs.DOWNLOAD_URL }}
+    #   run: |
+    #     curl -o pkscreenercli.exe -JL %exe_path%
 
-    - name: Download latest executable on Ubuntu
-      shell: bash
-      if: startsWith(runner.os, 'Linux') && steps.binary-cache-linux.outputs.cache-hit != 'true'
-      env:
-        exe_path: ${{ steps.releaseurlsetter.outputs.DOWNLOAD_URL }}
-      run: |
-        curl -o /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin -JL $exe_path
-        chmod +x /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin
+    # - name: Download latest executable on Ubuntu
+    #   shell: bash
+    #   if: startsWith(runner.os, 'Linux') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+    #   env:
+    #     exe_path: ${{ steps.releaseurlsetter.outputs.DOWNLOAD_URL }}
+    #   run: |
+    #     curl -o /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin -JL $exe_path
+    #     chmod +x /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin
 
-    - name: Validate and ensure binary is executable
-      shell: bash
-      if: startsWith(runner.os, 'Linux')
-      env:
-        exe_path: ${{ steps.releaseurlsetter.outputs.DOWNLOAD_URL }}
-      run: |
-        BINARY_PATH="/home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin"
-        download_binary() {
-          echo "Downloading binary from: $exe_path"
-          curl -f -o "$BINARY_PATH" -JL "$exe_path" || {
-            echo "ERROR: Failed to download binary. The release may not include Linux binaries yet."
-            echo "Please ensure the build workflow has completed and created the Linux binary."
-            exit 1
-          }
-          chmod +x "$BINARY_PATH"
-        }
-        # Check if binary exists and is valid ELF format
-        if [ -f "$BINARY_PATH" ]; then
-          if file "$BINARY_PATH" | grep -q "ELF 64-bit"; then
-            echo "Binary is valid ELF format"
-            chmod +x "$BINARY_PATH"
-          else
-            echo "Binary is corrupted or wrong format, re-downloading..."
-            rm -f "$BINARY_PATH"
-            download_binary
-          fi
-        else
-          echo "Binary not found, downloading..."
-          download_binary
-        fi
-        # Final validation
-        if ! file "$BINARY_PATH" | grep -q "ELF 64-bit"; then
-          echo "ERROR: Downloaded file is not a valid Linux binary"
-          file "$BINARY_PATH"
-          exit 1
-        fi
+    # - name: Validate and ensure binary is executable
+    #   shell: bash
+    #   if: startsWith(runner.os, 'Linux')
+    #   env:
+    #     exe_path: ${{ steps.releaseurlsetter.outputs.DOWNLOAD_URL }}
+    #   run: |
+    #     BINARY_PATH="/home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin"
+    #     download_binary() {
+    #       echo "Downloading binary from: $exe_path"
+    #       curl -f -o "$BINARY_PATH" -JL "$exe_path" || {
+    #         echo "ERROR: Failed to download binary. The release may not include Linux binaries yet."
+    #         echo "Please ensure the build workflow has completed and created the Linux binary."
+    #         exit 1
+    #       }
+    #       chmod +x "$BINARY_PATH"
+    #     }
+    #     # Check if binary exists and is valid ELF format
+    #     if [ -f "$BINARY_PATH" ]; then
+    #       if file "$BINARY_PATH" | grep -q "ELF 64-bit"; then
+    #         echo "Binary is valid ELF format"
+    #         chmod +x "$BINARY_PATH"
+    #       else
+    #         echo "Binary is corrupted or wrong format, re-downloading..."
+    #         rm -f "$BINARY_PATH"
+    #         download_binary
+    #       fi
+    #     else
+    #       echo "Binary not found, downloading..."
+    #       download_binary
+    #     fi
+    #     # Final validation
+    #     if ! file "$BINARY_PATH" | grep -q "ELF 64-bit"; then
+    #       echo "ERROR: Downloaded file is not a valid Linux binary"
+    #       file "$BINARY_PATH"
+    #       exit 1
+    #     fi
+
     - name: Configure env.dev file
       shell: bash
       env:
@@ -251,14 +680,14 @@ jobs:
         KPWD: ${{ secrets.KPWD }}
         KTOTP: ${{ secrets.KTOTP }}
         DB_TYPE: "local"
-        DB_TICKS: ${{ secrets.DB_TICKS }}
+        DB_TICKS: ${{ vars.DB_TICKS || '0' }}
         TBTOKEN: ${{ secrets.TBTOKEN }}
         BBTOKEN: ${{ secrets.BBTOKEN }}
         Tel_API_ID: ${{ secrets.Tel_API_ID }}
         Tel_API_Hash: ${{ secrets.Tel_API_Hash }}
         Tel_Phone_Number: ${{ secrets.Tel_Phone_Number }}
         TEL_SESSION_DATA: ${{ secrets.TEL_SESSION_DATA }}
-        SUBSCRIPTION_ENABLED: ${{ secrets.SUBSCRIPTION_ENABLED }}
+        SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
       run: |
         # Quote all values to handle spaces properly
         cat > .env.dev << EOF
@@ -296,54 +725,34 @@ jobs:
         
         echo "Created .env.dev file with secrets (values quoted)"
 
-
-    # Phase 2: Restore pre-cached stock data for faster scans (only during non-trading hours)
-    - name: Check current time in IST
-      id: time-check
-      shell: bash
-      run: |
-        # Get current time in IST
-        CURRENT_HOUR=$(TZ='Asia/Kolkata' date +%H)
-        CURRENT_MIN=$(TZ='Asia/Kolkata' date +%M)
-        CURRENT_TIME=$((10#$CURRENT_HOUR * 60 + 10#$CURRENT_MIN))
-        
-        # Trading hours: 9:15 AM to 4:00 PM IST
-        MARKET_OPEN=$((9 * 60 + 15))  # 9:15 AM
-        MARKET_CLOSE=$((16 * 60 + 0))   # 4:00 PM
-        
-        echo "Current IST time: $CURRENT_HOUR:$CURRENT_MIN"
-        echo "Market open: 9:15, Market close: 16:00"
-        
-        if [ $CURRENT_TIME -ge $MARKET_OPEN ] && [ $CURRENT_TIME -lt $MARKET_CLOSE ]; then
-          echo "🕒 Market hours detected - skipping cache restore to ensure fresh data"
-          echo "USE_CACHE=false" >> $GITHUB_OUTPUT
-        else
-          echo "🕒 Non-market hours detected - using cached data for faster scans"
-          echo "USE_CACHE=true" >> $GITHUB_OUTPUT
-        fi
-
-    - name: Restore Stock Data Cache (Non-market hours only)
-      if: steps.time-check.outputs.USE_CACHE == 'true'
-      uses: actions/cache@v4
-      with:
-        path: results/Data/
-        key: stock-data-${{ github.run_id }}
-        restore-keys: |
-          stock-data-
-          
-    - name: Clear cache during market hours (optional)
-      if: steps.time-check.outputs.USE_CACHE == 'false'
-      shell: bash
-      run: |
-        echo "🧹 Market hours - ensuring fresh data by removing any cached stock data"
-        rm -rf results/Data/*.pkl results/Data/*.csv 2>/dev/null || true
-        echo "✓ Cache cleared for fresh market data"
-
     - name: Create session file
       run: |
         echo ${{ secrets.TEL_SESSION_DATA }} | base64 -d > user_session.session
         chmod 600 user_session.session
-  
+
+    # ============================================================================
+    # POST-TENSORFLOW SETUP (if needed)
+    # ============================================================================
+    - name: Set environment variables for TensorFlow (if installed)
+      if: steps.check-tensorflow.outputs.requires_tensorflow == 'true'
+      shell: bash
+      run: |
+        echo "🔧 Configuring TensorFlow environment..."
+        
+        # Disable TensorFlow warnings
+        echo "TF_CPP_MIN_LOG_LEVEL=2" >> $GITHUB_ENV
+        
+        # Set memory growth for GPU if available
+        echo "TF_FORCE_GPU_ALLOW_GROWTH=true" >> $GITHUB_ENV
+        
+        # Suppress oneDNN messages
+        echo "TF_ENABLE_ONEDNN_OPTS=0" >> $GITHUB_ENV
+        
+        echo "✓ TensorFlow environment configured"
+
+    # ============================================================================
+    # RUN SCAN (This will download new pkl/json files if not cached)
+    # ============================================================================
     - name: Run Scan on Windows
       shell: cmd
       timeout-minutes: 10
@@ -353,22 +762,114 @@ jobs:
         GSHEET_SERVICE_ACCOUNT_DEV: ${{secrets.GSHEET_SERVICE_ACCOUNT_DEV}}
         GSHEET_VIEWONLY_LINK: ${{secrets.GSHEET_VIEWONLY_LINK}}
         ALERT_TRIGGER: ${{ inputs.alertTrigger || 'N' }}
+        TF_CPP_MIN_LOG_LEVEL: ${{ steps.check-tensorflow.outputs.requires_tensorflow == 'true' && '2' || '' }}
       run: |
         ${{ inputs.prerequisites }}
         pkscreenercli.exe ${{ inputs.params }}
         ${{ inputs.postrun }}
 
-    - name: Run Scan on Ubuntu
+    - name: Run Scan on Ubuntu (binary, no TensorFlow)
       shell: bash
-      timeout-minutes: 10
-      if: startsWith(runner.os, 'Linux')
+      timeout-minutes: 5
+      if: startsWith(runner.os, 'Linux') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
       env:
         RUNNER : "GitHub_Actions"
         GSHEET_SERVICE_ACCOUNT_DEV: ${{secrets.GSHEET_SERVICE_ACCOUNT_DEV}}
         GSHEET_VIEWONLY_LINK: ${{secrets.GSHEET_VIEWONLY_LINK}}
         ALERT_TRIGGER: ${{ inputs.alertTrigger || 'N' }}
+        # timeit: 1
+        # PK_DEBUG_ALL: 1
+        # PKDevTools_Default_Log_Level: 10
+        # PK_LOG_LEVEL: 10
+        # PK_DEBUG_FILES: 'PKAnalytics.py,subscriber.py'
       run: |
         ${{ inputs.prerequisites }}
-        pip3 install libsql
-        /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin ${{ inputs.params }}
+        # pip install libsql
+        export PK_DEBUG_ALL=1
+        /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin -l ${{ inputs.params }}
         ${{ inputs.postrun }}
+        # cat /home/runner/work/PKScreener/PKScreener/results/Data/pkscreener-logs.txt
+        # No gzip step here: it took ~24s per run on an ~850MB binary and
+        # actions/cache already compresses what it stores.
+
+    - name: Run Scan on Ubuntu from source with TensorFlow (if required)
+      shell: bash
+      if: steps.check-tensorflow.outputs.requires_tensorflow == 'true' && startsWith(runner.os, 'Linux')
+      timeout-minutes: 15  # Increased timeout for TensorFlow runs
+      env:
+        RUNNER : "GitHub_Actions"
+        GSHEET_SERVICE_ACCOUNT_DEV: ${{secrets.GSHEET_SERVICE_ACCOUNT_DEV}}
+        GSHEET_VIEWONLY_LINK: ${{secrets.GSHEET_VIEWONLY_LINK}}
+        ALERT_TRIGGER: ${{ inputs.alertTrigger || 'N' }}
+        TF_CPP_MIN_LOG_LEVEL: "2"
+      run: |
+        ${{ inputs.prerequisites }}
+        cd /home/runner/work/PKScreener/PKScreener/
+        export PK_DEBUG_ALL=1
+        python3 pkscreener/pkscreenercli.py -l ${{ inputs.params }}
+        ${{ inputs.postrun }}
+
+    # ============================================================================
+    # HANDLE EXECUTABLE CORRUPTION - Force re-download on next run
+    # # ============================================================================
+    # - name: Mark cache as invalid on corruption
+    #   if: steps.validate-exe.outputs.corrupted == 'true'
+    #   shell: bash
+    #   run: |
+    #     echo "⚠️ Executable corruption detected - will force re-download on next run"
+    #     # Delete the corrupted binary
+    #     if [ "${{ runner.os }}" == "Linux" ]; then
+    #       rm -f pkscreenercli_x64.bin pkscreenercli_x64.bin.gz
+    #     else
+    #       rm -f pkscreenercli.exe pkscreenercli.exe.gz
+    #     fi
+    #     echo "corrupted_executable=true" >> $GITHUB_ENV
+
+    # ============================================================================
+    # SAVE EXECUTABLE CACHE (AFTER SCAN - Only if we downloaded fresh)
+    # # ============================================================================
+    # - name: Save Executable Cache (after scan)
+    #   if: (steps.download-exe-ubuntu.outcome == 'success' || steps.download-exe-windows.outcome == 'success') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+    #   uses: actions/cache/save@v4
+    #   with:
+    #     path: /home/runner/work/PKScreener/PKScreener/${{ steps.exe-names.outputs.compressed_name }}
+    #     key: exe-${{ runner.os }}-${{ steps.releaseurlsetter.outputs.VERSION }}-${{ steps.cache-id.outputs.cache_suffix }}
+
+    # - name: Log executable cache save status
+    #   if: (steps.download-exe-ubuntu.outcome == 'success' || steps.download-exe-windows.outcome == 'success') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
+    #   shell: bash
+    #   run: |
+    #     ls -l
+    #     echo "=== Executable Cache Save Status ==="
+    #     if [ -f /home/runner/work/PKScreener/PKScreener/"${{ steps.exe-names.outputs.compressed_name }}" ]; then
+    #       FILE_SIZE=$(stat -c%s "${{ steps.exe-names.outputs.compressed_name }}" 2>/dev/null || stat -f%z "${{ steps.exe-names.outputs.compressed_name }}" 2>/dev/null)
+    #       echo "💾 Saved compressed executable to cache: $FILE_SIZE bytes"
+    #     else
+    #       echo "⚠️ No compressed executable found to save"
+    #     fi
+
+    # ============================================================================
+    # SAVE STOCK DATA CACHE (AFTER SCAN - Non-market hours only)
+    # ============================================================================
+    - name: Save Stock Data Cache (after scan)
+      if: steps.market-hours-check.outputs.should_save_cache == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          results/Data/
+        key: stock-data-${{ runner.os }}-${{ github.run_id }}-${{ github.run_number }}
+
+    - name: Log cache save status
+      if: steps.market-hours-check.outputs.should_save_cache == 'true'
+      shell: bash
+      run: |
+        echo "=== Cache Save Status ==="
+        if [ -d "results/Data" ]; then
+          PKL_COUNT=$(find results/Data -name "*.pkl" 2>/dev/null | wc -l)
+          JSON_COUNT=$(find results/Data -name "*.json" 2>/dev/null | wc -l)
+          echo "💾 Saved $PKL_COUNT .pkl files and $JSON_COUNT .json files to cache"
+          echo "Files in results/Data:"
+          ls -la results/Data/
+        else
+          echo "⚠️ No data directory found to cache"
+        fi

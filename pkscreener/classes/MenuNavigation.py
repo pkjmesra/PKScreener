@@ -407,7 +407,8 @@ class MenuNavigator:
             params.append(f" --fname {results_contents_encoded}")
         
         extra_params = "".join(params)
-        
+        exit_param = " -e" if user_passed_args.exit else ''
+        ans_param = " -a Y" if user_passed_args.answerdefault else ''
         OutputControls().printOutput(
             f"{colorText.GREEN}Launching PKScreener in quick backtest mode.{colorText.END}\n"
             f"{colorText.FAIL}{launcher} --backtestdaysago {int(backtest_days_ago)}{extra_params}{colorText.END}\n"
@@ -415,7 +416,7 @@ class MenuNavigator:
         )
         sleep(2)
         os.system(
-            f"{launcher} --systemlaunched -a Y -e --backtestdaysago {int(backtest_days_ago)}{extra_params}"
+            f"{launcher} --systemlaunched{ans_param}{exit_param} --backtestdaysago {int(backtest_days_ago)}{extra_params}"
         )
         ConsoleUtility.PKConsoleTools.clearScreen(clearAlways=True, forceTop=True)
     
@@ -620,7 +621,7 @@ def update_menu_choice_hierarchy_impl(
     piped_suffix = ""
     if user_passed_args is not None and user_passed_args.pipedmenus is not None:
         piped_suffix = f" (Piped Scan Mode) [{user_passed_args.pipedmenus}] {past_date}"
-    
+    ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
     OutputControls().printOutput(
         f"{colorText.FAIL}  [+] You chose: {report_title} {menu_choice_hierarchy}{piped_suffix}{colorText.END}"
     )
@@ -673,6 +674,10 @@ def _add_level3_hierarchy(
     
     elif exec_option == "21":  # Popular Stocks
         hierarchy += f'>{level3_popular_stocks_dict[selected_choice["3"]].strip()}'
+
+    elif exec_option == "51":  # News Outlook
+        from pkscreener.classes.MenuOptions import level3_X_NewsOutlook_MenuDict
+        hierarchy += f'>{level3_X_NewsOutlook_MenuDict[selected_choice["3"]].strip()}'
     
     elif exec_option == "33":  # Potential Profitable
         hierarchy += f'>{level3_potential_profitable_dict[selected_choice["3"]].strip()}'

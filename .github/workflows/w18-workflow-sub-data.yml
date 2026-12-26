@@ -87,6 +87,13 @@ jobs:
         pip3 uninstall -y PKDevTools
         pip3 install PKDevTools
         pip3 install PKNSETools
+        # Without libsql PKDevTools cannot reach the Turso DB and falls back to an empty local
+        # SQLite ("no such table: users"), so no user PDFs/OTPs are ever (re)built.
+        pip3 install setuptools libsql
+        pip3 install libsql-experimental || pip3 install libsql || echo "libsql not available (will use SQLite fallback)"
+        pip3 install requests pikepdf
+        # let git merge results/Data/otp_metadata.json record by record whenever bot and workflow commits meet
+        python3 pkscreener/classes/OTPMetadata.py setup-git "$PWD"
 
     - name: Configure env.dev file
       shell: bash
@@ -114,14 +121,14 @@ jobs:
           KPWD: ${{ secrets.KPWD }}
           KTOTP: ${{ secrets.KTOTP }}
           DB_TYPE: "local"
-          DB_TICKS: ${{ secrets.DB_TICKS }}
+          DB_TICKS: ${{ vars.DB_TICKS || '0' }}
           TBTOKEN: ${{ secrets.TBTOKEN }}
           BBTOKEN: ${{ secrets.BBTOKEN }}
           Tel_API_ID: ${{ secrets.Tel_API_ID }}
           Tel_API_Hash: ${{ secrets.Tel_API_Hash }}
           Tel_Phone_Number: ${{ secrets.Tel_Phone_Number }}
           TEL_SESSION_DATA: ${{ secrets.TEL_SESSION_DATA }}
-          SUBSCRIPTION_ENABLED: ${{ secrets.SUBSCRIPTION_ENABLED }}
+          SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
       run: |
           # Quote all values to handle spaces properly
           cat > .env.dev << EOF
@@ -168,9 +175,11 @@ jobs:
 
     - name: Update Sub Data
       shell: bash
-      timeout-minutes: 5
+      timeout-minutes: 50
       continue-on-error: true
       if: ${{ inputs.subtype == 'update' || inputs.subtype == ''}}
+      env:
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
       run: |
         python3 .github/workflows/subworkflows.py --branchname SubData --updatesubscriptions
         ls -l results/Data
@@ -178,9 +187,11 @@ jobs:
 
     - name: Add Sub Data
       shell: bash
-      timeout-minutes: 2
+      timeout-minutes: 20
       continue-on-error: true
       if: ${{ inputs.subtype == 'add' }}
+      env:
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
       run: |
         python3 .github/workflows/subworkflows.py --branchname SubData --addsubscription --subscriptionvalue ${{ inputs.subvalue }} --userid ${{ inputs.userid }}
         ls -l results/Data
@@ -188,150 +199,30 @@ jobs:
   
     - name: Remove Sub Data
       shell: bash
-      timeout-minutes: 2
+      timeout-minutes: 20
       continue-on-error: true
       if: ${{ inputs.subtype == 'remove' }}
+      env:
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
       run: |
         python3 .github/workflows/subworkflows.py --branchname SubData --removesubscription --userid ${{ inputs.userid }}
         ls -l results/Data
         git status
 
-    - name: Remove PDF files committed >=24 hours ago using GitHub API
+    - name: Remove PDF files whose OTP is no longer valid (per otp_metadata.json)
       id: cleanup
       shell: bash
-      timeout-minutes: 5
+      timeout-minutes: 50
       continue-on-error: true
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        echo "🔍 Checking PDF files via GitHub API (no git history needed)..."
-        echo ""
-        
-        # Repository information
-        REPO="pkjmesra/PKScreener"
-        BRANCH="SubData"
-        FOLDER_PATH="results/Data"
-        
-        # Get current timestamp in UTC
-        CURRENT_TIME=$(date +%s)
-        # 24 hours in seconds
-        CUTOFF_TIME=$((CURRENT_TIME - 24*60*60))
-        CUTOFF_DATE=$(date -u -d @$CUTOFF_TIME +"%Y-%m-%d %H:%M:%S" 2>/dev/null || date -u -r $CUTOFF_TIME +"%Y-%m-%d %H:%M:%S" 2>/dev/null)
-        echo "⏰ Keeping files committed after: $CUTOFF_DATE UTC"
-        echo ""
-        
-        # Get list of PDF files from GitHub API
-        echo "Fetching list of PDF files from GitHub..."
-        API_URL="https://api.github.com/repos/$REPO/contents/$FOLDER_PATH?ref=$BRANCH"
-        
-        # Use GitHub API to get file list
-        curl -s -H "Authorization: token $GH_TOKEN" \
-          -H "Accept: application/vnd.github.v3+json" \
-          "$API_URL" > files_response.json
-        
-        # Check if API call was successful
-        if [ $? -ne 0 ] || [ ! -s files_response.json ]; then
-          echo "❌ Failed to fetch file list from GitHub API"
-          echo "removed_count=0" >> $GITHUB_OUTPUT
-          exit 0
-        fi
-        
-        # Check if response contains an error message
-        if grep -q '"message"' files_response.json; then
-          ERROR_MSG=$(jq -r '.message // empty' files_response.json)
-          echo "❌ GitHub API error: $ERROR_MSG"
-          echo "removed_count=0" >> $GITHUB_OUTPUT
-          exit 0
-        fi
-        
-        # Extract PDF files
-        jq -r '.[] | select(.name | endswith(".pdf")) | "\(.name)|\(.path)|\(.sha)"' files_response.json > pdf_files.txt
-        
-        PDF_COUNT=$(wc -l < pdf_files.txt)
-        echo "📋 Found $PDF_COUNT PDF files to check"
-        echo ""
-        
-        REMOVED_COUNT=0
-        TOTAL_SIZE=0
-        KEPT_COUNT=0
-        
-        # Process each PDF file
-        while IFS='|' read -r name path sha; do
-          if [ -n "$name" ]; then
-            echo "📄 Checking: $name"
-            
-            # Get commit date for this file using the commits API
-            COMMITS_API="https://api.github.com/repos/$REPO/commits?path=$path&sha=$BRANCH&per_page=1"
-            
-            COMMIT_RESPONSE=$(curl -s -H "Authorization: token $GH_TOKEN" \
-              -H "Accept: application/vnd.github.v3+json" \
-              "$COMMITS_API")
-            
-            # Extract commit date
-            COMMIT_DATE=$(echo "$COMMIT_RESPONSE" | jq -r '.[0].commit.committer.date // empty' 2>/dev/null)
-            
-            if [ -n "$COMMIT_DATE" ] && [ "$COMMIT_DATE" != "null" ]; then
-              # Convert to timestamp (cross-platform)
-              if date --version >/dev/null 2>&1; then
-                # GNU date
-                COMMIT_TIMESTAMP=$(date -d "$COMMIT_DATE" +%s 2>/dev/null || echo "0")
-              else
-                # BSD date (macOS)
-                COMMIT_TIMESTAMP=$(date -j -f "%Y-%m-%dT%H:%M:%SZ" "$COMMIT_DATE" +%s 2>/dev/null || echo "0")
-              fi
-              
-              if [ "$COMMIT_TIMESTAMP" -gt 0 ]; then
-                FILE_AGE_HOURS=$(( (CURRENT_TIME - COMMIT_TIMESTAMP) / 3600 ))
-                
-                if [ $COMMIT_TIMESTAMP -lt $CUTOFF_TIME ]; then
-                  # File is old - remove it
-                  FILE_AGE_DAYS=$((FILE_AGE_HOURS / 24))
-                  echo "  🗑️ REMOVING: Older than 24 hours"
-                  echo "     └─ Committed: $COMMIT_DATE (${FILE_AGE_DAYS}d ${FILE_AGE_HOURS}h ago)"
-                  
-                  # Get file size if available locally
-                  if [ -f "results/Data/$name" ]; then
-                    FILE_SIZE=$(stat -c %s "results/Data/$name" 2>/dev/null || stat -f %z "results/Data/$name" 2>/dev/null)
-                    FILE_SIZE_MB=$((FILE_SIZE / 1024 / 1024))
-                    TOTAL_SIZE=$((TOTAL_SIZE + FILE_SIZE))
-                    echo "     └─ Size: ${FILE_SIZE_MB}MB"
-                    
-                    # Remove the file
-                    rm -f "results/Data/$name"
-                    REMOVED_COUNT=$((REMOVED_COUNT + 1))
-                  else
-                    echo "     ⚠️ File not found locally, skipping"
-                  fi
-                else
-                  # File is recent - keep it
-                  echo "  ✅ KEEPING: Less than 24 hours old"
-                  echo "     └─ Committed: $COMMIT_DATE (${FILE_AGE_HOURS}h ago)"
-                  KEPT_COUNT=$((KEPT_COUNT + 1))
-                fi
-              else
-                echo "  ⚠️ Could not parse commit date: $COMMIT_DATE"
-                KEPT_COUNT=$((KEPT_COUNT + 1))
-              fi
-            else
-              echo "  ⚠️ No commit information found for $name"
-              KEPT_COUNT=$((KEPT_COUNT + 1))
-            fi
-            echo ""
-          fi
-        done < pdf_files.txt
-        
-        TOTAL_SIZE_MB=$((TOTAL_SIZE / 1024 / 1024))
-        echo ""
-        echo "📊 Cleanup Summary:"
-        echo "   • Removed: $REMOVED_COUNT PDF files (${TOTAL_SIZE_MB}MB total)"
-        echo "   • Kept: $KEPT_COUNT PDF files"
-        echo ""
-        
-        # Save removed count for later steps
-        echo "removed_count=$REMOVED_COUNT" >> $GITHUB_OUTPUT
-        
-        # Cleanup temp files
-        rm -f files_response.json pdf_files.txt
+        # results/Data/otp_metadata.json records, per user, until when their OTP (= the PDF) is valid:
+        # paid plans keep one OTP for a day / a week (never beyond the plan), free users and users
+        # without a record get one hour. A PDF is deleted only once its record says it has lapsed,
+        # or, with no record at all, an hour after it was committed.
+        python3 pkscreener/classes/OTPMetadata.py setup-git "$PWD"
+        python3 pkscreener/classes/OTPMetadata.py cleanup results/Data
 
     - name: Stage and commit changes
       id: commit
@@ -363,7 +254,7 @@ jobs:
           FILE_COUNT=$(git status --short | wc -l)
           
           # Commit the changes
-          git commit -m "Cleanup: Remove $FILE_COUNT old PDF files (older than 24 hours)"
+          git commit -m "OTP sync: $FILE_COUNT PDF/metadata changes"
           
           if [ $? -eq 0 ]; then
             echo "✅ Changes committed successfully"
@@ -385,7 +276,7 @@ jobs:
     - name: Push Sub Data
       if: steps.commit.outputs.has_changes == 'true'
       continue-on-error: true
-      timeout-minutes: 5
+      timeout-minutes: 50
       shell: bash
       run: |
         git config --global http.postBuffer 150000000
@@ -405,7 +296,7 @@ jobs:
 
     - name: Squash Commits (Python)
       shell: bash
-      timeout-minutes: 5
+      timeout-minutes: 50
       continue-on-error: true
       run: |
         git config user.name github-actions

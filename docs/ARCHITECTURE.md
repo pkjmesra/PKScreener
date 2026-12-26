@@ -146,7 +146,7 @@ Contains all menu definitions as dictionaries:
 # Menu hierarchy
 level0MenuDict = {           # Main menu (X, P, C, D, etc.)
 level1_X_MenuDict = {        # Index selection (0-15, W, S, etc.)
-level2_X_MenuDict = {        # Scan options (0-47)
+level2_X_MenuDict = {        # Scan options (0-49, 51; 50 is reserved)
 level3_X_Reversal_MenuDict   # Sub-options for reversals
 level3_X_ChartPattern_MenuDict  # Sub-options for patterns
 # ... etc.

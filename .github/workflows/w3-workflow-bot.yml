@@ -91,6 +91,8 @@ jobs:
         ref: ${{ inputs.branch-name }}
         # repository: pkjmesra/PKScreener
         # token: ${{secrets.GITHUB_TOKEN}}
+        persist-credentials: false
+        token: ${{ secrets.CI_PAT }}
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -213,14 +215,16 @@ jobs:
         KPWD: ${{ secrets.KPWD }}
         KTOTP: ${{ secrets.KTOTP }}
         DB_TYPE: "local"
-        DB_TICKS: ${{ secrets.DB_TICKS }}
+        DB_TICKS: '0'
         TBTOKEN: ${{ secrets.TBTOKEN }}
         BBTOKEN: ${{ secrets.BBTOKEN }}
         Tel_API_ID: ${{ secrets.Tel_API_ID }}
         Tel_API_Hash: ${{ secrets.Tel_API_Hash }}
         Tel_Phone_Number: ${{ secrets.Tel_Phone_Number }}
         TEL_SESSION_DATA: ${{ secrets.TEL_SESSION_DATA }}
-        SUBSCRIPTION_ENABLED: ${{ secrets.SUBSCRIPTION_ENABLED }}
+        SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
+        PK_PLAN_PUBLIC_KEY: ${{ secrets.PK_PLAN_PUBLIC_KEY }}
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
       run: |
         # Quote all values to handle spaces properly
         cat > .env.dev << EOF
@@ -254,6 +258,8 @@ jobs:
         Tel_Phone_Number='$Tel_Phone_Number'
         TEL_SESSION_DATA='$TEL_SESSION_DATA'
         SUBSCRIPTION_ENABLED='$SUBSCRIPTION_ENABLED'
+        PK_PLAN_PUBLIC_KEY='$PK_PLAN_PUBLIC_KEY'
+        PK_PLAN_SIGNING_KEY='$PK_PLAN_SIGNING_KEY'
         EOF
         
         echo "Created .env.dev file with secrets (values quoted)"
@@ -289,6 +295,9 @@ jobs:
         MONITORING_BOT_RUNNER: "MONITORING_BOT_RUNNER"
         CI_PAT: ${{ secrets.CI_PAT }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # PKDevTools_Default_Log_Level: 10
+        # PK_LOG_LEVEL: 10
+        # PK_DEBUG_FILES: 'pkscreenercli.py,pkscreenerbot.py,PKAnalytics.py,subscriber.py'
       run: |
         pip3 install setuptools libsql
         pip3 install libsql-experimental || pip3 install libsql || echo "libsql not available (will use SQLite fallback)"
@@ -313,9 +322,16 @@ jobs:
         echo "BOT_EXIT_CODE=$BOT_EXIT_CODE" >> $GITHUB_ENV
 
     - name: Self-trigger for 24x7 continuity
-      if: always() && !cancelled()
+      # && !cancelled()
+      if: always()
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RUNNER : "GitHub_Actions"
+        MONITORING_BOT_RUNNER: "MONITORING_BOT_RUNNER"
+        CI_PAT: ${{ secrets.CI_PAT }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        PK_PLAN_PUBLIC_KEY: ${{ secrets.PK_PLAN_PUBLIC_KEY }}
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
       run: |
         echo "🔄 Self-triggering workflow for 24x7 continuity..."
         
@@ -328,6 +344,23 @@ jobs:
           echo "⚠️ Bot exited with code $BOT_EXIT_CODE, but still triggering next run for continuity"
         fi
         
+        # Skip self-trigger if another instance of this workflow (other than this run)
+        # was created within the last 5 minutes and is still queued/in progress.
+        # Fails open: if the API lookup fails, we still trigger to keep 24x7 continuity.
+        WINDOW_SECS=300
+        CUTOFF=$(date -u -d "@$(( $(date -u +%s) - WINDOW_SECS ))" +"%Y-%m-%dT%H:%M:%SZ")
+        RECENT_RUNS=$(curl -sS -f \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer $GH_TOKEN" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          "https://api.github.com/repos/${{ github.repository }}/actions/workflows/w3-workflow-bot.yml/runs?per_page=50" \
+          | jq -r --arg cutoff "$CUTOFF" --argjson me "${{ github.run_id }}" \
+            '[.workflow_runs[] | select(.id != $me and .status != "completed" and .created_at >= $cutoff) | .id] | join(",")' ) || RECENT_RUNS=""
+        if [ -n "$RECENT_RUNS" ]; then
+          echo "⏭️  Another instance of this workflow (run id(s): $RECENT_RUNS) was triggered/started within the last 5 minutes. Exiting without self-triggering to avoid conflict."
+          exit 0
+        fi
+
         # Trigger the workflow using repository dispatch
         curl -L \
           -X POST \

@@ -37,18 +37,22 @@ from PKDevTools.classes.log import default_logger
 from pkscreener.classes import Utility, ConsoleUtility
 from pkscreener.classes.MenuOptions import menus
 from PKDevTools.classes.Environment import PKEnvironment
+from pkscreener.classes.PKAnalytics import PKAnalyticsService, track_all
 
 class ValidationResult(Enum):
     Success = 0
     BadUserID = 1
     BadOTP = 2
     Trial = 3
+    UserDoesNotExist = 4
+    PlanInvalid = 5  # signed plan claim missing/forged/expired/for another user
 
 class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
     def __init__(self):
         super(PKUserRegistration, self).__init__()
         self._userID = 0
         self._otp = 0
+        self.plan = None  # verified plan claim of the logged-in user: {"m": 600, "v": "2027-01-01", ...}
 
     @classmethod
     def populateSavedUserCreds(self):
@@ -59,6 +63,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
 
     @classmethod
     def resetSavedUserCreds(self):
+        return
         configManager = tools()
         configManager.getConfig(parser)
         PKUserRegistration().userID = ""
@@ -92,41 +97,152 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         self._otp = newotp
 
     @classmethod
-    def validateToken(self):
+    def validateToken(self, retrialCount=0):
+        # In the multi-window UI the "Logging in and validating..." progress belongs to the
+        # Banner & Progress window and the controls read "Pause login"/"Stop login".
+        from pkscreener.classes import tui
+        with tui.progress("login"):
+            return PKUserRegistration._validateToken(retrialCount=retrialCount)
+
+    @classmethod
+    def _validateToken(self, retrialCount=0):
         try:
-            if "RUNNER" in os.environ.keys():
+            if PKUserRegistration.isTrustedRunner() or PKUserRegistration.sessionValidated():
                 return True, ValidationResult.Success
+            # Clear any cached responses for this user
+            import requests_cache
+            requests_cache.clear()
+            # Also clear the fetcher's session cache
+            from PKDevTools.classes.Fetcher import session
+            session.cache.clear()
             PKPikey.removeSavedFile(f"{PKUserRegistration().userID}")
-            resp = Utility.tools.tryFetchFromServer(cache_file=f"{PKUserRegistration().userID}.pdf",directory="results/Data",hideOutput=True, branchName="SubData")
-            if resp is None or resp.status_code != 200:
-                PKUserRegistration.resetSavedUserCreds()
-                return False, ValidationResult.BadUserID
+            max_retries = 5
+            for retry in range(max_retries):
+                resp = Utility.tools.tryFetchFromServer(cache_file=f"{PKUserRegistration().userID}.pdf",directory="results/Data",hideOutput=False, branchName="refs/heads/SubData", no_cache=True)
+                if resp is not None and resp.status_code == 200:
+                    # success
+                    break
+                if retry < max_retries - 1:
+                    sleep(2 * (retry + 1))   # exponential backoff
+            else:
+                # all retries failed
+                if resp is not None and resp.status_code != 200:
+                    PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Invalid Response for user {PKUserRegistration().userID}, status: {resp.status_code if resp else 'None'}", context="PKUserRegistration.validateToken:ValidationResult.BadUserID")
+                    if resp is not None and resp.status_code == 404:
+                        PKUserRegistration.resetSavedUserCreds()
+                        return False, ValidationResult.UserDoesNotExist
+                    if retrialCount <= 3:
+                        sleep(2)
+                        return PKUserRegistration.validateToken(retrialCount=retrialCount+1)
+                    PKUserRegistration.resetSavedUserCreds()
+                    return False, ValidationResult.BadUserID
             with open(os.path.join(Archiver.get_user_data_dir(),f"{PKUserRegistration().userID}.pdf"),"wb",) as f:
                 f.write(resp.content)
             if not PKPikey.openFile(f"{PKUserRegistration().userID}.pdf",PKUserRegistration().otp):
-                PKUserRegistration.resetSavedUserCreds()
+                # The OTP is the PDF's password: if it does not open the PDF, this is not the user.
+                PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Invalid OTP for user {PKUserRegistration().userID}", context=f"PKUserRegistration.validateToken:ValidationResult.BadOTP:{PKUserRegistration().userID}")
                 return False, ValidationResult.BadOTP
-            
+
+            PKUserRegistration().plan = None
+            claimStatus = PKUserRegistration.verifyPlanClaim()
+            if claimStatus is not None:
+                PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Plan claim {claimStatus} for user {PKUserRegistration().userID}", context="PKUserRegistration.validateToken:ValidationResult.PlanInvalid")
+                PKPikey.removeSavedFile(f"{PKUserRegistration().userID}")
+                return False, ValidationResult.PlanInvalid
             PKUserRegistration.savedUserCreds()
+            PKUserRegistration.rememberSession()
             return True, ValidationResult.Success
-        except: # pragma: no cover
-            if "RUNNER" in os.environ.keys():
+        except Exception as e: # pragma: no cover
+            if PKUserRegistration.isTrustedRunner():
                 return True, ValidationResult.Success
+            PKAnalyticsService().track_error(error_type="validateTokenError", error_message=str(e), context=f"PKUserRegistration.validateToken:ValidationResult.BadOTP:{PKUserRegistration().userID}")
+            if retrialCount < 2:
+                sleep(2)
+                return PKUserRegistration.validateToken(retrialCount=retrialCount+1)
             PKUserRegistration.resetSavedUserCreds()
             return False, ValidationResult.BadOTP
 
+    _session = {"userID": None, "until": None}  # in-process only: an env var could be set by anyone
+
     @classmethod
+    def isTrustedRunner(self):
+        """
+        CI/bot runs (``RUNNER`` set) skip login: the bot already decided what the user may run. Once
+        plan claims are enforced (a public key is configured) a bare ``RUNNER=1`` on a user's laptop is
+        no longer enough: it must also look like GitHub Actions (``GITHUB_ACTIONS=true``). Environment
+        variables can still be spoofed on an open-source client; this only removes the one-liner.
+        """
+        if "RUNNER" not in os.environ.keys():
+            return False
+        try:
+            from PKDevTools.classes import PlanClaim
+            enforced = bool(PlanClaim.publicKey())
+        except ImportError:  # pragma: no cover
+            enforced = False
+        return (not enforced) or str(os.environ.get("GITHUB_ACTIONS", "")).strip().lower() == "true"
+
+    @classmethod
+    def rememberSession(self):
+        """Remember in this process that the current userID passed validation (until the claim's expiry)."""
+        plan = PKUserRegistration().plan
+        self._session = {"userID": str(PKUserRegistration().userID), "until": (plan or {}).get("v")}
+
+    @classmethod
+    def sessionValidated(self):
+        """True if this process already validated the current userID and the claim has not expired."""
+        if self._session.get("userID") is None or self._session["userID"] != str(PKUserRegistration().userID):
+            return False
+        until = self._session.get("until")
+        if until:
+            from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+            return str(until) >= PKDateUtilities.YmdStringFromDate()
+        return True
+
+    @classmethod
+    def hasPaidPlan(self):
+        """
+        Logged in is not the same as paid. With claims enforced, premium needs a verified claim of
+        a paid plan (value > 0): a free user's claim (0) only proves who they are. Without claim
+        enforcement (no public key / older PKDevTools) a validated login keeps meaning premium.
+        """
+        plan = PKUserRegistration().plan
+        return plan is None or int(plan.get("m", 0) or 0) > 0
+
+    @classmethod
+    def verifyPlanClaim(self):
+        """
+        Check the signed plan claim inside the (already opened) user PDF. Returns None when the
+        claim is fine, or when this install does not enforce claims (no public key configured, or an
+        older PKDevTools without PlanClaim: legacy "a PDF that opens is enough"); otherwise the
+        failure name (MISSING, BAD_SIGNATURE, WRONG_USER, EXPIRED). The plan is kept in ``plan``.
+        """
+        try:
+            from PKDevTools.classes import PlanClaim
+        except ImportError:  # pragma: no cover
+            return None
+        if not PlanClaim.publicKey():
+            return None
+        user = PKUserRegistration()
+        token = PKPikey.readClaim(f"{user.userID}", str(user.otp)) if hasattr(PKPikey, "readClaim") else None
+        status, claim = PlanClaim.verify(token, user.userID)
+        if status == PlanClaim.OK:
+            user.plan = claim
+            return None
+        return status
+
+    @classmethod
+    @track_all("PKUserRegistration_login")
     def login(self, trialCount=0):
         try:
-            from pkscreener.classes.PKAnalytics import PKAnalyticsService
-            PKAnalyticsService().collectMetrics()
-            if "RUNNER" in os.environ.keys():
+            configManager = tools()
+            configManager.getConfig(parser)
+            PKAnalyticsService().collectMetrics(user=configManager.userID if configManager.userID is not None and len(configManager.userID) > 0 else None, async_mode=True)
+            if PKUserRegistration.isTrustedRunner():
                 return ValidationResult.Success
-        except: # pragma: no cover
+        except Exception as e: # pragma: no cover
+            PKAnalyticsService().track_error(error_type="UserLoginError", error_message=str(e), context="PKUserRegistration.login:ValidationResult.BadUserID")
             return ValidationResult.BadUserID
         ConsoleUtility.PKConsoleTools.clearScreen(userArgs=None, clearAlways=True, forceTop=True)
-        configManager = tools()
-        configManager.getConfig(parser)
         if configManager.userID is not None and len(configManager.userID) > 0:
             PKUserRegistration.populateSavedUserCreds()
             if PKUserRegistration.validateToken()[0]:
@@ -147,7 +263,6 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         if username is None or not username or len(username.strip()) <= 0:
             OutputControls().printOutput(f"{colorText.WARN}[+] We urge you to register on telegram (/OTP on @nse_pkscreener_bot) and then login to use PKScreener!{colorText.END}\n")
             OutputControls().printOutput(f"{colorText.FAIL}[+] Invalid userID!{colorText.END}\n{colorText.WARN}[+] Maybe try entering the {colorText.END}{colorText.GREEN}UserID{colorText.END}{colorText.WARN} instead of username?{colorText.END}\n[+] {colorText.WARN}If you have purchased a subscription and are still not able to login, please reach out to {colorText.END}{colorText.GREEN}@ItsOnlyPK{colorText.END} {colorText.WARN}on Telegram!{colorText.END}\n[+] {colorText.FAIL}Please try again or press Ctrl+C to exit!{colorText.END}")
-            sleep(5)
             return PKUserRegistration.presentTrialOptions()
         otp = OutputControls().takeUserInput(f"[+] {colorText.WARN}OTP received on telegram from {colorText.END}{colorText.GREEN}@nse_pkscreener_bot (Use command /otp to get OTP): {colorText.END}",enableUserInput=True) or configManager.otp
         invalidOTP = False
@@ -162,7 +277,6 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         if otp is None or len(str(otp)) <= 0:
             OutputControls().printOutput(f"{colorText.WARN}[+] We urge you to register on telegram (/OTP on @nse_pkscreener_bot) and then login to use PKScreener!{colorText.END}\n")
             OutputControls().printOutput(f"{colorText.FAIL}[+] Invalid userID/OTP!{colorText.END}\n{colorText.WARN}[+] Maybe try entering the {colorText.END}{colorText.GREEN}UserID{colorText.END}{colorText.WARN} instead of username?{colorText.END}\n[+] {colorText.WARN}If you have purchased a subscription and are still not able to login, please reach out to {colorText.END}{colorText.GREEN}@ItsOnlyPK{colorText.END} {colorText.WARN}on Telegram!{colorText.END}\n[+] {colorText.FAIL}Please try again or press Ctrl+C to exit!{colorText.END}")
-            sleep(5)
             return PKUserRegistration.presentTrialOptions()
     
         if len(str(otp)) <= 5 or invalidOTP:
@@ -178,15 +292,26 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                 userUsedUserID = False
                 pass
             if userUsedUserID:
-                OutputControls().printOutput(f"{colorText.GREEN}[+] Please wait!{colorText.END}\n[+] {colorText.WARN}Validating the OTP. You can press Ctrl+C to exit!{colorText.END}")
+                from pkscreener.classes import tui
+                with tui.progress("login"):
+                    OutputControls().printOutput(f"{colorText.GREEN}[+] Please wait!{colorText.END}\n[+] {colorText.WARN}Validating the OTP. You can press Ctrl+C to exit!{colorText.END}")
                 PKUserRegistration().userID = usernameInt
                 PKUserRegistration().otp = otp
-
+                PKUserRegistration.savedUserCreds()
+                if trialCount == 1:
+                    # For some reason, at times, the first validation attempt 
+                    # after entering correct credentials fails due to some 
+                    # caching issue. So we can add a retry with some 
+                    # delay before it is marked as failed.
+                    sleep(10)
                 validationResult,validationReason = PKUserRegistration.validateToken()
+                if not validationResult and validationReason == ValidationResult.UserDoesNotExist:
+                    OutputControls().printOutput(f"{colorText.FAIL}[+] Server busy!{colorText.END}\n{colorText.WARN}[+] Maybe try entering the {colorText.END}{colorText.GREEN}UserID{colorText.END} and {colorText.GREEN}OTP{colorText.END} after a few seconds!\n[+] {colorText.WARN}If you have purchased a subscription and are still not able to login, please reach out to {colorText.END}{colorText.GREEN}@ItsOnlyPK{colorText.END} {colorText.WARN}on Telegram!{colorText.END}\n[+] {colorText.FAIL}Please try again or press Ctrl+C to exit!{colorText.END}")
+                    sleep(5)
+                    return PKUserRegistration.login(trialCount=trialCount+1)
                 if not validationResult and validationReason == ValidationResult.BadUserID:
                     PKUserRegistration.resetSavedUserCreds()
                     OutputControls().printOutput(f"{colorText.FAIL}[+] Invalid userID!{colorText.END}\n{colorText.WARN}[+] Maybe try entering the {colorText.END}{colorText.GREEN}UserID{colorText.END}{colorText.WARN} instead of username?{colorText.END}\n[+] {colorText.WARN}If you have purchased a subscription and are still not able to login, please reach out to {colorText.END}{colorText.GREEN}@ItsOnlyPK{colorText.END} {colorText.WARN}on Telegram!{colorText.END}\n[+] {colorText.FAIL}Please try again or press Ctrl+C to exit!{colorText.END}")
-                    sleep(5)
                     return PKUserRegistration.presentTrialOptions()
                 if not validationResult and validationReason == ValidationResult.BadOTP:
                     PKUserRegistration.resetSavedUserCreds()

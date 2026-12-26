@@ -55,9 +55,10 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.alwaysHiddenDisplayColumns = ",52Wk-L,RSI,22-Pd,Consol.,Pattern,CCI"
         self.consolidationPercentage = 10
         self.otpInterval = 120
+        self.prodScansTriggerTime = "27"  # HH:MM IST at which the bot triggers the prod scans workflow
         self.telegramImageFormat = "JPEG"
         self.telegramImageCompressionRatio = 0.6
-        self.telegramImageQualityPercentage = 20
+        self.telegramImageQualityPercentage = 10
 
         self.barometerx = 240
         self.barometery = 305
@@ -66,7 +67,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.barometerwindowwidth = 1920
         self.barometerwindowheight = 1080
 
-        self.volumeRatio = 2.5
+        self.volumeRatio = 25
         self.minLTP = 20.0
         self.maxLTP = 50000
         self.period = "1y"
@@ -74,8 +75,10 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.shuffleEnabled = True
         self.alwaysExportToExcel = False
         self.cacheEnabled = True
-        self.stageTwo = True
+        self.cupAndHandle_20EMARetestOrMomentum = True
+        self.stageTwo = False
         self.useEMA = False
+        self.strictMode = False
         self.showunknowntrends = True
         self.enablePortfolioCalculations = False
         self.logsEnabled = False
@@ -84,7 +87,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.defaultIndex = 12
         self.longTimeout = 4
         self.maxNetworkRetryCount = 10
-        self.maxdisplayresults = 100
+        self.maxdisplayresults = 5000
         self.baseIndex = "^NSEI"
         self.backtestPeriod = 120
         self.marketOpen = "09:15"
@@ -99,14 +102,31 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.showPastStrategyData = False
         self.showPinnedMenuEvenForNoResult = True
         self.atrTrailingStopSensitivity = 1
+        self.atrTrailingStopConsecutiveConfirmationBars = 2 # Ideal is 1-3
+        self.atrTrailingStopMinBarsBetweenSignals = 5 # Cooldown period between same-type signals (prevents overtrading)
+        self.atrTrailingStopBuyThreshold = 2 # Minimum signal strength for buy (1-5, default: 2)
+        self.atrTrailingStopSellThreshold = 1 # Minimum signal strength for sell (1-5, default: 2)
+        self.atrTrailingStopMinStrengthForConfirmation = 2  # # Minimum signal strength for buy/sell (1-5, default: 2)
+        self.atrTrailingStopMinimumConfidencePercentage = 50 # Minimum confidence percentage for signal confirmation (0-100, default: 50). For buy it should be 50. For sell, it should be stricter : 70%
+        self.atrTrailingStopVolumeConfirmation = True
         self.atrTrailingStopPeriod = 10
         self.atrTrailingStopEMAPeriod = 200
         self.vcpRangePercentageFromTop = 20
+        self.vcp321RulePullbackPercentage = 70
         self.vcpLegsToCheckForConsolidation = 3
         self.enableAdditionalVCPFilters = True
         self.enableAdditionalVCPEMAFilters = False
         self.enableAdditionalTrendFilters = False
         self.enableUsageAnalytics = True
+        # Bot alert subscriptions (SUBSCRIPTION_ENABLED=1) are in test mode: only the bot's
+        # OWNER_USER sees them. Set subscriptionsOwnerOnly = n to open them to every user.
+        self.subscriptionsOwnerOnly = False
+        # Database behind the bot's users/subscriptions: "turso" (remote, default) or "sqlite"
+        # (our own SQLite file, synced with the actions-data-download branch).
+        self.dbProvider = "turso"
+        # Scans the alert monitor runs for All_Scans_* subscribers, comma separated scan ids such as
+        # "P_1_1_12,X_12_9_2.5". Empty = every predefined piped scan on index 12.
+        self.allScansCatalog = ""
         # This determines how many days apart the backtest calculations are run.
         # For example, for weekly backtest calculations, set this to 5 (5 days = 1 week)
         # For fortnightly, set this to 10 and so on (10 trading sessions = 2 weeks)
@@ -129,6 +149,24 @@ class tools(SingletonMixin, metaclass=SingletonType):
             self.periods.extend(self.maxBacktestWindow)
         MarketHours().setMarketOpenHourMinute(self.marketOpen)
         MarketHours().setMarketCloseHourMinute(self.marketClose)
+
+    @staticmethod
+    def parseTriggerTime(value, default="09:27"):
+        """Validate an HH:MM string; return it normalised as HH:MM, or default if invalid."""
+        try:
+            hour, minute = str(value).strip().split(":")
+            hour, minute = int(hour), int(minute)
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return f"{hour:02d}:{minute:02d}"
+        except (ValueError, AttributeError):
+            pass
+        return default
+
+    @property
+    def prodScansTriggerHourMinute(self):
+        """(hour, minute) tuple in IST for the prod scans workflow trigger."""
+        hour, minute = self.parseTriggerTime(self.prodScansTriggerTime).split(":")
+        return int(hour), int(minute)
 
     @property
     def candleDurationInt(self):
@@ -231,6 +269,12 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "atrtrailingstopemaperiod", str(self.atrTrailingStopEMAPeriod))
             parser.set("config", "atrtrailingstopperiod", str(self.atrTrailingStopPeriod))
             parser.set("config", "atrtrailingstopsensitivity", str(self.atrTrailingStopSensitivity))
+            parser.set("config", "atrtrailingstopconsecutiveconfirmationbars", str(self.atrTrailingStopConsecutiveConfirmationBars))
+            parser.set("config", "atrtrailingstopbuythreshold", str(self.atrTrailingStopBuyThreshold))
+            parser.set("config", "atrtrailingstopsellthreshold", str(self.atrTrailingStopSellThreshold))
+            parser.set("config", "atrtrailingstopminstrengthforconfirmation", str(self.atrTrailingStopMinStrengthForConfirmation))
+            parser.set("config", "atrtrailingstopminimumconfidencepercentage", str(self.atrTrailingStopMinimumConfidencePercentage))
+            parser.set("config", "atrtrailingstopminbarsbetweensignals", str(self.atrTrailingStopMinBarsBetweenSignals))
             parser.set("config", "backtestPeriod", str(self.backtestPeriod))
             parser.set("config", "backtestPeriodFactor", str(self.backtestPeriodFactor))
             parser.set("config", "barometerx", str(self.barometerx))
@@ -241,6 +285,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "barometerwindowheight", str(self.barometerwindowheight))
             parser.set("config", "baseIndex", str(self.baseIndex))
             parser.set("config", "cacheStockData", "y" if self.cacheEnabled else "n")
+            parser.set("config", "cupAndHandle_20EMARetestOrMomentum", "y" if self.cupAndHandle_20EMARetestOrMomentum else "n")
             parser.set("config", "calculatersiintraday", "y" if self.calculatersiintraday else "n")
             parser.set("config", "daysToLookback", str(self.daysToLookback))
             parser.set("config", "defaultIndex", str(self.defaultIndex))
@@ -249,8 +294,12 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "enableAdditionalVCPEMAFilters", "y" if (self.enableAdditionalVCPEMAFilters) else "n")
             parser.set("config", "enableAdditionalTrendFilters", "y" if (self.enableAdditionalTrendFilters) else "n")
             parser.set("config", "enableAdditionalVCPFilters", "y" if (self.enableAdditionalVCPFilters) else "n")
+            parser.set("config", "atrtrailingstopvolumeconfirmation", "y" if self.atrTrailingStopVolumeConfirmation else "n")
             parser.set("config", "enablePortfolioCalculations", "y" if self.enablePortfolioCalculations else "n")
             parser.set("config", "enableUsageAnalytics", "y" if self.enableUsageAnalytics else "n")
+            parser.set("config", "subscriptionsOwnerOnly", "y" if self.subscriptionsOwnerOnly else "n")
+            parser.set("config", "dbProvider", str(self.dbProvider))
+            parser.set("config", "allScansCatalog", str(self.allScansCatalog))
             parser.set("config", "generalTimeout", str(self.generalTimeout))
             parser.set("config", "logsEnabled", "y" if (self.logsEnabled or "PKDevTools_Default_Log_Level" in os.environ.keys()) else "n")
             parser.set("config", "longTimeout", str(self.longTimeout))
@@ -267,6 +316,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "onlyStageTwoStocks", "y" if self.stageTwo else "n")
             parser.set("config", "otp", str(self.otp) if self.otp is not None and len(self.otp) >=1 else "")
             parser.set("config", "otpInterval", str(self.otpInterval))
+            parser.set("config", "prodScansTriggerTime", str(self.prodScansTriggerTime))
             parser.set("config", "period", self.period)
             parser.set("config", "pinnedMonitorSleepIntervalSeconds", str(self.pinnedMonitorSleepIntervalSeconds))
             parser.set("config", "showPastStrategyData", "y" if self.showPastStrategyData else "n")
@@ -288,6 +338,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "vcpLegsToCheckForConsolidation", str(self.vcpLegsToCheckForConsolidation))
             parser.set("config", "vcpRangePercentageFromTop", str(self.vcpRangePercentageFromTop))
             parser.set("config", "vcpVolumeContractionRatio", str(self.vcpVolumeContractionRatio))
+            parser.set("config", "vcp321RulePullbackPercentage", str(self.vcp321RulePullbackPercentage))
 
             parser.set("filters", "consolidationPercentage", str(self.consolidationPercentage))
             parser.set("filters", "maxPrice", str(self.maxLTP))
@@ -295,7 +346,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("filters", "minimumVolume", str(self.minVolume))
             parser.set("filters", "minPrice", str(self.minLTP))
             parser.set("filters", "volumeRatio", str(self.volumeRatio))
-
+            parser.set("filters", "strictmode", "y" if self.strictMode else "n")
             try:
                 fp = open("pkscreener.ini", "w")
                 parser.write(fp)
@@ -363,6 +414,11 @@ class tools(SingletonMixin, metaclass=SingletonType):
                     input(
                         f"  [+] Enable High-Performance and Data-Saver mode? (This uses little bit more CPU but performs High Performance Screening) (Y/N, Current: {colorText.FAIL}{('y' if self.cacheEnabled else 'n')}{colorText.END}): "
                     ) or ('y' if self.cacheEnabled else 'n')
+                ).lower()
+                self.cupAndHandle_20EMARetestOrMomentum = str(
+                    input(
+                        f"  [+] For Cup and Handle pattern, consider it a valid pattern if there is a retest of 20 EMA after the breakout or if there is momentum after breakout? (Y/N, Current: {colorText.FAIL}{'y' if self.cupAndHandle_20EMARetestOrMomentum else 'n'}{colorText.END}): "
+                    ) or ('y' if self.cupAndHandle_20EMARetestOrMomentum else 'n')
                 ).lower()
                 self.stageTwoPrompt = str(
                     input(
@@ -455,6 +511,24 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.atrTrailingStopSensitivity = OutputControls().takeUserInput(
                     f"  [+] ATR Trailing Stop Sensitivity. (number)({colorText.GREEN}Optimal = 1{colorText.END}, Current: {colorText.FAIL}{self.atrTrailingStopSensitivity}{colorText.END}): "
                 ) or self.atrTrailingStopSensitivity
+                self.atrTrailingStopConsecutiveConfirmationBars = OutputControls().takeUserInput(
+                    f"  [+] ATR Trailing Stop Consecutive Confirmation Bars. (number)({colorText.GREEN}Optimal = 2{colorText.END}, Current: {colorText.FAIL}{self.atrTrailingStopConsecutiveConfirmationBars}{colorText.END}): "
+                ) or self.atrTrailingStopConsecutiveConfirmationBars
+                self.atrTrailingStopMinBarsBetweenSignals = OutputControls().takeUserInput( 
+                    f"  [+] ATR Trailing Stop Minimum bars between signals. (number)({colorText.GREEN}Optimal = 5 for Buy, 0 for Sell{colorText.END}, Current: {colorText.FAIL}{self.atrTrailingStopMinBarsBetweenSignals}{colorText.END}): "
+                ) or self.atrTrailingStopMinBarsBetweenSignals
+                self.atrTrailingStopBuyThreshold = OutputControls().takeUserInput(
+                    f"  [+] ATR Trailing Stop Buy Threshold. (number)({colorText.GREEN}Optimal = 2{colorText.END}, Current: {colorText.FAIL}{self.atrTrailingStopBuyThreshold}{colorText.END}): "
+                ) or self.atrTrailingStopBuyThreshold
+                self.atrTrailingStopSellThreshold = OutputControls().takeUserInput(
+                    f"  [+] ATR Trailing Stop Sell Threshold. (number)({colorText.GREEN}Optimal = 1{colorText.END}, Current: {colorText.FAIL}{self.atrTrailingStopSellThreshold}{colorText.END}): "
+                ) or self.atrTrailingStopSellThreshold
+                self.atrTrailingStopMinStrengthForConfirmation = OutputControls().takeUserInput(
+                    f"  [+] ATR Trailing Stop Minimum strength for confirmation(number)({colorText.GREEN}Optimal = 2{colorText.END}, Current: {colorText.FAIL}{self.atrTrailingStopMinStrengthForConfirmation}{colorText.END}): "
+                ) or self.atrTrailingStopMinStrengthForConfirmation
+                self.atrTrailingStopMinimumConfidencePercentage = OutputControls().takeUserInput(
+                    f"  [+] ATR Trailing Stop Minimum confidence percentage for confirmation(number)({colorText.GREEN}Optimal = 50{colorText.END}, Current: {colorText.FAIL}{self.atrTrailingStopMinimumConfidencePercentage}{colorText.END}): "
+                ) or self.atrTrailingStopMinimumConfidencePercentage
                 self.atrTrailingStopEMAPeriod = OutputControls().takeUserInput(
                     f"  [+] ATR Trailing Stop EMA Period. (number)({colorText.GREEN}Optimal = 1 to 200{colorText.END}, Current: {colorText.FAIL}{self.atrTrailingStopEMAPeriod}{colorText.END}): "
                 ) or self.atrTrailingStopEMAPeriod
@@ -467,6 +541,9 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.vcpRangePercentageFromTop = OutputControls().takeUserInput(
                     f"  [+] Range percentage from the highest high(top) for VCP:[Recommended: 20] (number)({colorText.GREEN}Optimal = 20 to 60{colorText.END}, Current: {colorText.FAIL}{self.vcpRangePercentageFromTop}{colorText.END}): "
                 ) or self.vcpRangePercentageFromTop
+                self.vcp321RulePullbackPercentage = OutputControls().takeUserInput(
+                    f"  [+] Pullback percentage for 3-2-1 rule in VCP. (number)({colorText.GREEN}Optimal = 70{colorText.END}, Current: {colorText.FAIL}{self.vcp321RulePullbackPercentage}{colorText.END}) (Set to 0 or 100 to disable): "
+                ) or self.vcp321RulePullbackPercentage
                 self.vcpVolumeContractionRatio = OutputControls().takeUserInput(
                     f"  [+] Ratio of volume of recent largest to pullback candles for VCP. (number)({colorText.GREEN}Optimal = 0.4{colorText.END}, Current: {colorText.FAIL}{self.vcpVolumeContractionRatio}{colorText.END}): "
                 ) or self.vcpVolumeContractionRatio
@@ -474,6 +551,11 @@ class tools(SingletonMixin, metaclass=SingletonType):
                     input(
                         f"  [+] Enable additional VCP filters like range and consolidation? [Y/N, Current: {colorText.FAIL}{'y' if self.enableAdditionalVCPFilters else 'n'}{colorText.END}]: "
                     ) or ('y' if self.enableAdditionalVCPFilters else 'n')
+                ).lower()
+                self.atrTrailingStopVolumeConfirmation = str(
+                    input(
+                        f"  [+] Enable volume confirmation for ATR Trailing Stop? [Y/N, Current: {colorText.FAIL}{'y' if self.atrTrailingStopVolumeConfirmation else 'n'}{colorText.END}]: "
+                    ) or ('y' if self.atrTrailingStopVolumeConfirmation else 'n')
                 ).lower()
                 self.enableAdditionalVCPEMAFilters = str(
                     input(
@@ -514,6 +596,12 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("config", "atrtrailingstopemaperiod", str(self.atrTrailingStopEMAPeriod))
                 parser.set("config", "atrtrailingstopperiod", str(self.atrTrailingStopPeriod))
                 parser.set("config", "atrtrailingstopsensitivity", str(self.atrTrailingStopSensitivity))
+                parser.set("config", "atrtrailingstopconsecutiveconfirmationbars", str(self.atrTrailingStopConsecutiveConfirmationBars))
+                parser.set("config", "atrtrailingstopbuythreshold", str(self.atrTrailingStopBuyThreshold))
+                parser.set("config", "atrtrailingstopsellthreshold", str(self.atrTrailingStopSellThreshold))
+                parser.set("config", "atrtrailingstopminbarsbetweensignals", str(self.atrTrailingStopMinBarsBetweenSignals))
+                parser.set("config", "atrtrailingstopminstrengthforconfirmation", str(self.atrTrailingStopMinStrengthForConfirmation))
+                parser.set("config", "atrtrailingstopminimumconfidencepercentage", str(self.atrTrailingStopMinimumConfidencePercentage))
                 parser.set("config", "backtestPeriod", str(self.backtestPeriod))
                 parser.set("config", "backtestPeriodFactor", str(self.backtestPeriodFactor))
                 parser.set("config", "barometerx", str(self.barometerx))
@@ -535,6 +623,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("config", "enableAdditionalVCPEMAFilters", str(self.enableAdditionalVCPEMAFilters))
                 parser.set("config", "enableAdditionalTrendFilters", str(self.enableAdditionalTrendFilters))
                 parser.set("config", "enableAdditionalVCPFilters", str(self.enableAdditionalVCPFilters))
+                parser.set("config", "atrtrailingstopvolumeconfirmation", str(self.atrTrailingStopVolumeConfirmation))
                 parser.set("config", "enablePortfolioCalculations", str(self.enablePortfolioCalculations))
                 parser.set("config", "enableUsageAnalytics", str(self.enableUsageAnalytics))
                 parser.set("config", "generalTimeout", str(self.generalTimeout))
@@ -556,6 +645,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("config", "onlyStageTwoStocks", str(self.stageTwoPrompt))
                 parser.set("config", "otp", str(self.otp) if self.otp is not None and len(self.otp) >=1 else "")
                 parser.set("config", "otpInterval", str(self.otpInterval))
+                parser.set("config", "prodScansTriggerTime", str(self.prodScansTriggerTime))
                 if self.period:
                     endPeriod = str(self.period)[-1].lower()
                     endPeriod = "d" if endPeriod not in ["d","o","y","x"] else ""
@@ -579,6 +669,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("config", "vcpLegsToCheckForConsolidation", str(self.vcpLegsToCheckForConsolidation))
                 parser.set("config", "vcpVolumeContractionRatio", str(self.vcpVolumeContractionRatio))
                 parser.set("config", "vcpRangePercentageFromTop", str(self.vcpRangePercentageFromTop))
+                parser.set("config", "vcp321RulePullbackPercentage", str(self.vcp321RulePullbackPercentage))
 
                 parser.set("filters", "consolidationPercentage", str(self.consolidationPercentage))
                 parser.set("filters", "maxPrice", str(self.maxLTP))
@@ -586,6 +677,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("filters", "minimumVolume", str(self.minVolume))
                 parser.set("filters", "minPrice", str(self.minLTP))
                 parser.set("filters", "volumeRatio", str(self.volumeRatio))
+                parser.set("filters", "strictmode", str(self.strictMode))
 
             except Exception as e: # pragma: no cover
                 default_logger().debug(e,exc_info=True)
@@ -641,6 +733,14 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.pinnedMonitorSleepIntervalSeconds = int(parser.get("config", "pinnedMonitorSleepIntervalSeconds"))
                 self.minLTP = float(parser.get("filters", "minprice"))
                 self.maxLTP = float(parser.get("filters", "maxprice"))
+                try:
+                    self.strictMode = (
+                            True
+                            if "y" in str(parser.get("filters", "strictmode")).lower()
+                            else False
+                        )
+                except:
+                    self.strictMode = False
                 self.volumeRatio = float(parser.get("filters", "volumeRatio"))
                 self.consolidationPercentage = float(
                     parser.get("filters", "consolidationPercentage")
@@ -659,6 +759,11 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.cacheEnabled = (
                     True
                     if "n" not in str(parser.get("config", "cachestockdata")).lower()
+                    else False
+                )
+                self.cupAndHandle_20EMARetestOrMomentum = (
+                    True
+                    if "n" not in str(parser.get("config", "cupAndHandle_20EMARetestOrMomentum")).lower()
                     else False
                 )
                 self.stageTwo = (
@@ -704,8 +809,18 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 )
                 self.atrTrailingStopEMAPeriod = int(parser.get("config", "atrtrailingstopemaperiod"))
                 self.otpInterval = int(parser.get("config", "otpInterval"))
+                # Optional key: use a fallback so older ini files are not reset to defaults
+                self.prodScansTriggerTime = self.parseTriggerTime(
+                    parser.get("config", "prodScansTriggerTime", fallback="09:27")
+                )
                 self.atrTrailingStopPeriod = int(parser.get("config", "atrtrailingstopperiod"))
                 self.atrTrailingStopSensitivity = float(parser.get("config", "atrtrailingstopsensitivity"))
+                self.atrTrailingStopConsecutiveConfirmationBars = int(parser.get("config", "atrtrailingstopconsecutiveconfirmationbars"))
+                self.atrTrailingStopBuyThreshold = float(parser.get("config", "atrtrailingstopbuythreshold"))
+                self.atrTrailingStopSellThreshold = float(parser.get("config", "atrtrailingstopsellthreshold"))
+                self.atrTrailingStopMinBarsBetweenSignals = int(parser.get("config", "atrtrailingstopminbarsbetweensignals"))
+                self.atrTrailingStopMinStrengthForConfirmation = int(parser.get("config", "atrtrailingstopminstrengthforconfirmation"))
+                self.atrTrailingStopMinimumConfidencePercentage = int(parser.get("config", "atrtrailingstopminimumconfidencepercentage"))
                 self.generalTimeout = float(parser.get("config", "generalTimeout"))
                 self.defaultIndex = int(parser.get("config", "defaultIndex"))
                 self.enableAdditionalVCPEMAFilters = (
@@ -723,11 +838,21 @@ class tools(SingletonMixin, metaclass=SingletonType):
                     if "y" not in str(parser.get("config", "enableAdditionalVCPFilters")).lower()
                     else True
                 )
+                self.atrTrailingStopVolumeConfirmation = (
+                    False
+                    if "y" not in str(parser.get("config", "atrtrailingstopvolumeconfirmation")).lower()
+                    else True
+                )
                 self.enableUsageAnalytics = (
                     False
                     if "y" not in str(parser.get("config", "enableUsageAnalytics")).lower()
                     else True
                 )
+                self.subscriptionsOwnerOnly = (
+                    "n" not in str(parser.get("config", "subscriptionsOwnerOnly", fallback="y")).strip().lower()
+                )
+                self.dbProvider = str(parser.get("config", "dbProvider", fallback="turso")).strip().lower() or "turso"
+                self.allScansCatalog = str(parser.get("config", "allScansCatalog", fallback="")).strip()
                 self.longTimeout = float(parser.get("config", "longTimeout"))
                 self.maxdisplayresults = int(parser.get("config", "maxdisplayresults"))
                 self.maxNetworkRetryCount = int(parser.get("config", "maxNetworkRetryCount"))
@@ -753,6 +878,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.vcpLegsToCheckForConsolidation = int(parser.get("config", "vcpLegsToCheckForConsolidation"))
                 self.vcpVolumeContractionRatio = float(parser.get("config", "vcpVolumeContractionRatio"))
                 self.vcpRangePercentageFromTop = float(parser.get("config", "vcpRangePercentageFromTop"))
+                self.vcp321RulePullbackPercentage = float(parser.get("config", "vcp321RulePullbackPercentage"))
                 self.soundAlertForMonitorOptions = str(parser.get("config", "soundAlertForMonitorOptions"))
                 self.superConfluenceEMAPeriods = str(parser.get("config", "superConfluenceEMAPeriods"))
                 self.baseIndex = str(parser.get("config", "baseIndex"))

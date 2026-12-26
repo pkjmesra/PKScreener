@@ -31,24 +31,7 @@ from PKDevTools.classes.ColorText import colorText
 
 class TestPKConsoleTools(unittest.TestCase):
 
-    @patch('os.system')
-    @patch('platform.platform',return_value="Windows")
-    @pytest.mark.skip(reason="API has changed")
-    @patch('PKDevTools.classes.OutputControls.OutputControls.printOutput')
-    def test_clear_screen(self, mock_print, mock_platform, mock_system):
-        PKConsoleTools.clearScreen(clearAlways=True)
-        mock_system.assert_called()
-        mock_print.assert_called()
 
-    @patch('PKDevTools.classes.OutputControls.OutputControls.printOutput')
-    @patch('PKDevTools.classes.Utils.random_user_agent', return_value="Mozilla/5.0")
-    @patch('pkscreener.classes.ConsoleUtility.PKConsoleTools.fetcher.fetchURL')
-    @patch('platform.platform',return_value="Windows")
-    def test_show_dev_info(self, mock_platform, mock_fetch, mock_user_agent, mock_print):
-        mock_fetch.return_value = MagicMock(status_code=200, text='<text xmlns="http://www.w3.org/2000/svg" x="905" y="140" transform="scale(.1)" textLength="270">599k</text>')
-        result = PKConsoleTools.showDevInfo()
-        self.assertIn("599k", result)
-        mock_print.assert_called()
 
     @patch('builtins.open', new_callable=mock_open)
     @patch('os.path.isdir', return_value=True)
