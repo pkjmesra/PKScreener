@@ -507,12 +507,9 @@ def test_final_window_has_no_banner_and_results_collapse_the_top_windows(monkeyp
     ui.begin_final()
     assert sent == [("clear", "final"), ("phase", "command")] and written == []   # no banner in Final
     m = ui.metrics(180, 48)
-    from pkscreener.classes.tui import upiqr
-    qr_h = upiqr.size()[1] + 2                                              # the QR code keeps its room
-    assert m["top_h"] == qr_h < auto and m["final_h"] > m["top_h"]         # results get the screen
+    assert m["top_h"] == 8 < auto and m["final_h"] > m["top_h"]            # results get the screen
     ui.banner_rows = 20
     assert ui.metrics(180, 60)["top_h"] == 24                             # banner + borders + 2 lines
-    assert ui.metrics(180, 28)["top_h"] < qr_h                            # no room: QR omitted, results first
     ui.begin_scan(total=5)
     assert ui.metrics(180, 48)["top_h"] == auto                           # a new scan expands them again
 
@@ -619,8 +616,7 @@ def test_banner_window_fits_the_banner_and_user_resize_overrides_until_next_bann
     ui = _ui(); ui.active = True; ui.mode = "menu"
     ui.set_banner(BANNER)
     m = ui.metrics(180, 48)
-    from pkscreener.classes.tui import upiqr
-    qr = upiqr.size()[0] + 1                       # the UPI QR code sits at the right of the window
+    qr = 0      # BANNER is shorter than the QR code, which is therefore not shown (never taller than the banner)
     assert m["main_w"] == len("NIFTY 50 (1 | 2) | SENSEX (3 | 4)") + 4 + qr
     ui.main_w_user = None
     ui.set_banner("X" * 60 + "\nstatus")
@@ -775,16 +771,16 @@ def test_piped_scan_summary_reports_the_full_universe_not_the_previous_stage(mon
 
 
 # ---------------------------------------------------------------- UPI QR code
-def test_upi_qr_matrix_is_a_well_formed_version_3_code():
+def test_upi_qr_matrix_is_a_well_formed_version_2_code():
     from pkscreener.classes.tui import upiqr
     m = upiqr.matrix()
-    assert len(m) == upiqr.MODULES == 29 and all(len(r) == 29 for r in m)
+    assert len(m) == upiqr.MODULES == 25 and all(len(r) == 25 for r in m)
     finder = ["1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111"]
-    for top, left in ((0, 0), (0, 22), (22, 0)):                      # the three position patterns
+    for top, left in ((0, 0), (0, 18), (18, 0)):                      # the three position patterns
         assert ["".join("1" if m[top + y][left + x] else "0" for x in range(7)) for y in range(7)] == finder
-    assert all(m[6][c] == (c % 2 == 0) for c in range(8, 21))         # timing patterns
-    assert all(m[r][6] == (r % 2 == 0) for r in range(8, 21))
-    assert m[21][8] is True                                           # the fixed dark module
+    assert all(m[6][c] == (c % 2 == 0) for c in range(8, 17))         # timing patterns
+    assert all(m[r][6] == (r % 2 == 0) for r in range(8, 17))
+    assert m[17][8] is True                                           # the fixed dark module
     assert "PKScreener@APL" in upiqr.UPI_URI and upiqr.UPI_URI.startswith("upi://pay?")
 
 
@@ -792,28 +788,135 @@ def test_upi_qr_renders_dark_on_light_half_blocks_with_a_quiet_zone():
     from pkscreener.classes.tui import upiqr
     cols, rows = upiqr.size()
     lines = upiqr.render_rows()
-    assert (cols, rows) == (33, 17) and len(lines) == rows and all(len(l.plain) == cols for l in lines)
+    assert (cols, rows) == (27, 14) and len(lines) == rows and all(len(l.plain) == cols for l in lines)
     assert all(set(l.plain) == {"\u2580"} for l in lines)
     first = lines[0].spans[0].style
     assert "#ffffff" in str(first) and "#000000" not in str(first)   # the quiet zone is white
 
 
+TALL_BANNER = "\n".join(f"ART-{i} wide wide wide" for i in range(13)) + "\nPython 3.11 | v1.2\nNIFTY 50 (1 | 2) | SENSEX (3 | 4)"
+
+
+def test_qr_is_never_taller_than_the_banner():
+    from pkscreener.classes.tui import upiqr
+    ui = _ui(); ui.active = True; ui.mode = "menu"
+    ui.set_banner(BANNER)                                # 4 rows: shorter than the code -> not shown
+    assert not ui.qr_fits()
+    ui.set_banner(TALL_BANNER)                           # 15 rows >= the code's 14 -> shown
+    assert ui.qr_fits() and upiqr.size()[1] <= ui.banner_rows
+    ui.begin_scan(total=1); ui.results_mode = True
+    assert ui.metrics(180, 60)["top_h"] - 2 >= upiqr.size()[1]   # collapsed windows still hold all of it
+
+
 def test_banner_window_shows_the_qr_code_when_there_is_room_and_it_survives_scrolling():
     ui = _ui(); ui.active = True; ui.mode = "menu"
-    ui.set_banner(BANNER)
+    ui.set_banner(TALL_BANNER)
     for i in range(40):
         ui.main.write(f"progress line {i}\n")
     out = io.StringIO()
-    console = Console(file=out, force_terminal=True, width=200, height=50, color_system="truecolor")
+    console = Console(file=out, force_terminal=True, width=200, height=60, color_system="truecolor")
     ui._console = console
     console.print(ui.render())
-    assert out.getvalue().count("\u2580") >= 33 * 17 - 10            # all of the code is drawn
+    assert out.getvalue().count("\u2580") >= 27 * 14 - 10            # all of the code is drawn
     ui.scroll["main"].offset = 20
     out2 = io.StringIO()
-    ui._console = Console(file=out2, force_terminal=True, width=200, height=50, color_system="truecolor")
+    ui._console = Console(file=out2, force_terminal=True, width=200, height=60, color_system="truecolor")
     ui._console.print(ui.render())
-    assert out2.getvalue().count("\u2580") >= 33 * 17 - 10            # still there after scrolling
+    assert out2.getvalue().count("\u2580") >= 27 * 14 - 10           # still there after scrolling
     small = io.StringIO()
     ui._console = Console(file=small, force_terminal=True, width=100, height=24, color_system="truecolor")
     ui._console.print(ui.render())                                    # too small: no QR, no crash
-    assert small.getvalue().count("\u2580") < 33
+    assert small.getvalue().count("\u2580") < 27
+
+
+# ------------------------------------------------------------------ Windows support (runs anywhere)
+def test_can_run_windows_guard_keeps_classic_by_default(monkeypatch):
+    from pkscreener.classes.tui import app as tui_app, winconsole
+    tty = type("T", (), {"isatty": lambda s: True, "fileno": lambda s: 1})()
+    monkeypatch.setattr(tui_app.winconsole, "is_windows", lambda: True)
+    monkeypatch.delenv(winconsole.ENV_SWITCH, raising=False)
+    assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is False
+    monkeypatch.setenv(winconsole.ENV_SWITCH, "1")
+    assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is True
+    assert tui_app.PKTui.can_run(tty, tty, size=(60, 10)) is False
+
+
+def test_windows_opt_in_values():
+    from pkscreener.classes.tui import winconsole
+    assert winconsole.opted_in({winconsole.ENV_SWITCH: "yes"}) and winconsole.opted_in({winconsole.ENV_SWITCH: "1"})
+    assert not winconsole.opted_in({}) and not winconsole.opted_in({winconsole.ENV_SWITCH: "0"})
+
+
+def _feed(text):
+    it = iter(text)
+    left = [len(text)]
+
+    def getch():
+        left[0] -= 1
+        return next(it)
+    return getch, lambda: left[0] > 0
+
+
+def test_windows_key_sequences_decode():
+    from pkscreener.classes.tui import keys
+    cases = {"\x1b[A": "UP", "\x1b[6~": "PGDN", "\x1bOQ": "F2", "\x1b[1;2C": "MRIGHT", "a": "CHAR:a",
+             "\xe0H": "UP", "\x00P": "DOWN", "\xe0I": "PGUP", "\x1b[<64;10;5M": "MOUSE:64:10:5:M"}
+    for raw, want in cases.items():
+        getch, kbhit = _feed(raw)
+        assert keys.decode_sequence(keys.windows_sequence(getch, kbhit)) == want, raw
+
+
+def test_windows_lone_escape_returns_esc():
+    from pkscreener.classes.tui import keys
+    assert keys.windows_sequence(lambda: "\x1b", lambda: False, wait=0.01) == "\x1b"
+
+
+def test_pipe_mode_capture_orders_and_captures_child_output():
+    import os
+    import subprocess
+    import sys
+    from pkscreener.classes.tui.fdcapture import FdCapture
+    out, err = [], []
+    cap = FdCapture(out.append, err.append, mode="pipe")
+    try:
+        cap.start(24, 80)
+        os.write(1, b"RAW1\n")
+        os.write(2, b"RAW2\n")
+        subprocess.run([sys.executable, "-c", "print('CHILD')"], check=False)
+        deadline = time.time() + 3
+        while time.time() < deadline and not ("CHILD" in "".join(out) and "RAW2" in "".join(err)):
+            time.sleep(0.02)
+    finally:
+        cap.stop()
+    assert "RAW1" in "".join(out) and "CHILD" in "".join(out) and "RAW2" in "".join(err)
+    assert os.environ.get("COLUMNS") == "80"
+
+
+def test_windows_pause_resume_use_injected_ntdll_calls(monkeypatch):
+    from pkscreener.classes.tui import process_control as pc
+    monkeypatch.setattr(pc.winconsole, "is_windows", lambda: True)
+    monkeypatch.delattr(pc.signal, "SIGSTOP", raising=False)
+    monkeypatch.delattr(pc.signal, "SIGCONT", raising=False)
+    calls = []
+    assert pc.pause_children(pids=[5, 6], win_suspend=lambda p: calls.append(("s", p)) or True) == 2
+    assert pc.resume_children(pids=[5], win_resume=lambda p: calls.append(("r", p)) or True) == 1
+    assert calls == [("s", 5), ("s", 6), ("r", 5)]
+
+
+def test_windows_stop_sends_ctrl_c_event_not_sigint(monkeypatch):
+    from pkscreener.classes.tui import process_control as pc
+    monkeypatch.setattr(pc.winconsole, "is_windows", lambda: True)
+    monkeypatch.setattr(pc, "resume_children", lambda *a, **k: 0)
+    monkeypatch.setattr(pc.signal, "CTRL_C_EVENT", 0, raising=False)
+    sent = []
+    assert pc.stop_scan(kill=lambda pid, sig: sent.append((pid, sig))) is True
+    assert sent == [(0, 0)]
+
+
+def test_wincheck_capture_passes_here():
+    # (the pause/resume check is wall-clock based and test suites stub time.sleep, so it is VM-only)
+    from pkscreener.classes.tui import wincheck
+    wincheck.RESULTS.clear()
+    wincheck.check_capture(mode="pipe")
+    bad = [r for r in wincheck.RESULTS if r[1] != "PASS"]
+    assert not bad, bad

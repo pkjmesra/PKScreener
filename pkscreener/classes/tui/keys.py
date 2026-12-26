@@ -8,6 +8,8 @@ escape-sequence handling can be unit-tested without a terminal.
 import os
 import sys
 
+from pkscreener.classes.tui import winconsole
+
 _CSI_FINAL = {"A": "UP", "B": "DOWN", "C": "RIGHT", "D": "LEFT", "H": "HOME", "F": "END", "Z": "BACKTAB"}
 _CSI_TILDE = {"1": "HOME", "3": "DELETE", "4": "END", "5": "PGUP", "6": "PGDN", "7": "HOME", "8": "END"}
 _WIN_EXT = {"H": "UP", "P": "DOWN", "K": "LEFT", "M": "RIGHT", "G": "HOME", "O": "END",
@@ -91,8 +93,10 @@ class KeyReader:
 
     # ------------------------------------------------------------- lifecycle
     def open(self):
-        if os.name == "nt":
-            return True
+        if winconsole.is_windows():
+            # ANSI in/out, UTF-8, no QuickEdit. False -> console cannot do it -> classic console.
+            ok, self._win_state = winconsole.enable_vt()
+            return ok
         try:
             import termios
             import tty
@@ -105,6 +109,10 @@ class KeyReader:
             return False
 
     def close(self):
+        if winconsole.is_windows():
+            winconsole.restore_console(getattr(self, "_win_state", None))
+            self._win_state = None
+            return
         if self._fd is not None and self._saved is not None:
             try:
                 import termios
@@ -121,7 +129,7 @@ class KeyReader:
         return decode_sequence(raw) if raw else None
 
     def _read_raw(self, timeout):
-        if os.name == "nt":
+        if winconsole.is_windows():
             return self._read_raw_windows(timeout)
         import select
         if self._fd is None:
@@ -152,9 +160,44 @@ class KeyReader:
         end = time.time() + timeout
         while time.time() < end:
             if msvcrt.kbhit():
-                ch = msvcrt.getwch()
-                if ch in ("\x00", "\xe0"):
-                    return ch + msvcrt.getwch()
-                return ch
+                return windows_sequence(msvcrt.getwch, msvcrt.kbhit)
             time.sleep(0.01)
         return ""
+
+
+def sequence_complete(seq):
+    """True once ``seq`` (starting with ESC) is a whole CSI/SS3/SGR-mouse sequence."""
+    if len(seq) < 2 or seq[0] != "\x1b":
+        return False
+    if seq[1] == "O":
+        return len(seq) >= 3
+    if seq[1] != "[":
+        return True                       # Alt+<char> (ESC b / ESC f ...)
+    if len(seq) < 3:
+        return False
+    return seq[-1].isalpha() or seq[-1] in "~"  # CSI ends with a letter or '~' (SGR mouse: M / m)
+
+
+def windows_sequence(getch, kbhit, wait=0.03):
+    """
+    Read one key from the Windows console. With ANSI input enabled arrows/mouse arrive as ESC
+    sequences; without it ``msvcrt`` returns a ``\\x00``/``\\xe0`` prefix plus a scan code.
+    ``getch``/``kbhit`` are injected so this can be unit-tested anywhere.
+    """
+    import time
+    ch = getch()
+    if ch in ("\x00", "\xe0"):
+        return ch + getch()
+    if ch != "\x1b":
+        return ch
+    seq = ch
+    deadline = time.time() + wait
+    while len(seq) < 32 and not sequence_complete(seq):
+        if kbhit():
+            seq += getch()
+            deadline = time.time() + wait
+        elif time.time() >= deadline:
+            break
+        else:
+            time.sleep(0.002)
+    return seq

@@ -1,48 +1,45 @@
 """
 UPI payment QR code for PKScreener@APL, shown in the Banner & Progress window.
 
-The code never changes, so its modules are embedded (version 3, error correction L, 29x29)
+The code never changes, so its modules are embedded (version 2, error correction L, 25x25: the smallest code that holds the ID, so it can be
+kept no taller than the banner)
 instead of being computed: no QR library is needed at run time. It encodes
 ``UPI_URI``; ``test/tui_test.py`` checks the structure of the matrix.
 """
 from rich.text import Text
 
 UPI_ID = "PKScreener@APL"
-UPI_URI = "upi://pay?pa=PKScreener@APL&pn=PKScreener&cu=INR"
-MODULES = 29
-QUIET = 2          # white border (in modules) a scanner needs around the code
+UPI_URI = "upi://pay?pa=PKScreener@APL"   # no pn=/cu=: they would need version 3 (29x29, 17 rows)
+MODULES = 25
+QUIET = 1          # white border (in modules); phones scan this against the white ground
 
-# one 29-bit row per entry, most significant bit = leftmost module, 1 = dark
+# one 25-bit row per entry, most significant bit = leftmost module, 1 = dark
 _ROWS = (
-    "1fdec87f",
-    "10438e41",
-    "174ad75d",
-    "1747815d",
-    "17475e5d",
-    "104b4c41",
-    "1fd5557f",
-    "0019a400",
-    "1b497041",
-    "1135e692",
-    "1c5bbc52",
-    "012139f3",
-    "18fe2b6a",
-    "151cd0b1",
-    "0d41e7d5",
-    "1f1a3455",
-    "0f498902",
-    "140e475e",
-    "197a7b81",
-    "1aadc5e6",
-    "1f472ff5",
-    "00184716",
-    "1fc6b354",
-    "104e0f19",
-    "175403fb",
-    "175be0af",
-    "17403653",
-    "1058247d",
-    "1fd68368",
+    "1fde87f",
+    "1052941",
+    "1748d5d",
+    "1742c5d",
+    "1753c5d",
+    "105c541",
+    "1fd557f",
+    "0018600",
+    "1cdb2f3",
+    "1a101c5",
+    "1edfa15",
+    "07956d0",
+    "1a7d143",
+    "072d9e7",
+    "1feb3d9",
+    "01a4002",
+    "1cfe3f9",
+    "001131f",
+    "1fc2b51",
+    "1058713",
+    "174f3fa",
+    "174969e",
+    "1753493",
+    "1054308",
+    "1fdfb71",
 )
 
 

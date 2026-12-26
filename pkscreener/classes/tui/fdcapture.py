@@ -8,15 +8,23 @@ at pseudo-terminals and feeds whatever is written (in order) to callbacks.
 
 Using a pty rather than a pipe keeps ``isatty()`` true, so spinners/progress bars
 keep working, and lets us report the *panel* size to libraries via TIOCSWINSZ.
+
+Windows has no ``pty``: there (``mode="pipe"``) fd 1/2 are pointed at anonymous pipes and the
+process' STD handles are re-pointed too, so spawned workers inherit the pipes. ``isatty()`` is
+false on those fds; the UI therefore also swaps ``sys.stdout`` for a tty-looking stream.
 """
 import codecs
 import os
 import struct
 import threading
 
+from pkscreener.classes.tui import winconsole
+
 
 class FdCapture:
-    def __init__(self, on_stdout, on_stderr):
+    def __init__(self, on_stdout, on_stderr, mode=None):
+        # "pty" (macOS/Linux) or "pipe" (Windows; also selectable elsewhere, which is how it is tested)
+        self.mode = mode or ("pipe" if winconsole.is_windows() else "pty")
         self._callbacks = {1: on_stdout, 2: on_stderr}
         self._saved = {}
         self._masters = {}
@@ -27,8 +35,6 @@ class FdCapture:
 
     def start(self, rows=24, cols=80):
         """Redirect fd 1/2. Returns a text file bound to the *real* terminal (for drawing)."""
-        import pty
-        import tty
         for f in (os.sys.stdout, os.sys.stderr):
             try:
                 f.flush()
@@ -39,11 +45,10 @@ class FdCapture:
             self._saved[fd] = os.dup(fd)
         tty_file = os.fdopen(os.dup(self._saved[1]), "w", encoding="utf-8", errors="replace")
         for fd in (1, 2):
-            master, slave = pty.openpty()
-            tty.setraw(slave)  # no \n -> \r\n translation, no echo
+            master, slave = self._open_channel()
             self._masters[fd] = master
             self._slaves[fd] = slave  # kept open so we can re-attach after a subprocess ran
-            os.dup2(slave, fd)
+            self._attach(fd, slave)
             t = threading.Thread(target=self._reader, args=(master, self._callbacks[fd]),
                                  name=f"pk-tui-fd{fd}", daemon=True)
             t.start()
@@ -52,7 +57,39 @@ class FdCapture:
         self.set_size(rows, cols)
         return tty_file
 
+    def _open_channel(self):
+        if self.mode == "pipe":
+            return os.pipe()          # (read end, write end)
+        import pty
+        import tty
+        master, slave = pty.openpty()
+        tty.setraw(slave)  # no \n -> \r\n translation, no echo
+        return master, slave
+
+    def _attach(self, fd, slave):
+        os.dup2(slave, fd)
+        if self.mode == "pipe" and winconsole.is_windows():
+            winconsole.set_std_handle(winconsole.STD_OUTPUT_HANDLE if fd == 1 else winconsole.STD_ERROR_HANDLE, fd)
+
+    def _readable(self, master, timeout):
+        """True when ``master`` has data (or is closed); never blocks longer than ``timeout``."""
+        if self.mode == "pipe" and winconsole.is_windows():
+            import time
+            end = time.monotonic() + timeout
+            while True:
+                if winconsole.pipe_bytes_available(master):   # raises OSError when closed
+                    return True
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(0.01)
+        import select
+        return bool(select.select([master], [], [], timeout)[0])
+
     def set_size(self, rows, cols):
+        if self.mode == "pipe":
+            # no TIOCSWINSZ without a pty: libraries read COLUMNS/LINES via shutil.get_terminal_size
+            os.environ["COLUMNS"], os.environ["LINES"] = str(max(1, cols)), str(max(1, rows))
+            return
         import fcntl
         import termios
         for master in self._masters.values():
@@ -62,20 +99,19 @@ class FdCapture:
                 pass
 
     def _reader(self, master, callback):
-        import select
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:
             # Never sit in a blocking read(): closing a pty master that another thread is reading
             # hangs on macOS when a forked worker still holds the slave end, so poll a stop flag.
             if self._stopping:
                 try:
-                    if not select.select([master], [], [], 0)[0]:
+                    if not self._readable(master, 0):
                         break
                 except (OSError, ValueError):
                     break
             else:
                 try:
-                    if not select.select([master], [], [], 0.2)[0]:
+                    if not self._readable(master, 0.2):
                         continue
                 except (OSError, ValueError):
                     break
@@ -102,13 +138,15 @@ class FdCapture:
         for fd, saved in self._saved.items():
             try:
                 os.dup2(saved, fd)
+                if self.mode == "pipe" and winconsole.is_windows():
+                    winconsole.set_std_handle(winconsole.STD_OUTPUT_HANDLE if fd == 1 else winconsole.STD_ERROR_HANDLE, fd)
             except OSError:
                 pass
 
     def resume(self):
         """Re-attach after :meth:`restore` (fd 1/2 -> pseudo-terminals again)."""
         for fd, slave in self._slaves.items():
-            os.dup2(slave, fd)
+            self._attach(fd, slave)
 
     def stop(self):
         if not self.active:

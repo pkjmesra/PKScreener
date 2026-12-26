@@ -420,6 +420,12 @@ class ArgumentParser:
             required=False,
         )
         parser.add_argument(
+            "--tui",
+            action="store_true",
+            help="Windows only: opt in to the multi-window UI (same as PKSCREENER_WINDOWS_TUI=1). Experimental there.",
+            required=False,
+        )
+        parser.add_argument(
             "--classic",
             action="store_true",
             help="Use the classic single-window console instead of the multi-panel (Menu | Results | Logs) UI",
@@ -1351,6 +1357,10 @@ def _maybe_start_tui(a):
     if not _should_use_tui(a):
         return None
     from pkscreener.classes import tui
+    if tui.winconsole.is_windows() and getattr(a, "tui", False):
+        os.environ[tui.winconsole.ENV_SWITCH] = "1"
+    if tui.winconsole.is_windows() and not tui.winconsole.opted_in():
+        return None  # classic console is the Windows default; --tui / PKSCREENER_WINDOWS_TUI=1 opts in
     if not tui.PKTui.can_run():
         # Never fall back to the classic console silently: say why (usually the terminal is too small).
         try:

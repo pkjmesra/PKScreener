@@ -5,6 +5,7 @@ active, so call sites need no ``if``.
 """
 from contextlib import contextmanager
 
+from pkscreener.classes.tui import winconsole  # noqa: F401
 from pkscreener.classes.tui.app import PKTui, get_ui, is_active, set_ui, start  # noqa: F401
 
 

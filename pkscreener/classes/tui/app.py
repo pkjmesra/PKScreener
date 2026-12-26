@@ -23,6 +23,7 @@ import builtins
 import logging
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -43,6 +44,7 @@ from pkscreener.classes.tui.live import format_jit_row, jit_header
 from pkscreener.classes.tui.menu_model import (MenuList, is_confirm_prompt, parse_default,
                                                parse_listed_items, parse_yes_no, strip_ansi)
 from pkscreener.classes.tui import upiqr
+from pkscreener.classes.tui import winconsole
 from pkscreener.classes.tui.panels import CommandView, ScrollView, WithSideImage
 from pkscreener.classes.tui.pinning import final_pins, jit_pins, main_pins
 from pkscreener.classes.tui.router import OutputRouter, marker
@@ -173,6 +175,8 @@ class PKTui:
     def can_run(stdin=None, stdout=None, size=None):
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
+        if winconsole.is_windows() and not winconsole.opted_in():
+            return False  # Windows keeps the classic console unless PKSCREENER_WINDOWS_TUI=1 / --tui
         try:
             if not (stdin.isatty() and stdout.isatty()):
                 return False
@@ -221,10 +225,10 @@ class PKTui:
 
     def _capture_output(self):
         """Route fd 1/2 (and so every library / child process) into the windows."""
-        if not self._use_threads or os.name == "nt":
+        if not self._use_threads:
             return
         try:
-            size = os.get_terminal_size(sys.stdin.fileno())
+            size = shutil.get_terminal_size()
             self._fdcap = FdCapture(self.router.write, lambda t: self._fd_write(self.logs, t))
             self._out = self._fdcap.start(max(5, size.lines - 12), max(20, size.columns - 4))
         except Exception:
@@ -337,12 +341,16 @@ class PKTui:
     def _install(self):
         self._saved["input"] = builtins.input
         self._saved["system"] = os.system
-        if self._fdcap is None:  # no fd capture (Windows/tests): swap the python objects instead
+        if self._python_level_streams():  # no pty (Windows/tests): also swap the python objects
             sys.stdout = PanelStream(self.router, self.mark_dirty, fileno=self._tty_fd())
             sys.stderr = PanelStream(self.logs, self.mark_dirty, fileno=self._tty_fd())
         builtins.input = self.input
         os.system = self._system
         self._attach_logging()
+
+    def _python_level_streams(self):
+        """Pipes report isatty() false, so on Windows sys.stdout is swapped for a tty-looking stream."""
+        return self._fdcap is None or getattr(self._fdcap, "mode", "pty") == "pipe"
 
     def _uninstall(self):
         sys.stdout, sys.stderr = self._orig_stdout, self._orig_stderr
@@ -443,7 +451,7 @@ class PKTui:
             ui._key_reader.close()
             if ui._fdcap is not None:
                 ui._fdcap.restore()
-            else:
+            if ui._python_level_streams():
                 sys.stdout, sys.stderr = ui._orig_stdout, ui._orig_stderr
             return ui
 
@@ -452,7 +460,7 @@ class PKTui:
             ui._key_reader.open()
             if ui._fdcap is not None:
                 ui._fdcap.resume()
-            else:
+            if ui._python_level_streams():
                 sys.stdout = PanelStream(ui.router, ui.mark_dirty, fileno=ui._tty_fd())
                 sys.stderr = PanelStream(ui.logs, ui.mark_dirty, fileno=ui._tty_fd())
             try:
@@ -483,6 +491,10 @@ class PKTui:
         self.emit("sync", token)
         return self.router.wait_sync(token, timeout)
 
+    def qr_fits(self):
+        """The UPI QR code is never taller than the banner (banner art + status + version lines)."""
+        return bool(self.banner_rows) and upiqr.size()[1] <= self.banner_rows
+
     def set_banner(self, text):
         """A banner was rendered: remember it (pinned/copied) and fit the Banner window to it."""
         from rich.cells import cell_len
@@ -495,7 +507,7 @@ class PKTui:
         self.banner_rows = len(rows)
         widest = max([cell_len(strip_ansi(l)) for l in normalised_lines(text)] + [0])
         # border + padding, plus the room the UPI QR code takes at the right of the window
-        self.main_w_user = widest + 4 + (upiqr.size()[0] + 1) if widest else None
+        self.main_w_user = widest + 4 + (upiqr.size()[0] + 1 if self.qr_fits() else 0) if widest else None
         self._geom = None
         self.mark_dirty()
 
@@ -998,8 +1010,7 @@ class PKTui:
         body = height - 3 - 1                       # minus header and footer
         top_h = self.top_h_user
         if top_h is None and self.results_mode:
-            top_h = max(8, (self.banner_rows or 10) + 4,      # banner + borders + 2 progress lines at most
-                        upiqr.size()[1] + 2 if body >= 30 else 0)     # the QR code stays visible
+            top_h = max(8, (self.banner_rows or 10) + 4)      # banner + borders + 2 progress lines at most
         if top_h is None:
             top_h = max(12, body - max(10, int(height * 0.48)))
         top_h = min(max(6, top_h), max(6, body - 6))
@@ -1057,7 +1068,7 @@ class PKTui:
         main_view = ScrollView(self.main, self.scroll["main"],
                                lambda ls: main_pins(ls, self.banner_text), min_body=2)
         qr_w, qr_h = upiqr.size()
-        if m["main_w"] - 4 >= qr_w + 1 + 24 and m["top_h"] - 2 >= qr_h:     # room for it: always show the QR
+        if self.qr_fits() and m["main_w"] - 4 >= qr_w + 1 + 24 and m["top_h"] - 2 >= qr_h:
             main_view = WithSideImage(main_view, upiqr.render_rows(), qr_w)
         top["main"].update(self._panel(main_view,
                                        "[b]Banner & Progress[/b] [grey62]F2[/]", "main", self.scroll["main"].describe()))
