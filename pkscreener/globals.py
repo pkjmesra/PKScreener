@@ -73,6 +73,7 @@ import pkscreener.classes.ConfigManager as ConfigManager
 import pkscreener.classes.Fetcher as Fetcher
 import pkscreener.classes.ScreeningStatistics as ScreeningStatistics
 from pkscreener.classes import Utility,ConsoleUtility, ConsoleMenuUtility, ImageUtility
+from pkscreener.classes import tui as pktui
 from pkscreener.classes.Utility import STD_ENCODING
 from pkscreener.classes import VERSION, PortfolioXRay
 from pkscreener.classes.Backtest import backtest, backtestSummary
@@ -81,6 +82,7 @@ from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.Environment import PKEnvironment
 from pkscreener.classes.CandlePatterns import CandlePatterns
 from pkscreener.classes import AssetsManager
+from pkscreener.classes import TelegramUI
 from PKDevTools.classes.FunctionTimeouts import exit_after
 from pkscreener.classes.MenuOptions import (
     level0MenuDict,
@@ -89,6 +91,7 @@ from pkscreener.classes.MenuOptions import (
     level2_X_MenuDict,
     level2_P_MenuDict,
     level3_X_ChartPattern_MenuDict,
+    level3_X_NewsOutlook_MenuDict,
     level3_X_PopularStocks_MenuDict,
     level3_X_PotentialProfitable_MenuDict,
     PRICE_CROSS_SMA_EMA_DIRECTION_MENUDICT,
@@ -114,6 +117,8 @@ from pkscreener.classes.Portfolio import PortfolioCollection
 from pkscreener.classes.PKTask import PKTask
 from pkscreener.classes.PKScheduler import PKScheduler
 from pkscreener.classes.PKScanRunner import PKScanRunner
+from pkscreener.classes.PhaseTimer import phase_timer
+from concurrent.futures import Future, ThreadPoolExecutor
 from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
 from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
 from pkscreener.classes.AssetsManager import PKAssetsManager
@@ -186,6 +191,19 @@ keyboardInterruptEvent = None
 keyboardInterruptEventFired=False
 loadCount = 0
 loadedStockData = False
+# Piped scans (">|") re-enter main() once per step. Reloading and re-merging the whole
+# stock cache for every step costs seconds, while a later step only screens the few
+# stocks the previous step found. These two let steps after the first reuse the
+# in-memory data when (and only when) a piped chain is in progress.
+pipedDataReuse = False
+loadedDataSignature = None
+# Monitor mode (-m) re-enters main() once per monitor option, indefinitely. The stock data
+# is kept here between those cycles, keyed by the candle configuration + trading date, so a
+# cycle only re-applies ticks (at most every MONITOR_TICK_REFRESH_SECONDS, and only while the
+# market is open) instead of re-downloading, unpickling and merging the whole cache.
+MONITOR_TICK_REFRESH_SECONDS = 120
+monitorDataStore = {}
+monitorWorkersKey = None  # (signature, data version) the live scan workers were forked with
 m0 = menus()
 m1 = menus()
 m2 = menus()
@@ -269,11 +287,14 @@ def finishScreening(downloadOnly, testing, stockDictPrimary, configManager, load
         # This scan must have been triggered by github workflow by a user or scheduled job
         saveDownloadedData(download_job, testing, stockDictPrimary, configManager, loadCount)
     if not testBuild and not downloadOnly and not testing and ((userPassedArgs is not None and "|" not in userPassedArgs.options) or userPassedArgs is None):
-        saveNotifyResultsFile(
-            screenResults, saveResults, defaultAnswer, menuChoiceHierarchy, user=user
-        )
+        with phase_timer("saveNotifyResultsFile"):
+            saveNotifyResultsFile(
+                screenResults, saveResults, defaultAnswer, menuChoiceHierarchy, user=user
+            )
     if ("RUNNER" in os.environ.keys() and not downloadOnly) or userPassedArgs.log:
-        sendMessageToTelegramChannel(mediagroup=True,user=userPassedArgs.user)
+        media_group_dict.pop("NEWS", None)
+        with phase_timer("sendTelegramMediaGroup"):
+            sendMessageToTelegramChannel(mediagroup=True,user=userPassedArgs.user)
 
 def getDownloadChoices(defaultAnswer=None):
     """
@@ -590,7 +611,8 @@ def showSendConfigInfo(defaultAnswer=None, user=None):
     """
     configData = configManager.showConfigFile(defaultAnswer=('Y' if user is not None else defaultAnswer))
     if user is not None:
-        sendMessageToTelegramChannel(message=ImageUtility.PKImageTools.removeAllColorStyles(configData), user=user)
+        for dumpCard in TelegramUI.pre_dump_cards("Your configuration", "⚙️", ImageUtility.PKImageTools.removeAllColorStyles(configData)):
+            sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)
     if defaultAnswer is None:
         input("Press any key to continue...")
 
@@ -607,7 +629,8 @@ def showSendHelpInfo(defaultAnswer=None, user=None):
     """
     helpData = ConsoleUtility.PKConsoleTools.showDevInfo(defaultAnswer=('Y' if user is not None else defaultAnswer))
     if user is not None:
-        sendMessageToTelegramChannel(message=ImageUtility.PKImageTools.removeAllColorStyles(helpData), user=user)
+        for dumpCard in TelegramUI.pre_dump_cards("About PKScreener", "ℹ️", ImageUtility.PKImageTools.removeAllColorStyles(helpData)):
+            sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)
     if defaultAnswer is None:
         input("Press any key to continue...")
 
@@ -853,7 +876,13 @@ def initPostLevel1Execution(indexOption, executeOption=None, skip=[], retrial=Fa
                 executeOption = str(executeOption).upper()
             else:
                 executeOption = int(executeOption)
-                if executeOption < 0 or executeOption > MAX_MENU_OPTION: # or (executeOption > MAX_SUPPORTED_MENU_OPTION and executeOption < MAX_MENU_OPTION):
+                if (
+                    executeOption < 0
+                    or (
+                        executeOption > MAX_SUPPORTED_MENU_OPTION
+                        and executeOption != MAX_MENU_OPTION
+                    )
+                ):
                     raise ValueError
         else:
             executeOption = 0
@@ -1025,9 +1054,9 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     if keyboardInterruptEventFired:
         return None, None
     
-    if userPassedArgs is not None and userPassedArgs.runintradayanalysis and "C:" in startupoptions and "|" in startupoptions:
+    if userPassedArgs is not None and userPassedArgs.runintradayanalysis and "C:" in str(startupoptions).upper() and "|" in startupoptions:
         firstScanKey = startupoptions.split(">|")[0]
-        if firstScanKey.startswith("X:12:") and firstScanKey in analysis_dict.keys():
+        if firstScanKey.upper().startswith("X:12:") and firstScanKey in analysis_dict.keys():
             savedAnalysisDict = analysis_dict.get(firstScanKey)
             return analysisFinalResults(savedAnalysisDict.get("S1"),savedAnalysisDict.get("S2"),optionalFinalOutcome_df,None)
 
@@ -1043,7 +1072,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     #     startMarketMonitor(mkt_monitor_dict,keyboardInterruptEvent)
         
     keyboardInterruptEventFired = False
-    if stockDictPrimary is None or isinstance(stockDictPrimary,dict):
+    if (stockDictPrimary is None or isinstance(stockDictPrimary,dict)) and not _canKeepDataForPipedStep() and not _canKeepDataForMonitorCycle():
         stockDictPrimary = mp_manager.dict()
         stockDictSecondary = mp_manager.dict()
         loadCount = 0
@@ -1150,6 +1179,32 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
             return None, None
 
     handleMenu_XBG(menuOption, indexOption, executeOption)
+    if str(executeOption) == "51":
+        if len(options) >= 4:
+            outlookOption = str(options[3]).split(">|", 1)[0]
+        else:
+            outlookOption = str(
+                ConsoleMenuUtility.PKConsoleMenuTools.promptSubMenuOptions(
+                    m2.find("51")
+                )
+            )
+        if outlookOption == "0":
+            return None, None
+        if str(outlookOption).upper() == "D":
+            outlookOption = "1"
+        if outlookOption not in level3_X_NewsOutlook_MenuDict:
+            message = f"Invalid News Outlook option: {outlookOption}"
+            default_logger().warning(message)
+            OutputControls().printOutput(message)
+            return None, None
+        selectedChoice["3"] = outlookOption
+        userPassedArgs.options = (
+            f"{menuOption}:{indexOption}:51:{outlookOption}:>|X:0:9:2.5:"
+        )
+        if isinstance(userPassedArgs.systemlaunched, str):
+            userPassedArgs.systemlaunched = userPassedArgs.options
+        options = [str(menuOption), str(indexOption), "9", "2.5"]
+        executeOption = 9
     if str(indexOption).upper() == "M" or str(executeOption).upper() == "M":
         ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
         # Go back to the caller. It will show the console menu again.
@@ -1275,7 +1330,10 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         if defaultAnswer is None:
             OutputControls().takeUserInput("Press <Enter> to continue...")
         if userPassedArgs is not None and userPassedArgs.user is not None:
-            sendMessageToTelegramChannel(message=message, user=userPassedArgs.user)
+            sendMessageToTelegramChannel(
+                message=TelegramUI.status_card("warning", "Bid/Ask report unavailable", "The Bid/Ask build-up report can only be generated during trading hours."),
+                user=userPassedArgs.user, message_is_html=True,
+            )
         return None, None
     
     if executeOption == 30 or executeOption == 32:
@@ -1387,6 +1445,11 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                     stockDictPrimary,stockDictSecondary = loadDatabaseOrFetch(downloadOnly=False, listStockCodes=["NIFTY 50"], menuOption=menuOption,indexOption=indexOption)
                 hostData = stockDictPrimary.get("NIFTY 50") if (stockDictPrimary is not None and len(stockDictPrimary) > 0) else None
                 if hostData is None:
+                    # The cached pickle may predate the index being stored in it.
+                    nifty_dict = {}
+                    if AssetsManager.PKAssetsManager.ensureNiftyIndexInStockDict(nifty_dict, fetcher):
+                        hostData = nifty_dict.get("NIFTY 50")
+                if hostData is None:
                     messageToUser = "Nifty AI prediction NOT available right now! No data available. Please try again later."
                     OutputControls().printOutput(messageToUser)
                     sendMessageToTelegramChannel(message=messageToUser,user=user)
@@ -1427,11 +1490,28 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 except: # pragma: no cover
                     pass
                 messageToUser = "Nifty AI prediction NOT available right now! Please try again later. Please let @itsonlypk know about this!"
+                telegramHtml = None
                 if prediction != 0:
-                    messageToUser = f"{ImageUtility.PKImageTools.removeAllColorStyles(Utility.marketStatus())}\nNifty AI prediction for the Next Day: {pText}. {sText}.{warningText}"
+                    marketStatusText = ImageUtility.PKImageTools.removeAllColorStyles(Utility.marketStatus())
+                    messageToUser = f"{marketStatusText}\nNifty AI prediction for the Next Day: {pText}. {sText}.{warningText}"
+                    try:
+                        from pkscreener.classes import MarketContext, NiftyPredictionCard
+                        contextData = MarketContext.get_market_context()
+                        contextText = MarketContext.format_context(contextData, model_direction=pText)
+                        messageToUser = f"{messageToUser}\n{contextText}"
+                        OutputControls().printOutput(contextText)
+                        telegramHtml = NiftyPredictionCard.build_prediction_html(
+                            prediction_text=pText, strength_text=sText, context_data=contextData,
+                            market_status=marketStatusText, warning_text=warningText,
+                        )
+                    except Exception as e: # pragma: no cover
+                        default_logger().debug(f"Market context unavailable: {e}", exc_info=True)
                 else:
                     OutputControls().printOutput(messageToUser)
-                sendMessageToTelegramChannel(message=messageToUser,user=user)
+                if telegramHtml:
+                    sendMessageToTelegramChannel(message=telegramHtml,user=user,message_is_html=True)
+                else:
+                    sendMessageToTelegramChannel(message=messageToUser,user=user)
                 if defaultAnswer is None:
                     input("\nPress <Enter> to Continue...\n")
                 return None, None
@@ -1449,7 +1529,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 return handleMonitorFiveEMA()
             else:
                 if userPassedArgs.slicewindow is not None:
-                    if userPassedArgs.options.startswith("X:12:"):
+                    if userPassedArgs.options.upper().startswith("X:12:"):
                         analysis_dict = {}
                         shouldSuppress = not OutputControls().enableMultipleLineOutput
                         with SuppressOutput(suppress_stderr=shouldSuppress, suppress_stdout=shouldSuppress):
@@ -1491,6 +1571,11 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
             return addOrRunPipedMenus()
         
         loadedStockData = loadedStockData and stockDictPrimary is not None and len(stockDictPrimary) > 0
+        if pipedDataReuse:
+            _reuseOrDiscardDataForPipedStep(menuOption, listStockCodes)
+        elif _isMonitorRun():
+            _reuseOrDiscardDataForMonitorCycle(menuOption, listStockCodes)
+        pktui.begin_scan()  # banner/progress window (no-op without the multi-window UI)
         if (menuOption in ["X", "B", "G", "S", "F"] and not loadedStockData) or (
             # not downloadOnly
             # and not PKDateUtilities.isTradingTime()
@@ -1581,17 +1666,29 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         if not keyboardInterruptEventFired:
             if not downloadOnly:
                 global tasks_queue, results_queue, consumers, logging_queue
-                screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,stockDictPrimary,stockDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
+                scanDictPrimary, scanDictSecondary = _syncWorkersWithMonitorData(stockDictPrimary, stockDictSecondary)
+                with phase_timer("scan"):
+                  screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,scanDictPrimary,scanDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
                 if userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
                     tasks_queue = None
                     results_queue = None
                     consumers = None
                 if menuOption in ["C"]:
                     runOptionName = PKScanRunner.getFormattedChoices(userPassedArgs,selectedChoice)
-                    if ((":0:" in runOptionName or "_0_" in runOptionName) and userPassedArgs.progressstatus is not None) or userPassedArgs.progressstatus is not None:
-                        runOptionName = userPassedArgs.progressstatus.split("=>")[0].split("  [+] ")[1].strip()
+                    progress_status = getattr(userPassedArgs, "progressstatus", None)
+                    import re
+                    predefined_match = re.search(r"P_1_\d+", str(progress_status or ""))
+                    if predefined_match:
+                        runOptionName = predefined_match.group(0)
+                    elif isinstance(runOptionName, str) and re.search(r"P_1_\d+", runOptionName):
+                        runOptionName = re.search(r"P_1_\d+", runOptionName).group(0)
+                    if saveResults is None or saveResults.empty:
+                        # Nothing to analyse: still undo the morning simulation on the daily pkl.
+                        PKMarketOpenCloseAnalyser.restoreRealDailyCache()
                     if saveResults is not None and not saveResults.empty:
                         saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(stockDictPrimary,endOfdayCandles,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
+            # scan done: Final Results gets the tables (only after the LAST step of a piped scan)
+            pktui.begin_final(defer=_moreScansFollowInPipe(saveResults))
             if downloadOnly and menuOption in ["X"]:
                 screener.getFreshMFIStatus(stock="LatestCheckedOnDate")
                 screener.getFairValue(stock="LatestCheckedOnDate", force=True)
@@ -1688,10 +1785,11 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                                     ).encode("utf-8").decode(STD_ENCODING).replace("-K-----S-----C-----R","-K-----S----C---R").replace("%  ","% ").replace("=K=====S=====C=====R","=K=====S====C===R").replace("Vol  |","Vol|").replace("Hgh  |","Hgh|").replace("EoD  |","EoD|").replace("x  ","x")
                             shouldSend = True
                         shareable_strings.append(tab_results)
-                        OutputControls().printOutput(tab_results)
+                        with pktui.results_channel():
+                            OutputControls().printOutput(tab_results)
                     if shouldSend:
                         caption_results = ImageUtility.PKImageTools.removeAllColorStyles(caption_results.replace("-E-----N-----E-----R","-E-----N----E---R").replace("=E=====N=====E=====R","=E=====N====E===R"))
-                        caption = f"Stocks with dividends/bonus/splits. Samples:<pre>{caption_results}</pre>" #<i>Author is <u><b>NOT</b> a SEBI registered financial advisor</u> and MUST NOT be deemed as one.</i>"
+                        caption = TelegramUI.corporate_actions_caption(caption_results) #<i>Author is <u><b>NOT</b> a SEBI registered financial advisor</u> and MUST NOT be deemed as one.</i>"
                         png_file = f"PKS_X_12_26_{PKDateUtilities.currentDateTime().strftime('%Y-%m-%d_%H:%M:%S')}"
                         png_ext = ".png"
                         sendQuickScanResult(
@@ -1710,7 +1808,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                             detailLabel = None,
                             forceSend=False
                             )
-                        media_group_dict["ATTACHMENTS"] = [{"FILEPATH":png_file+png_ext,"CAPTION":caption.replace('&','n')}]
+                        media_group_dict["ATTACHMENTS"] = [{"FILEPATH":png_file+png_ext,"CAPTION":TelegramUI.legacy_amp(caption)}]
                         media_group_dict["CAPTION"] = "Stocks with dividends/bonus/splits."
                         
                 elif "|" not in userPassedArgs.options:
@@ -1820,60 +1918,13 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 sleep(2)
                 os.system(f"{launcher} --systemlaunched -a Y -m {scannerOptionQuoted}")
             elif pinOption in ["3"]:
-                from pkscreener.classes.keys import getKeyBoardArrowInput
+                from pkscreener.classes.tui.time_travel import slide_time_window, make_ui
                 message = f"\n  [+] {colorText.FAIL}Please use {colorText.END}{colorText.GREEN}Left / Right arrow keys{colorText.END} to slide through the {colorText.WARN}time-window by every 1 minute.{colorText.END}\n  [+] Use {colorText.GREEN}Up / Down arrow keys{colorText.END} to jump {colorText.GREEN}forward / backwards{colorText.END} by {colorText.WARN}{configManager.duration}{colorText.END}\n  [+] {colorText.FAIL}Press any oher key to cancel.{colorText.END}"
-                currentTime = PKDateUtilities.currentDateTime()
-                requestTime = PKDateUtilities.currentDateTime()
-                OutputControls().printOutput(message)
-                direction = getKeyBoardArrowInput(message=None)
-                numRequestsInASecond = 0
-                while (direction is not None and direction not in ["RETURN","CANCEL"]):
-                    requestTimeDiff = PKDateUtilities.currentDateTime() - requestTime
-                    if requestTimeDiff.total_seconds() <= 0.4:
-                        numRequestsInASecond += 1 # Track the number of requests in a second
-                    else:
-                        numRequestsInASecond = 0
-                    if numRequestsInASecond >= 10:
-                        numRequestsInASecond = 0
-                        fastMultiplier = 60 # Let the clock move faster if the user really wants to go faster
-                    else:
-                        fastMultiplier = 1
-                    candleFrequency = configManager.candleDurationFrequency
-                    candleDuration = configManager.candleDurationInt
-                    multiplier = fastMultiplier * (60 if candleFrequency == "h" else (24*60 if candleFrequency == "d" else (24*60*5 if candleFrequency == "wk" else (24*60*5*20 if candleFrequency == "mo" else 1))))
-                    if direction in ["LEFT", "DOWN"]:
-                        prevTime = currentTime - timedelta(minutes=(candleDuration*multiplier if direction == "DOWN" else 1*fastMultiplier))
-                        minPastDate = PKDateUtilities.currentDateTime() - timedelta(days=364)
-                        if prevTime <= minPastDate:
-                            prevTime = minPastDate
-                        currentTime = prevTime
-                        prevTime_comps = prevTime.strftime("%Y-%m-%d %H:%M:%S").split(" ")
-                        dateComp = prevTime_comps[0]
-                        running_dateComp = dateComp.split("-")[-1]
-                        dateComp = "-".join(dateComp.split("-")[:2])
-                        running_dateComp = f"{colorText.WHITE}{dateComp}{colorText.END}-{colorText.GREEN}{running_dateComp}{colorText.END}"
-                        timeComp = prevTime_comps[1].split(":")
-                        prevTime = f"{running_dateComp} {prevTime_comps[1]}" if direction == "DOWN" else f"{running_dateComp} {colorText.WHITE}{timeComp[0]}:{colorText.END}{colorText.GREEN}{timeComp[1]}{colorText.END}{colorText.WHITE}:{timeComp[2]}{colorText.END}"
-                        OutputControls().moveCursorUpLines(lines=5)
-                        OutputControls().printOutput(message)
-                        OutputControls().printOutput(f"  [+] {colorText.WARN}Go back to: {colorText.END}{colorText.GREEN}{prevTime}{colorText.END}{colorText.WARN} ? Press <Enter> to confirm.{colorText.END}")
-                    elif direction in ["RIGHT","UP"]:
-                        prevTime = currentTime + timedelta(minutes=(candleDuration*multiplier if direction == "UP" else 1*fastMultiplier))
-                        if prevTime > PKDateUtilities.currentDateTime():
-                            prevTime = PKDateUtilities.currentDateTime()
-                        currentTime = prevTime
-                        prevTime_comps = prevTime.strftime("%Y-%m-%d %H:%M:%S").split(" ")
-                        dateComp = prevTime_comps[0]
-                        running_dateComp = dateComp.split("-")[-1]
-                        dateComp = "-".join(dateComp.split("-")[:2])
-                        running_dateComp = f"{colorText.WHITE}{dateComp}{colorText.END}-{colorText.GREEN}{running_dateComp}{colorText.END}"
-                        timeComp = prevTime_comps[1].split(":")
-                        prevTime = f"{running_dateComp} {prevTime_comps[1]}" if direction == "UP" else f"{running_dateComp} {colorText.WHITE}{timeComp[0]}:{colorText.END}{colorText.GREEN}{timeComp[1]}{colorText.END}{colorText.WHITE}:{timeComp[2]}{colorText.END}"
-                        OutputControls().moveCursorUpLines(lines=5)
-                        OutputControls().printOutput(message)
-                        OutputControls().printOutput(f"  [+] {colorText.WARN}Go forward to: {colorText.END}{colorText.GREEN}{prevTime}{colorText.END}{colorText.WARN} ? Press <Enter> to confirm.{colorText.END}")
-                    requestTime = PKDateUtilities.currentDateTime()
-                    direction = getKeyBoardArrowInput(message=None)
+                direction, currentTime = slide_time_window(
+                    make_ui(message, str(configManager.duration)),
+                    PKDateUtilities.currentDateTime,
+                    lambda: configManager.candleDurationFrequency,
+                    lambda: configManager.candleDurationInt)
                 if direction is not None and direction == "RETURN":
                     # We need to take the data until "currentTime" from intraday data
                     if userPassedArgs is not None and userPassedArgs.progressstatus is not None:
@@ -1966,9 +2017,11 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
         analysis_df = screenResults.copy()
     else:
         analysis_df = pd.DataFrame()
-    index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","LTP@Alert","AlertTime","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
+    index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","EoDLTP","LTP@Alert","AlertTime","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
     final_index_columns = []
     firstScanKey = userPassedArgs.options.split(">|")[0]
+    # Options may be typed in lower case (e.g. "c:12:9:"); every other module upper-cases them.
+    firstScanKeyUpper = firstScanKey.upper()
     for column in index_columns:
         if column in analysis_df.columns:
             final_index_columns.append(column)
@@ -1976,24 +2029,35 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
     analysis_df.reset_index(inplace=True)
     if analysis_df is not None and 'index' in analysis_df.columns:
         analysis_df.drop('index', axis=1, inplace=True, errors="ignore")            
-    if firstScanKey.startswith("C:"):
-        analysis_df["Stock"] = saveResults.index.values
+    if firstScanKeyUpper.startswith("C:"):
+        if saveResults is not None and len(analysis_df) == len(saveResults.index):
+            analysis_df["Stock"] = saveResults.index.values
+        # The BASKET row is what the final cross-scan summary is built from. Its Pattern can
+        # be lost/blank by the time results are labelled for printing, which made every
+        # scan's basket indistinguishable (and collapsed into one row). Stamp it here,
+        # where the scan's name is known.
+        scanName = str(runOptionName).strip() if runOptionName is not None else ""
+        if scanName and "Stock" in analysis_df.columns:
+            basketRows = analysis_df["Stock"] == "BASKET"
+            if basketRows.any():
+                analysis_df.loc[basketRows, "Pattern"] = scanName
         if analysis_df is not None and "LTP@Alert" in analysis_df.columns:
             if optionalFinalOutcome_df is None:
                 optionalFinalOutcome_df = analysis_df
             else:
                 optionalFinalOutcome_df = pd.concat([optionalFinalOutcome_df, analysis_df], axis=0)
         else:
-            if analysis_df is not None:
-                analysis_df.loc[len(analysis_df),"Stock"] = "BASKET"
-                analysis_df.loc[len(analysis_df),"Pattern"] = runOptionName if runOptionName is not None else ""
-            else:
+            # One placeholder row for a scan with no results. (Assigning "Stock" and "Pattern"
+            # through two separate len(df) lookups used to create two half-empty rows.)
+            if analysis_df is None:
                 analysis_df = pd.DataFrame()
-                analysis_df.loc[0,"Stock"] = "BASKET"
-                analysis_df.loc[0,"Pattern"] = runOptionName if runOptionName is not None else ""
+            basketRow = pd.DataFrame([{"Stock": "BASKET", "Pattern": scanName}])
+            analysis_df = basketRow if analysis_df.empty else pd.concat(
+                [analysis_df, basketRow], axis=0, ignore_index=True,
+            )
             optionalFinalOutcome_df = pd.concat([optionalFinalOutcome_df, analysis_df], axis=0)
         showBacktestResults(analysis_df,optionalName="Intraday_Backtest_Result",choices=runOptionName)
-    if firstScanKey.startswith("X:12:"):
+    if firstScanKeyUpper.startswith("X:12:"):
         analysis_dict[firstScanKey] = {"S1": screenResults, "S2": saveResults}
     return optionalFinalOutcome_df, saveResults
 
@@ -2017,6 +2081,190 @@ def tryLoadDataOnBackgroundThread():
         listStockCodes = fetcher.fetchStockCodes(int(configManager.defaultIndex), stockCode=None)
     loadDatabaseOrFetch(downloadOnly=True,listStockCodes=listStockCodes,menuOption="X",indexOption=int(configManager.defaultIndex))            
 
+def setPipedDataReuse(enabled):
+    """
+    Allow (or stop allowing) main() to reuse the stock data loaded by the previous
+    piped step. The CLI enables it only while further ">|" steps are about to run, so
+    the first step of every chain, and every monitor cycle, still loads fresh data.
+    """
+    global pipedDataReuse
+    pipedDataReuse = bool(enabled)
+
+def _currentDataSignature(secondaryLoaded=False):
+    """Describe the candle configuration the in-memory stock data was loaded for."""
+    return (
+        bool(configManager.isIntradayConfig()),
+        configManager.period,
+        configManager.duration,
+        bool(secondaryLoaded),
+    )
+
+def _requiresSecondaryData(menuOption):
+    """Whether this run also needs the intraday (secondary) stock data loaded."""
+    if menuOption in ["C"] or userPassedArgs is None:
+        return False
+    options = userPassedArgs.options or ""
+    return bool(userPassedArgs.monitor is not None or
+                ("|" in options and ':i' in options) or
+                ":33:3:" in options or ":32:" in options or ":38:" in options)
+
+def _canKeepDataForPipedStep():
+    """True when the loaded stock data can survive into the next piped step."""
+    if not pipedDataReuse or not loadedStockData or not stockDictPrimary:
+        return False
+    if userPassedArgs is None or not str(userPassedArgs.options or "").upper().startswith("X:"):
+        return False
+    return loadedDataSignature is not None and loadedDataSignature[:3] == _currentDataSignature()[:3]
+
+def _reuseOrDiscardDataForPipedStep(menuOption, requestedStocks):
+    """
+    Decide, for a piped step, whether the data already in memory is enough.
+
+    If every stock this step must screen is already loaded (and the intraday data it
+    needs is too), narrow the in-memory dicts to those stocks, which is what the
+    cache loader would return, and skip the reload. Otherwise discard the kept data so
+    the normal loader starts from empty dicts, as it does for a non-piped scan.
+    """
+    global stockDictPrimary, stockDictSecondary, loadedStockData
+    if not loadedStockData:
+        return
+    needsSecondary = _requiresSecondaryData(menuOption)
+    reusable = (
+        str(menuOption).upper() == "X"
+        and bool(requestedStocks)
+        and loadedDataSignature is not None
+        and loadedDataSignature[:3] == _currentDataSignature()[:3]
+        and (loadedDataSignature[3] or not needsSecondary)
+        and all(code in stockDictPrimary for code in requestedStocks)
+        and (not needsSecondary or all(code in stockDictSecondary for code in requestedStocks))
+    )
+    if reusable:
+        stockDictPrimary = {code: stockDictPrimary[code] for code in requestedStocks}
+        if needsSecondary:
+            stockDictSecondary = {code: stockDictSecondary[code] for code in requestedStocks}
+        default_logger().debug(
+            f"Reusing in-memory data of {len(stockDictPrimary)} stocks for the next piped scan"
+        )
+    else:
+        stockDictPrimary = {}
+        stockDictSecondary = {}
+        loadedStockData = False
+
+def _isMonitorRun():
+    """True while running in monitor mode (-m)."""
+    return userPassedArgs is not None and userPassedArgs.monitor is not None
+
+def _isMarketLive():
+    """Same notion of "trading" the cache loader uses to decide whether ticks apply."""
+    return bool(PKDateUtilities.isTradingTime() and
+                (PKDateUtilities.wasTradedOn() or not PKDateUtilities.isTodayHoliday()[0]))
+
+def _monitorSignature(secondaryLoaded):
+    """Candle configuration + trading date the kept monitor data is valid for."""
+    return _currentDataSignature(secondaryLoaded) + (str(PKDateUtilities.currentDateTime().date()),)
+
+def _dataFingerprint(*stockDicts):
+    """Order-independent digest of the last candle of every stock; changes only when data does."""
+    digest = 0
+    for stockDict in stockDicts:
+        for code, stockData in stockDict.items():
+            try:
+                index, rows = stockData["index"], stockData["data"]
+                digest ^= hash((code, len(index), str(index[-1]) if index else None,
+                                tuple(rows[-1]) if rows else None))
+            except Exception:
+                digest ^= hash(code)
+    return digest
+
+def _canKeepDataForMonitorCycle():
+    """True when main() should not wipe the in-memory dicts because a monitor cycle may reuse them."""
+    return _isMonitorRun() and bool(monitorDataStore)
+
+def _rememberDataForMonitor(requestedStocks, secondaryLoaded):
+    """
+    Remember what a (re)load just fetched so later monitor cycles can skip the load.
+    Also remembers which stocks were requested: one with no data in the cache must not
+    make every later cycle look like a miss.
+    """
+    if not _isMonitorRun() or not stockDictPrimary:
+        return
+    entry = monitorDataStore.setdefault(_monitorSignature(secondaryLoaded), {
+        "primary": {}, "secondary": {}, "requested": set(), "tickAt": time.monotonic(), "version": 0})
+    entry["primary"].update(stockDictPrimary)
+    if secondaryLoaded and stockDictSecondary:
+        entry["secondary"].update(stockDictSecondary)
+    entry["requested"].update(requestedStocks or [])
+    entry["version"] += 1
+
+def _refreshMonitorTicksIfDue(entry):
+    """
+    Re-apply live ticks to the kept data, at most once per MONITOR_TICK_REFRESH_SECONDS
+    and only while the market is open. After hours the data loaded earlier is used as is.
+    The data version moves only if a tick really changed something.
+    """
+    if not _isMarketLive() or time.monotonic() - entry["tickAt"] < MONITOR_TICK_REFRESH_SECONDS:
+        return
+    before = _dataFingerprint(entry["primary"], entry["secondary"])
+    PKAssetsManager._apply_fresh_ticks_to_data(entry["primary"])
+    if entry["secondary"]:
+        PKAssetsManager._apply_fresh_ticks_to_data(entry["secondary"])
+    entry["tickAt"] = time.monotonic()
+    if _dataFingerprint(entry["primary"], entry["secondary"]) != before:
+        entry["version"] += 1
+
+def _reuseOrDiscardDataForMonitorCycle(menuOption, requestedStocks):
+    """
+    Give this monitor cycle the data kept from earlier cycles when it covers every stock
+    the cycle must screen, refreshing ticks first if they are due. Otherwise discard what is
+    in memory so the normal loader starts from empty dicts, exactly as a non-monitor scan does.
+    """
+    global stockDictPrimary, stockDictSecondary, loadedStockData
+    needsSecondary = _requiresSecondaryData(menuOption)
+    entry = monitorDataStore.get(_monitorSignature(needsSecondary))
+    reusable = (
+        str(menuOption).upper() == "X"
+        and bool(requestedStocks)
+        and entry is not None
+        and entry["requested"].issuperset(requestedStocks)
+        and (not needsSecondary or bool(entry["secondary"]))
+    )
+    if not reusable:
+        stockDictPrimary = {}
+        stockDictSecondary = {}
+        loadedStockData = False
+        return
+    _refreshMonitorTicksIfDue(entry)
+    stockDictPrimary = {code: entry["primary"][code] for code in requestedStocks if code in entry["primary"]}
+    stockDictSecondary = ({code: entry["secondary"][code] for code in requestedStocks if code in entry["secondary"]}
+                          if needsSecondary else {})
+    loadedStockData = len(stockDictPrimary) > 0
+    default_logger().debug(f"Reusing in-memory data of {len(stockDictPrimary)} stocks for the next monitor cycle")
+
+def _syncWorkersWithMonitorData(primary, secondary):
+    """
+    Scan workers are forked once and keep the data they were forked with: assigning new
+    dicts to a started worker in this process never reaches the worker. So whenever the kept
+    monitor data changed (ticks applied, new stocks added) the workers are recreated, which
+    is cheap compared to what every cycle cost before. Returns the dicts to fork them with:
+    the whole kept data set, so one set of workers serves every monitor option.
+    """
+    global tasks_queue, results_queue, consumers, monitorWorkersKey
+    if not _isMonitorRun():
+        return primary, secondary
+    signature = _monitorSignature(_requiresSecondaryData("X"))
+    entry = monitorDataStore.get(signature)
+    if entry is None:
+        return primary, secondary
+    key = (signature, entry["version"])
+    if consumers is not None and monitorWorkersKey != key:
+        PKScanRunner.cleanup()
+        tasks_queue = None
+        results_queue = None
+        consumers = None
+    if consumers is None:
+        monitorWorkersKey = key
+    return entry["primary"], entry["secondary"]
+
 def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
     """
     Load stock data from cache or fetch from source.
@@ -2030,9 +2278,10 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
     Returns:
         tuple: (stockDictPrimary, stockDictSecondary)
     """
-    global stockDictPrimary,stockDictSecondary, configManager, defaultAnswer, userPassedArgs, loadedStockData
+    global stockDictPrimary,stockDictSecondary, configManager, defaultAnswer, userPassedArgs, loadedStockData, loadedDataSignature
     if menuOption not in ["C"]:
-        stockDictPrimary = AssetsManager.PKAssetsManager.loadStockData(
+        with phase_timer("loadStockData"):
+            stockDictPrimary = AssetsManager.PKAssetsManager.loadStockData(
                     stockDictPrimary,
                     configManager,
                     downloadOnly=downloadOnly,
@@ -2042,11 +2291,8 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
                     exchangeSuffix = "" if (indexOption == 15 or (configManager.defaultIndex == 15 and indexOption == 0)) else ".NS",
                     userDownloadOption = menuOption
             )
-    if menuOption not in ["C"] and (userPassedArgs is not None and (userPassedArgs.monitor is not None or \
-                                    ("|" in userPassedArgs.options and ':i' in userPassedArgs.options) or \
-                                    (":33:3:" in userPassedArgs.options or \
-                                     ":32:" in userPassedArgs.options or \
-                                        ":38:" in userPassedArgs.options))) :#not configManager.isIntradayConfig() and configManager.calculatersiintraday:
+    needsSecondaryData = _requiresSecondaryData(menuOption)
+    if needsSecondaryData:#not configManager.isIntradayConfig() and configManager.calculatersiintraday:
         prevDuration = configManager.duration
         prevPeriod = configManager.period
         candleDuration = (userPassedArgs.intraday if (userPassedArgs is not None and userPassedArgs.intraday is not None) else ("1m" if configManager.duration.endswith("d") else configManager.duration))
@@ -2076,7 +2322,13 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
         configManager.period = prevPeriod
         configManager.setConfig(ConfigManager.parser,default=True,showFileCreatedText=False)
     loadedStockData = True
-    Utility.tools.loadLargeDeals()
+    loadedDataSignature = _currentDataSignature(secondaryLoaded=needsSecondaryData)
+    _rememberDataForMonitor(listStockCodes, needsSecondaryData)
+    # Keep this synchronous: a background thread holding file locks while the
+    # scan workers are forked makes newer filelock versions refuse the fork
+    # ("os.fork is unsafe while filelock is changing descriptor ownership").
+    with phase_timer("loadLargeDeals"):
+        Utility.tools.loadLargeDeals()
     return stockDictPrimary, stockDictSecondary
 
 def getLatestTradeDateTime(stockDictPrimary):
@@ -2182,6 +2434,13 @@ def addOrRunPipedMenus():
         exit_param = " -e" #if userPassedArgs.exit else ''
         ans_param = " -a Y" #if userPassedArgs.answerdefault else ''
         OutputControls().printOutput(f"{colorText.GREEN}Launching PKScreener with piped scanners. If it does not launch, please try with the following:{colorText.END}\n{colorText.FAIL}{launcher} -a Y -e -o {scannerOptionQuoted}{requestingUser}{enableLog}{backtestParam}{runIntradayAnalysisParam}{enableTelegramMode}{stockListParam}{slicewindowParam}{fnameParam}{colorText.END}")
+        from pkscreener.classes import tui as pktui_piped
+        if pktui_piped.queue_piped_scan(userPassedArgs, f"{launcher} -o {scannerOptionQuoted}"):
+            # Multi-window UI: the CLI loop runs the chain in this process (own windows for progress,
+            # live results and final results) instead of a hidden child process.
+            userPassedArgs.pipedmenus = None
+            OutputControls().printOutput(f"{colorText.GREEN}  [+] Running the piped scanners in this window...{colorText.END}")
+            return None, None
         if "RUNNER" not in os.environ.keys():
             sleep(2)
         
@@ -2269,6 +2528,7 @@ def prepareGroupedXRay(backtestPeriod, backtest_df):
         remove_unused_columns_cb=removedUnusedColumns
     )
 
+@pktui.final_channel
 def showSortedBacktestData(backtest_df, summary_df, sortKeys):
     """
     Show sorted backtest data with user interaction for sorting.
@@ -2641,6 +2901,9 @@ def updateMenuChoiceHierarchy():
                     from pkscreener.classes.MenuOptions import level3_X_PopularStocks_MenuDict
                     if level3_key in level3_X_PopularStocks_MenuDict:
                         level3_text = level3_X_PopularStocks_MenuDict[level3_key]
+            elif level2_key == "51":  # News Outlook
+                if level3_key in level3_X_NewsOutlook_MenuDict:
+                    level3_text = level3_X_NewsOutlook_MenuDict[level3_key]
             elif level2_key == "33":  # Potential Profitable
                 if hasattr(sys.modules[__name__], 'level3_X_PotentialProfitable_MenuDict'):
                     from pkscreener.classes.MenuOptions import level3_X_PotentialProfitable_MenuDict
@@ -2915,6 +3178,355 @@ def findPipedScannerOptionFromStdScanOptions(df_scr, df_sr, menuOption="X"):
     df_sr = pd.concat([x for x in grp_sr.values()], axis=0)
     return df_scr, df_sr
 
+def _formatScreenedResultTables(
+    screenResults, saveResults, menuChoiceHierarchy, executeOption, data_date
+):
+    global saved_screen_results, resultsContentsEncoded
+    printableColumns = []
+    tabulated_results = ""
+    console_results = ""
+    copyScreenResults = None
+
+    if screenResults is not None and len(screenResults) > 0:
+        try:
+            screenResults = screenResults.loc[:, (screenResults != "-").any(axis=0)]
+            saveResults = saveResults.loc[:, (saveResults != "-").any(axis=0)]
+        except ValueError:
+            # The truth value of a Series is ambiguous.
+            pass
+        tabulated_results = colorText.miniTabulator().tabulate(
+            screenResults.head(50),
+            headers="keys",
+            tablefmt=colorText.No_Pad_GridFormat,
+            maxcolwidths=Utility.tools.getMaxColumnWidths(screenResults),
+        ).encode("utf-8").decode(STD_ENCODING)
+        copyScreenResults = screenResults.copy()
+        hiddenColumns = configManager.alwaysHiddenDisplayColumns.split(",")
+        try:
+            if userPassedArgs.runintradayanalysis or any(
+                marker in menuChoiceHierarchy
+                for marker in ("VCP", "Patterns", "Reversal")
+            ):
+                hiddenColumns.remove("Pattern")
+            if executeOption in [33]:
+                hiddenColumns.remove("52Wk-L")
+            if executeOption in [30, 5] or "RSI" in menuChoiceHierarchy:
+                hiddenColumns.remove("RSI")
+                hiddenColumns.remove("CCI")
+        except Exception as exc:  # pragma: no cover
+            default_logger().debug(
+                f"Unable to adjust hidden result columns: {exc}", exc_info=True
+            )
+        for col in screenResults.columns:
+            if col in hiddenColumns:
+                copyScreenResults.drop(col, axis=1, inplace=True, errors="ignore")
+        saved_screen_results = screenResults
+        try:
+            console_results = colorText.miniTabulator().tabulate(
+                copyScreenResults.head(50),
+                headers="keys",
+                tablefmt=colorText.No_Pad_GridFormat,
+                maxcolwidths=Utility.tools.getMaxColumnWidths(copyScreenResults),
+            ).encode("utf-8").decode(STD_ENCODING)
+            printableColumns = copyScreenResults.columns
+        except Exception as exc:
+            default_logger().debug(
+                f"Unable to format the visible scan results: {exc}", exc_info=True
+            )
+            console_results = tabulated_results
+            printableColumns = screenResults.columns
+        resultsContentsEncoded = saveScreenResultsEncoded(
+            encodedText=console_results,
+            data_date=data_date,
+        )
+
+    return (
+        screenResults,
+        saveResults,
+        tabulated_results,
+        console_results,
+        printableColumns,
+        copyScreenResults,
+    )
+
+
+def _formatTelegramScanCaption(saveResultsTrimmed, caption, elapsed_text):
+    try:
+        if "EoDDiff" in saveResultsTrimmed.columns:
+            caption = f"<b>Intraday Analysis</b>:{caption}"
+            market_end_column = "EoDLTP" if "EoDLTP" in saveResultsTrimmed.columns else "LTP"
+            caption_df = saveResultsTrimmed[[market_end_column, "DayHighDiff", "EoDDiff"]].tail(
+                configManager.telegramSampleNumberRows
+            )
+            if market_end_column == "EoDLTP":
+                caption_df.rename(columns={"EoDLTP": "LTP"}, inplace=True)
+            for col in caption_df.columns:
+                caption_df.loc[:, col] = caption_df.loc[:, col].apply(
+                    lambda value: str(int(round(float(value), 0)))
+                    if "%" not in str(value)
+                    else str(value)
+                )
+            with pd.option_context("mode.chained_assignment", None):
+                caption_df.rename(
+                    columns={"DayHighDiff": "Hgh", "EoDDiff": "EoD"}, inplace=True
+                )
+        else:
+            caption_df = saveResultsTrimmed[["LTP", "%Chng", "volume"]].head(
+                configManager.telegramSampleNumberRows
+            )
+            caption_df.loc[:, "LTP"] = caption_df.loc[:, "LTP"].apply(
+                lambda value: str(int(round(float(value), 0)))
+            )
+            caption_df.loc[:, "%Chng"] = caption_df.loc[:, "%Chng"].apply(
+                lambda value: f'{int(round(float(value.split(" ")[0].replace("%", "")), 0))}%'
+            )
+            caption_df.loc[:, "volume"] = caption_df.loc[:, "volume"].apply(
+                lambda value: (
+                    f'{int(round(float(value.replace("x", "")), 0))}x'
+                    if len(value.replace("x", "").strip()) > 0
+                    and not pd.isna(float(value.replace("x", "")))
+                    else ""
+                )
+            )
+            caption_df.rename(columns={"%Chng": "Ch%", "volume": "Vol"}, inplace=True)
+    except Exception as exc:  # pragma: no cover
+        default_logger().debug(
+            f"Unable to format the Telegram result sample: {exc}", exc_info=True
+        )
+        cols = [list(saveResultsTrimmed.columns)[0]]
+        cols.extend(list(saveResultsTrimmed.columns[5:]))
+        caption_df = saveResultsTrimmed[cols].head(2)
+
+    with pd.option_context("mode.chained_assignment", None):
+        for col in caption_df.columns:
+            caption_df[col] = caption_df[col].astype(str)
+    caption_results = colorText.miniTabulator().tabulate(
+        caption_df,
+        headers="keys",
+        tablefmt=colorText.No_Pad_GridFormat,
+        maxcolwidths=[None, None, 4, 3],
+    ).encode("utf-8").decode(STD_ENCODING)
+    caption_results = caption_results.replace(
+        "-K-----S-----C-----R", "-K-----S----C---R"
+    ).replace("%  ", "% ").replace(
+        "=K=====S=====C=====R", "=K=====S====C===R"
+    ).replace("Vol  |", "Vol|").replace("Hgh  |", "Hgh|").replace(
+        "EoD  |", "EoD|"
+    ).replace("x  ", "x")
+    caption_results = ImageUtility.PKImageTools.removeAllColorStyles(
+        caption_results.replace("-E-----N-----E-----R", "-E-----N----E---R").replace(
+            "=E=====N=====E=====R", "=E=====N====E===R"
+        )
+    )
+    final_caption = TelegramUI.scan_caption(caption, elapsed_text, caption_results)
+    return caption, final_caption
+
+
+_postScanExecutor = None
+_pendingPostScanTasks = []
+
+
+def _canRunPostScanAsync():
+    """Overlap slow post-scan steps (news, image) only in unattended workflow runs.
+
+    Interactive, 1-on-1 (user) and monitor runs keep the original synchronous flow.
+    """
+    return (
+        "RUNNER" in os.environ.keys()
+        and os.environ.get("RUNNER") != "LOCAL_RUN_SCANNER"
+        and userPassedArgs is not None
+        and getattr(userPassedArgs, "user", None) is None
+        and getattr(userPassedArgs, "monitor", None) is None
+    )
+
+
+def _submitPostScanTask(fn, *args, **kwargs):
+    """Run fn in the background when allowed, else inline. Always returns a Future."""
+    global _postScanExecutor
+    if not _canRunPostScanAsync():
+        future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:  # noqa: BLE001 - mirror the original inline behaviour via the future
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            future.set_exception(exc)
+        return future
+    if _postScanExecutor is None:
+        _postScanExecutor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="post-scan")
+    future = _postScanExecutor.submit(fn, *args, **kwargs)
+    _pendingPostScanTasks.append(future)
+    return future
+
+
+def _awaitPostScanTasks(timeout=60):
+    """Block until all background post-scan tasks finished (bounded by timeout overall)."""
+    deadline = time.monotonic() + timeout
+    while _pendingPostScanTasks:
+        future = _pendingPostScanTasks.pop(0)
+        try:
+            future.result(timeout=max(0.1, deadline - time.monotonic()))
+        except Exception as exc:  # pragma: no cover - a failed task must not block sending
+            default_logger().debug(f"post-scan task failed or timed out: {exc}", exc_info=True)
+
+
+def _futureResult(future, default):
+    if future is None:
+        return default
+    try:
+        return future.result(timeout=30)
+    except Exception as exc:  # pragma: no cover
+        default_logger().debug(f"post-scan task result unavailable: {exc}", exc_info=True)
+        return default
+
+
+def _collectNewsOutlooks(saveResults):
+    """Fetch recent-news outlooks for the scan results (network bound)."""
+    news_outlooks = []
+    try:
+        with phase_timer("newsOutlook"):
+            _, _, news_outlooks = _buildNewsOutlookSummaries(
+                saveResults,
+                is_news_scan=True,
+                return_outlooks=True,
+            )
+    except ImportError as exc:
+        default_logger().warning(
+            f"Recent-news outlook is unavailable because its dependency is missing: {exc}"
+        )
+    except (ValueError, TypeError, KeyError) as exc:
+        default_logger().warning(
+            f"Unable to build recent-news outlook for this scan: {exc}",
+            exc_info=True,
+        )
+    return news_outlooks
+
+
+def _printNewsOutlookSummary(future):
+    try:
+        news_summary = _formatNewsOutlookConsoleSummary(future.result())
+    except Exception:  # pragma: no cover
+        return
+    if news_summary:
+        with pktui.results_channel():   # a result table, so it belongs with the other tables
+            OutputControls().printOutput(
+                f"\nRecent news outlook (first five results):\n{news_summary}\n",
+                enableMultipleLineOutput=True,
+            )
+
+
+def _buildNewsOutlookSummaries(
+    saveResults,
+    is_news_scan=False,
+    outlook_filter=None,
+    return_symbols=False,
+    return_outlooks=False,
+):
+    if return_symbols and return_outlooks:
+        empty_result = ("", "", [], [])
+    elif return_symbols:
+        empty_result = ("", "", [])
+    elif return_outlooks:
+        empty_result = ("", "", [])
+    else:
+        empty_result = ("", "")
+    if saveResults is None or saveResults.empty:
+        return empty_result
+    sample_count = min(
+            max(int(configManager.telegramSampleNumberRows), 0), 5
+        ) if not is_news_scan else len(saveResults)
+    if sample_count == 0:
+        return empty_result
+
+    report_results = saveResults.head(50 if not is_news_scan else len(saveResults))
+    sample = (
+        report_results.tail(sample_count)
+        if "EoDDiff" in report_results.columns
+        else report_results.head(sample_count)
+    )
+    symbols = (
+        sample["Stock"].tolist()
+        if "Stock" in sample.columns
+        else sample.index.tolist()
+    )
+    from pkscreener.classes.NewsSentiment import (
+        fetch_news_outlooks,
+        format_news_outlooks,
+        format_news_outlooks_html,
+    )
+
+    outlooks = fetch_news_outlooks(symbols, max_symbols=sample_count)
+    if outlook_filter is not None:
+        outlooks = [
+            outlook
+            for outlook in outlooks
+            if outlook.tone.lower().startswith(outlook_filter.lower())
+        ]
+    summaries = (
+        format_news_outlooks(outlooks),
+        format_news_outlooks_html(outlooks),
+    )
+    if return_symbols and return_outlooks:
+        return (*summaries, [outlook.symbol for outlook in outlooks], outlooks)
+    if return_symbols:
+        return (*summaries, [outlook.symbol for outlook in outlooks])
+    if return_outlooks:
+        return (*summaries, outlooks)
+    return summaries
+
+
+def _addNewsOutlookHtmlAttachment(outlooks, scanTitle, pngName):
+    if not outlooks:
+        return None
+    from pkscreener.classes.NewsSentiment import write_news_outlook_html_report
+
+    reportPath = os.path.join(
+        Archiver.get_user_data_dir(), f"{os.path.basename(pngName)}_News_Outlook.html"
+    )
+    try:
+        write_news_outlook_html_report(outlooks, reportPath, scanTitle)
+    except OSError as exc:
+        default_logger().warning(
+            f"Unable to create the Telegram news outlook attachment: {exc}",
+            exc_info=True,
+        )
+        return None
+    media_group_dict.setdefault("ATTACHMENTS", []).append(
+        {
+            "FILEPATH": reportPath,
+            "CAPTION": TelegramUI.NEWS_ATTACHMENT_CAPTION,
+        }
+    )
+    return reportPath
+
+
+def _formatNewsOutlookConsoleSummary(outlooks):
+    if not outlooks:
+        return ""
+    summary = pd.DataFrame(
+        [
+            {"Symbol": outlook.symbol, "Outlook": outlook.tone}
+            for outlook in outlooks[:5]
+        ]
+    )
+    return colorText.miniTabulator().tabulate(
+        summary,
+        headers="keys",
+        tablefmt=colorText.No_Pad_GridFormat,
+        showindex=False,
+        maxcolwidths=[16, 20],
+    ).encode("utf-8").decode(STD_ENCODING)
+
+
+def _moreScansFollowInPipe(saveResults):
+    """Mirror of PKCliRunner.pipe_results: another piped scan runs next if '>' leaves a next step and stocks were found."""
+    try:
+        parts = str(getattr(userPassedArgs, "options", "") or "").split(">")
+        return len(parts) > 1 and len(parts[1]) > 0 and saveResults is not None and len(saveResults) > 0
+    except Exception:
+        return False
+
+
 def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, menuChoiceHierarchy, testing, user=None, executeOption=None, menuOption=None):
     """
     Print, notify, and save screened results.
@@ -2933,6 +3545,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         None
     """
     global scanCycleRunning, userPassedArgs, elapsed_time, media_group_dict, saved_screen_results, resultsContentsEncoded, criteria_dateTime
+    media_group_dict.pop("NEWS", None)
     diff_from_prev_scan = None
     onlyInCurrent_df = None
     common_df = None
@@ -2943,7 +3556,15 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     if userPassedArgs.monitor is not None:
         return
     
-    data_date = f"{saveResults['Time'][-1]}" if len(saveResults) > 0 else None
+    time_column = next(
+        (column for column in saveResults.columns if str(column).lower() == "time"),
+        None,
+    )
+    data_date = (
+        f"{saveResults[time_column].iloc[-1]}"
+        if len(saveResults) > 0 and time_column is not None
+        else None
+    )
     screenResults, saveResults = findPipedScannerOptionFromStdScanOptions(screenResults, saveResults, menuOption)
     
     if userPassedArgs.stocklist is not None and saved_screen_results is not None and show_saved_diff_results:
@@ -3025,14 +3646,17 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     reportTitle = f"{runOptionName} {'|' if len(str(runOptionName)) > 0 else ''}{reportTitle.strip()}{last_scan_name.strip()}"
     ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
     record_backtest_base_date = f"{colorText.GREEN}  [+] For {recordDate}, {colorText.END}" if (userPassedArgs.backtestdaysago and int(userPassedArgs.backtestdaysago) > 0) else f"{colorText.FAIL}  [+] {colorText.END}"
-    OutputControls().printOutput(
+    _youChose = (
         record_backtest_base_date+
         colorText.FAIL
         + f"You chose: {reportTitle}"
         + (f" (Piped Scan Mode) [{userPassedArgs.pipedmenus}]" if (userPassedArgs is not None and userPassedArgs.pipedmenus is not None) else "")
         + colorText.END
-        , enableMultipleLineOutput=True
     )
+    OutputControls().printOutput(_youChose, enableMultipleLineOutput=True)
+    if pktui.is_active():
+        with pktui.results_channel():   # the choice summary stays pinned above the result tables
+            OutputControls().printOutput(_youChose, enableMultipleLineOutput=True)
     PKAnalyticsService().send_event(f"{'Bot' if 'RUNNER' in os.environ.keys() else 'User'}_scan_completed", {
         "scan_type": runOptionName,
         "result_count": final_count,
@@ -3047,48 +3671,19 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         recordDate = saveResults["Date"].iloc[0].replace("/", "-")
     summaryReturns = removedUnusedColumns(screenResults, saveResults, ["Date", "Breakout", "Resistance"], userArgs=userPassedArgs)
 
-    tabulated_results = ""
-    console_results = ""
-    if screenResults is not None and len(screenResults) > 0:
-        try:
-            screenResults = screenResults.loc[:,(screenResults != '-').any(axis=0)]
-            saveResults = saveResults.loc[:,(saveResults != '-').any(axis=0)]
-        except ValueError:
-            # The truth value of a Series is ambiguous.
-            pass
-        tabulated_results = colorText.miniTabulator().tabulate(
-            screenResults.head(MAX_RESULTS_TO_SEND), headers="keys", tablefmt=colorText.No_Pad_GridFormat,
-            maxcolwidths=Utility.tools.getMaxColumnWidths(screenResults)
-        ).encode("utf-8").decode(STD_ENCODING)
-        copyScreenResults = screenResults.copy()
-        hiddenColumns = configManager.alwaysHiddenDisplayColumns.split(",")
-        try:
-            if userPassedArgs.runintradayanalysis or ("VCP" in menuChoiceHierarchy) or ("Patterns" in menuChoiceHierarchy) or ("Reversal" in menuChoiceHierarchy):
-                hiddenColumns.remove("Pattern")
-            if executeOption in [33]:
-                hiddenColumns.remove("52Wk-L")
-            if executeOption in [30,5] or "RSI" in menuChoiceHierarchy:
-                hiddenColumns.remove("RSI")
-                hiddenColumns.remove("CCI")
-        except: # pragma: no cover
-            pass
-        for col in screenResults.columns:
-            if col in hiddenColumns:
-                copyScreenResults.drop(col, axis=1, inplace=True, errors="ignore")
-        saved_screen_results = screenResults
-        try:
-            console_results = colorText.miniTabulator().tabulate(
-                                    copyScreenResults.head(MAX_RESULTS_TO_SEND), headers="keys", tablefmt=colorText.No_Pad_GridFormat,
-                                    maxcolwidths=Utility.tools.getMaxColumnWidths(copyScreenResults)
-                                ).encode("utf-8").decode(STD_ENCODING)
-            console_results = console_results
-            printableColumns = copyScreenResults.columns
-        except: # pragma: no cover
-            console_results = tabulated_results
-            printableColumns = screenResults.columns
-        resultsContentsEncoded = saveScreenResultsEncoded(encodedText=console_results, data_date=data_date)        
+    (
+        screenResults,
+        saveResults,
+        tabulated_results,
+        console_results,
+        printableColumns,
+        copyScreenResults,
+    ) = _formatScreenedResultTables(
+        screenResults, saveResults, menuChoiceHierarchy, executeOption, data_date
+    )
     if userPassedArgs.stocklist is None:
-        OutputControls().printOutput(f"{console_results}\n", enableMultipleLineOutput=True)
+        with pktui.results_channel():   # only the table goes to the Final Results window
+            OutputControls().printOutput(f"{console_results}\n", enableMultipleLineOutput=True)
     else:
         if diff_from_prev_scan is not None:
             saved_screen_results = copyScreenResults
@@ -3131,6 +3726,16 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                 OutputControls().printOutput(f"\n  [+] {colorText.WARN}Following are new additions in the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}{colorText.WARN} and were not found in the scan results run at {colorText.END}{colorText.GREEN}{criteria_dateTime}{colorText.END}{colorText.WARN}):\n{colorText.END}{resultsContentsDecoded}\n", enableMultipleLineOutput=True)
         else:
             OutputControls().printOutput(f"\n  [+] {colorText.WARN}No new stock may have been added in the scan results run at {colorText.END}{colorText.FAIL}{lastReportDateTime}{colorText.END}", enableMultipleLineOutput=True)
+    news_future = None
+    if (
+        not testing
+        and screenResults is not None
+        and not screenResults.empty
+    ):
+        # Network bound: overlaps with image generation below in workflow runs.
+        news_future = _submitPostScanTask(_collectNewsOutlooks, saveResults)
+        news_future.add_done_callback(_printNewsOutlookSummary)
+
     if resultsContentsEncoded is not None:
         userPassedArgs.fname = resultsContentsEncoded
     criteria_dateTime = None
@@ -3150,8 +3755,9 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
             showindex=False,
             maxcolwidths=Utility.tools.getMaxColumnWidths(strategy_df)
         ).encode("utf-8").decode(STD_ENCODING)
-        OutputControls().printOutput(addendumLabel)
-        OutputControls().printOutput(tabulated_strategy)
+        with pktui.results_channel():
+            OutputControls().printOutput(addendumLabel)
+            OutputControls().printOutput(tabulated_strategy)
     
     if screenResults is not None and len(screenResults) >= 1:
         choiceSegments = menuChoiceHierarchy.split(">")
@@ -3196,7 +3802,15 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                     else ""
                 )
                 caption = f"{title}"
-                elapsed_text = f"<i>({len(saveResults)}{'+' if (len(saveResults) > MAX_ALLOWED) else ''} {'stocks' if len(saveResults) > 1 else 'stock'} found in {str(int(elapsed_time))}s. Queue Wait Time:{int(PKDateUtilities.currentDateTimestamp()-userPassedArgs.triggertimestamp-int(elapsed_time))}s){warn_text}</i>"
+                queueWaitSeconds = None
+                try:
+                    queueWaitSeconds = int(PKDateUtilities.currentDateTimestamp()-userPassedArgs.triggertimestamp-int(elapsed_time))
+                except Exception: # pragma: no cover - no trigger timestamp for local runs
+                    pass
+                elapsed_text = TelegramUI.scan_stats_line(
+                    len(saveResults), elapsed_time, queueWaitSeconds,
+                    capped_at=MAX_ALLOWED if (len(saveResults) > MAX_ALLOWED) else None,
+                )
                 backtestExtension = "_backtest.png"
                 if len(screenResultsTrimmed) > MAX_ALLOWED:
                     screenResultsTrimmed = screenResultsTrimmed.head(MAX_ALLOWED)
@@ -3216,50 +3830,16 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                         tablefmt=colorText.No_Pad_GridFormat,
                         maxcolwidths=Utility.tools.getMaxColumnWidths(saveResultsTrimmed)
                     ).encode("utf-8").decode(STD_ENCODING)
-                    try:
-                        if "EoDDiff" in saveResultsTrimmed.columns:
-                            caption = f"<b>Intraday Analysis</b>:{caption}"
-                            caption_df = saveResultsTrimmed[['LTP','DayHighDiff','EoDDiff']].tail(configManager.telegramSampleNumberRows)
-                            for col in caption_df.columns:
-                                caption_df.loc[:, col] = caption_df.loc[:, col].apply(
-                                    lambda x: str(int(round(float(x),0))) if "%" not in str(x) else str(x)
-                                )
-                            with pd.option_context('mode.chained_assignment', None):
-                                caption_df.rename(columns={"DayHighDiff": "Hgh","EoDDiff":"EoD"}, inplace=True)
-                        else:
-                            caption_df = saveResultsTrimmed[['LTP','%Chng',"volume"]].head(configManager.telegramSampleNumberRows)
-                            caption_df.loc[:, "LTP"] = caption_df.loc[:, "LTP"].apply(
-                                lambda x: str(int(round(float(x),0)))
-                            )
-                            caption_df.loc[:, "%Chng"] = caption_df.loc[:, "%Chng"].apply(
-                                lambda x: f'{int(round(float(x.split(" ")[0].replace("%","")),0))}%'
-                            )
-                            caption_df.loc[:, "volume"] = caption_df.loc[:, "volume"].apply(
-                                lambda x: f'{int(round(float(x.replace("x","")),0))}x' if (len(x.replace("x","").strip()) > 0 and not pd.isna(float(x.replace("x","")))) else ''
-                            )
-                            caption_df.rename(columns={"%Chng": "Ch%","volume":"Vol"}, inplace=True)
-                    except: # pragma: no cover
-                        cols = [list(saveResultsTrimmed.columns)[0]]
-                        cols.extend(list(saveResultsTrimmed.columns[5:]))
-                        caption_df = saveResultsTrimmed[cols].head(2)
-                    with pd.option_context('mode.chained_assignment', None):
-                        for col in caption_df.columns:
-                            caption_df[col] = caption_df[col].astype(str)
-                    caption_results = colorText.miniTabulator().tabulate(
-                        caption_df,
-                        headers="keys",
-                        tablefmt=colorText.No_Pad_GridFormat,
-                        maxcolwidths=[None, None, 4, 3]
-                    ).encode("utf-8").decode(STD_ENCODING).replace("-K-----S-----C-----R","-K-----S----C---R").replace("%  ","% ").replace("=K=====S=====C=====R","=K=====S====C===R").replace("Vol  |","Vol|").replace("Hgh  |","Hgh|").replace("EoD  |","EoD|").replace("x  ","x")
-                    caption_results = ImageUtility.PKImageTools.removeAllColorStyles(caption_results.replace("-E-----N-----E-----R","-E-----N----E---R").replace("=E=====N=====E=====R","=E=====N====E===R"))
-                    suggestion_text = "Try @nse_pkscreener_bot for more scans! <i><b><u>You agree that you have read</u></b>:<a href='https://pkjmesra.github.io/PKScreener/Disclaimer.txt'>Disclaimer</a></i> <b>and accept</b>:<a href='https://pkjmesra.github.io/PKScreener/tos.txt'>TOS</a>.<b>Kindly STOP and EXIT from channel/group otherwise.</b>"
-                    finalCaption = f"{caption}.Do share on social media! Open attachments for more. Samples<pre>{caption_results}</pre>{elapsed_text} {suggestion_text}"
+                    caption, finalCaption = _formatTelegramScanCaption(
+                        saveResultsTrimmed, caption, elapsed_text
+                    )
                 if not testing:
                     if PKDateUtilities.isTradingTime() and not PKDateUtilities.isTodayHoliday()[0]:
                         kite_file_path, kite_caption = sendKiteBasketOrderReviewDetails(saveResultsTrimmed, runOptionName, caption, user)
                     else:
                         kite_file_path, kite_caption = "Dummy.html", "Dummy"
-                    sendQuickScanResult(
+                    _submitPostScanTask(
+                        sendQuickScanResult,
                         f"{reportTitle}{menuChoiceHierarchy}",
                         user,
                         tabulated_results,
@@ -3272,9 +3852,24 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                     )
                     png_filepath = pngName + pngExtension
                     if not userPassedArgs.runintradayanalysis or (userPassedArgs.runintradayanalysis and "Intraday Analysis" in finalCaption):
-                        media_group_dict["ATTACHMENTS"] = [{"FILEPATH": kite_file_path, "CAPTION": kite_caption.replace('&', 'n')},
-                                                        {"FILEPATH": png_filepath, "CAPTION": finalCaption.replace('&', 'n')}]
+                        media_group_dict["ATTACHMENTS"] = []
+                        if os.path.isfile(kite_file_path):
+                            media_group_dict["ATTACHMENTS"].append(
+                                {
+                                    "FILEPATH": kite_file_path,
+                                    "CAPTION": TelegramUI.legacy_amp(kite_caption),
+                                }
+                            )
+                        media_group_dict["ATTACHMENTS"].append(
+                            {
+                                "FILEPATH": png_filepath,
+                                "CAPTION": TelegramUI.legacy_amp(finalCaption),
+                            }
+                        )
                         media_group_dict["CAPTION"] = caption
+                        _addNewsOutlookHtmlAttachment(
+                            _futureResult(news_future, []), menuChoiceHierarchy.strip(), pngName
+                        )
                     # Let's send the backtest results now only if the user requested 1-on-1 for scan.
                     if user is not None:
                         # Now let's try and send backtest results
@@ -3294,7 +3889,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
                                     backtestSummary=tabulated_backtest_summary,
                                     backtestDetail=tabulated_backtest_detail,
                                 )
-                                caption = f"Backtest data for stocks listed in <b>{title}</b> scan results. See more past backtest data at https://pkjmesra.github.io/PKScreener/BacktestReports.html"
+                                caption = TelegramUI.backtest_caption(title)
                                 sendMessageToTelegramChannel(
                                     message=None,
                                     document_filePath=pngName + backtestExtension,
@@ -3321,7 +3916,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
             )
     elif user is not None and not str(user).startswith("-"):
         sendMessageToTelegramChannel(
-            message=f"No scan results found for {menuChoiceHierarchy}", user=user
+            message=TelegramUI.no_results_card(menuChoiceHierarchy), user=user, message_is_html=True
         )
     if not testing:
         runOptionName = PKScanRunner.getFormattedChoices(userPassedArgs, selectedChoice)
@@ -3353,7 +3948,7 @@ def sendKiteBasketOrderReviewDetails(saveResultsTrimmed, runOptionName, caption,
         tuple: (kite_file_path, kite_caption)
     """
     kite_file_path = os.path.join(Archiver.get_user_data_dir(), f"{runOptionName}_Kite_Basket.html")
-    kite_caption=f"Review Kite(Zerodha) Basket order for {runOptionName}  - {caption}"
+    kite_caption = TelegramUI.kite_basket_caption("SELL" if ("sell" in caption.lower() or "bear" in caption.lower()) else "BUY")
     global userPassedArgs
     if PKDateUtilities.isTradingTime() or userPassedArgs.log: # Only during market hours
         # Also share the kite_basket html/json file.
@@ -3430,8 +4025,9 @@ def prepareGrowthOf10kResults(saveResults, selectedChoice, menuChoiceHierarchy, 
                 ).encode("utf-8").decode(STD_ENCODING)
                 # Show only if the configuration dicttates showing strategy data
                 if configManager.showPastStrategyData:
-                    OutputControls().printOutput(f"\n\n{titleLabelG10k}\n")
-                    OutputControls().printOutput(g10kStyledTable)
+                    with pktui.results_channel():
+                        OutputControls().printOutput(f"\n\n{titleLabelG10k}\n")
+                        OutputControls().printOutput(g10kStyledTable)
                 g10kUnStyledTable = ImageUtility.PKImageTools.removeAllColorStyles(g10kStyledTable)
                 if not testing and eligible:
                     sendQuickScanResult(
@@ -3446,7 +4042,7 @@ def prepareGrowthOf10kResults(saveResults, selectedChoice, menuChoiceHierarchy, 
                     )
         elif user is not None and eligible and not str(user).startswith("-"):
             sendMessageToTelegramChannel(
-                message=f"No scan results found for {menuChoiceHierarchy}", user=user
+                message=TelegramUI.no_results_card(menuChoiceHierarchy), user=user, message_is_html=True
             )
             
     return targetDateG10k
@@ -3675,6 +4271,7 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
     
     try:
         originalNumberOfStocks = numStocks
+        pktui.begin_scan(numStocks)
         iterations, numStocksPerIteration = getIterationsAndStockCounts(numStocks, iterations)
         OutputControls().printOutput(
             colorText.GREEN
@@ -3722,7 +4319,10 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
                 (menuOption, backtestPeriod, result, lstscreen, lstsave) = otherArgs
                 numStocks = processedCount
                 result = resultItem
+                _before = len(lstscreen)
                 backtest_df = processResults(menuOption, backtestPeriod, result, lstscreen, lstsave, result_df)
+                if len(lstscreen) > _before and menuOption in ["X", "F", "B", "G", "C"]:
+                    pktui.jit_result(lstscreen[-1], len(lstscreen))  # live, one-by-one results window
                 progressbar()
                 progressbar.text(
                     colorText.GREEN
@@ -4002,7 +4602,7 @@ def saveNotifyResultsFile(screenResults, saveResults, defaultAnswer, menuChoiceH
             if "ATTACHMENTS" not in media_group_dict.keys():
                 media_group_dict["ATTACHMENTS"] = []
             caption = media_group_dict["CAPTION"] if "CAPTION" in media_group_dict.keys() else menuChoiceHierarchy
-            media_group_dict["ATTACHMENTS"].append({"FILEPATH":filename,"CAPTION":caption.replace('&','n')})
+            media_group_dict["ATTACHMENTS"].append({"FILEPATH":filename,"CAPTION":TelegramUI.RESULTS_FILE_CAPTION})
 
         OutputControls().printOutput(
             colorText.WARN
@@ -4016,7 +4616,7 @@ def saveNotifyResultsFile(screenResults, saveResults, defaultAnswer, menuChoiceH
             userPassedArgs.triggertimestamp = int(PKDateUtilities.currentDateTimestamp())
         OutputControls().printOutput(
             colorText.GREEN
-            + f"  [+] Screening Completed. Found {len(screenResults) if screenResults is not None else 0} results in {round(elapsed_time,2)} sec. for {colorText.END}{colorText.FAIL}{pastDate}{colorText.END}{colorText.GREEN}. Queue Wait Time:{int(PKDateUtilities.currentDateTimestamp()-userPassedArgs.triggertimestamp-round(elapsed_time,2))}s! Press Enter to Continue.."
+            + f"  [+] Screening Completed. Strict Mode: {configManager.strictMode}. Found {len(screenResults) if screenResults is not None else 0} results in {round(elapsed_time,2)} sec. for {colorText.END}{colorText.FAIL}{pastDate}{colorText.END}{colorText.GREEN}. Queue Wait Time:{int(PKDateUtilities.currentDateTimestamp()-userPassedArgs.triggertimestamp-round(elapsed_time,2))}s! Press Enter to Continue.."
             + colorText.END
             , enableMultipleLineOutput=True
         )
@@ -4034,8 +4634,7 @@ def sendGlobalMarketBarometer(userArgs=None):
         None
     """
     from pkscreener.classes import Barometer
-    suggestion_text = "Do share on social media.Try @nse_pkscreener_bot for more scans!<i><b><u>You agree that you have read</u></b>:<a href='https://pkjmesra.github.io/PKScreener/Disclaimer.txt'>Disclaimer</a></i> <b>and accept</b>:<a href='https://pkjmesra.github.io/PKScreener/tos.txt'>TOS</a>.<b>Kindly STOP and EXIT from channel/group otherwise.</b>"
-    caption = f"Global Market Barometer with India market Performance (top) and Valuation (bottom).{suggestion_text}"
+    caption = TelegramUI.barometer_caption()
     gmbPath = Barometer.getGlobalMarketBarometerValuation()
     try:
         if gmbPath is not None:
@@ -4057,7 +4656,7 @@ def sendGlobalMarketBarometer(userArgs=None):
         default_logger().debug(e,exc_info=True)
         pass
 
-def sendMessageToTelegramChannel(message=None, photo_filePath=None, document_filePath=None, caption=None, user=None, mediagroup=False):
+def sendMessageToTelegramChannel(message=None, photo_filePath=None, document_filePath=None, caption=None, user=None, mediagroup=False, message_is_html=False):
     """
     Send message to Telegram channel (delegates to NotificationService module).
     
@@ -4068,12 +4667,15 @@ def sendMessageToTelegramChannel(message=None, photo_filePath=None, document_fil
         caption (str, optional): Caption for media
         user (str, optional): Telegram user/channel ID
         mediagroup (bool): Whether to send as media group
+        message_is_html (bool): Whether message contains trusted, escaped HTML
     
     Returns:
         tuple: (test_messages_queue, media_group_dict) updated queues/dicts
     """
     """Send message to Telegram channel - delegates to NotificationService module"""
     global userPassedArgs, test_messages_queue, media_group_dict, menuChoiceHierarchy
+    # The media group references the generated image / news attachment: wait for them first.
+    _awaitPostScanTasks()
     test_messages_queue, media_group_dict = send_message_to_telegram_channel_impl(
         message=message,
         photo_file_path=photo_filePath,
@@ -4081,6 +4683,7 @@ def sendMessageToTelegramChannel(message=None, photo_filePath=None, document_fil
         caption=caption,
         user=user,
         mediagroup=mediagroup,
+        message_is_html=message_is_html,
         user_passed_args=userPassedArgs,
         test_messages_queue=test_messages_queue,
         media_group_dict=media_group_dict,
@@ -4113,11 +4716,14 @@ def sendTestStatus(screenResults, label, user=None):
     Returns:
         None
     """
-    msg = "<b>SUCCESS</b>" if (screenResults is not None and len(screenResults) >= 1) else "<b>FAIL</b>"
+    found = len(screenResults) if screenResults is not None else 0
+    ok = screenResults is not None and found >= 1
     sendMessageToTelegramChannel(
-        message=f"{msg}: Found {len(screenResults) if screenResults is not None else 0} Stocks for {label}", user=user
+        message=TelegramUI.status_card("success" if ok else "error", "SUCCESS" if ok else "FAIL", f"Found {found} stocks for {label}"),
+        user=user, message_is_html=True,
     )
 
+@pktui.final_channel
 def showBacktestResults(backtest_df: pd.DataFrame, sortKey="Stock", optionalName="backtest_result", choices=None):
     """
     Display backtest results in formatted HTML table (delegates to BacktestUtils module).

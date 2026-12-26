@@ -40,6 +40,8 @@ Classes:
 """
 
 import os
+import re
+import shutil
 import sys
 import traceback
 from time import sleep
@@ -213,6 +215,64 @@ class PKCliRunner:
             monitor_option = next_ones[1]
             if len(monitor_option) == 0:
                 return False
+
+            first_options = next_ones[0].strip().split(":")
+            if (
+                len(first_options) >= 4
+                and first_options[2] == "51"
+            ):
+                from pkscreener.globals import (
+                    _buildNewsOutlookSummaries,
+                    sendMessageToTelegramChannel,
+                )
+
+                outlook_filter = {
+                    "1": "positive",
+                    "2": "negative",
+                }.get(first_options[3])
+                if outlook_filter is None:
+                    message = "Invalid News Outlook sub-option in piped scan."
+                    default_logger().warning(message)
+                    OutputControls().printOutput(message)
+                    return False
+                matching_symbols = []
+                if prev_output is not None and not prev_output.empty:
+                    (
+                        _,
+                        _,
+                        matching_symbols,
+                    ) = _buildNewsOutlookSummaries(
+                        prev_output,
+                        is_news_scan=True,
+                        outlook_filter=outlook_filter,
+                        return_symbols=True,
+                    )
+                matching_symbols = {
+                    str(symbol).strip().upper().split(".", 1)[0]
+                    for symbol in matching_symbols
+                }
+                if prev_output is not None and not prev_output.empty:
+                    stock_values = (
+                        prev_output["Stock"].astype(str)
+                        if "Stock" in prev_output.columns
+                        else prev_output.index.astype(str)
+                    )
+                    normalized_stocks = stock_values.map(
+                        lambda symbol: symbol.strip().upper().split(".", 1)[0]
+                    )
+                    prev_output = prev_output.loc[
+                        normalized_stocks.isin(matching_symbols)
+                    ].copy()
+                if not matching_symbols or prev_output is None or prev_output.empty:
+                    message = (
+                        f"No volume-gainer stocks had a {outlook_filter} news outlook."
+                    )
+                    OutputControls().printOutput(message)
+                    if self.args.user is not None:
+                        sendMessageToTelegramChannel(
+                            message=message, user=self.args.user
+                        )
+                    return False
             
             last_component = ":".join(monitor_option.split(":")[-2:])
             if "i" in last_component and "," not in last_component and " " in last_component:
@@ -343,6 +403,13 @@ class IntradayAnalysisRunner:
         )
         import pandas as pd
         from pkscreener.classes import Utility
+
+        import uuid
+        session_id = str(
+            getattr(self.args, "triggertimestamp", None)
+            or uuid.uuid4().hex
+        )
+        os.environ["PKSCREENER_ANALYSIS_SESSION_ID"] = session_id
         
         # Save and set max display results
         max_display_results = self.config_manager.maxdisplayresults
@@ -362,23 +429,16 @@ class IntradayAnalysisRunner:
         optional_final_outcome_df = pd.DataFrame()
         cli_runner = PKCliRunner(self.config_manager, self.args)
         
-        # Delete existing data from previous run
-        self.config_manager.deleteFileWithPattern(
-            rootDir=Archiver.get_user_data_dir(), 
-            pattern="stock_data_*.pkl"
-        )
-        
         analysis_index = 1
         for run_option in run_options:
-            try:
-                run_option_name = f"--systemlaunched -a y -e -o '{run_option.replace('C:','X:').replace('D:','')}'"
+            run_option_name = f"--systemlaunched -a y -e -o '{run_option.replace('C:','X:').replace('D:','')}'"
+            if run_option_name in PREDEFINED_SCAN_MENU_VALUES:
                 index_num = PREDEFINED_SCAN_MENU_VALUES.index(run_option_name)
-                run_option_name = f"{'  [+] P_1_'+str(index_num + 1) if '>|' in run_option else run_option}"
-            except Exception as e:
-                default_logger().debug(e, exc_info=True)
-                run_option_name = f"  [+] {run_option.replace('D:','').replace(':D','').replace(':','_').replace('_D','').replace('C_','X_')}"
+                run_option_name = f"P_1_{index_num + 1}"
+            else:
+                run_option_name = run_option
             
-            self.args.progressstatus = f"{run_option_name} => Running Intraday Analysis: {analysis_index} of {len(run_options)}..."
+            self.args.progressstatus = f"  [+] {run_option_name} => Running Intraday Analysis: {analysis_index} of {len(run_options)}..."
             
             # Update analysis options
             analysis_options = run_option.split("|")
@@ -391,7 +451,10 @@ class IntradayAnalysisRunner:
                 
                 if self.args.pipedmenus is not None:
                     while self.args.pipedmenus is not None:
-                        results, plain_results = main(userArgs=self.args)
+                        results, plain_results = main(
+                            userArgs=self.args,
+                            optionalFinalOutcome_df=optional_final_outcome_df,
+                        )
                 
                 if isInterrupted():
                     closeWorkersAndExit()
@@ -407,24 +470,32 @@ class IntradayAnalysisRunner:
                             optionalFinalOutcome_df=optional_final_outcome_df
                         )
                 
-                if (results is not None and 
-                    len(results) >= len(optional_final_outcome_df) and 
-                    not results.empty and 
+                if (results is not None and
+                    not results.empty and
                     len(results.columns) > 5):
-                    import numpy as np
                     if "%Chng" in results.columns and "EoDDiff" in results.columns:
-                        optional_final_outcome_df = results
+                        if optional_final_outcome_df is None or optional_final_outcome_df.empty:
+                            optional_final_outcome_df = results.copy()
+                        else:
+                            optional_final_outcome_df = pd.concat(
+                                [optional_final_outcome_df, results],
+                                axis=0,
+                                ignore_index=False,
+                            )
+                        if "Pattern" in optional_final_outcome_df.columns:
+                            optional_final_outcome_df.drop_duplicates(
+                                subset=["Pattern", "Stock"],
+                                keep="last",
+                                inplace=True,
+                            )
                 
-                if (optional_final_outcome_df is not None and 
+                optional_final_outcome_df = self._ensure_scan_row(optional_final_outcome_df, run_option_name)
+
+                if (optional_final_outcome_df is not None and
                     "EoDDiff" not in optional_final_outcome_df.columns):
-                    # File corrupted, re-download
-                    self.config_manager.deleteFileWithPattern(
-                        rootDir=Archiver.get_user_data_dir(), 
-                        pattern="*stock_data_*.pkl"
-                    )
-                    self.config_manager.deleteFileWithPattern(
-                        rootDir=Archiver.get_user_data_dir(), 
-                        pattern="*intraday_stock_data_*.pkl"
+                    default_logger().warning(
+                        "Intraday analysis did not produce EoDDiff; "
+                        "retaining validated candle caches for this session"
                     )
                 
                 if isInterrupted():
@@ -447,7 +518,99 @@ class IntradayAnalysisRunner:
         
         # Save and send final outcome
         self._save_send_final_outcome(optional_final_outcome_df)
+
+        session_dir = os.path.join(
+            Archiver.get_user_data_dir(),
+            ".pkscreener-analysis-sessions",
+            session_id,
+        )
+        if os.path.isdir(session_dir):
+            shutil.rmtree(session_dir)
+        os.environ.pop("PKSCREENER_ANALYSIS_SESSION_ID", None)
     
+    @staticmethod
+    def _resolve_scan_name(name, fallback=""):
+        """Map a "P_1_<n>" id (or a raw piped option) to the predefined scan's readable name."""
+        from pkscreener.classes.MenuOptions import (
+            PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS,
+            PREDEFINED_SCAN_MENU_TEXTS,
+        )
+        value = "" if name is None or str(name).strip().lower() in ("nan", "none") else str(name).strip()
+        if not value:
+            return fallback
+        match = re.search(r"P_1_(\d+)", value)
+        if match:
+            index = int(match.group(1)) - 1
+            if 0 <= index < len(PREDEFINED_SCAN_MENU_TEXTS):
+                return PREDEFINED_SCAN_MENU_TEXTS[index].strip()
+        for index, piped_option in enumerate(PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS):
+            c_segments = [seg.strip() for seg in piped_option.split("|") if seg.strip().startswith("C:")]
+            if c_segments and any(seg in value for seg in c_segments) and index < len(PREDEFINED_SCAN_MENU_TEXTS):
+                return PREDEFINED_SCAN_MENU_TEXTS[index].strip()
+        return value
+
+    @staticmethod
+    def _ensure_scan_row(outcome_df, scan_name):
+        """Make sure every analysed scan has a BASKET row, even when it produced no stocks."""
+        import pandas as pd
+        scan_name = str(scan_name).strip()
+        if outcome_df is not None and not outcome_df.empty and {"Stock", "Pattern"} <= set(outcome_df.columns):
+            present = (outcome_df["Stock"] == "BASKET") & (outcome_df["Pattern"].astype(str).str.strip() == scan_name)
+            if present.any():
+                return outcome_df
+        placeholder = pd.DataFrame([{"Stock": "BASKET", "Pattern": scan_name}])
+        if outcome_df is None or outcome_df.empty:
+            return placeholder
+        return pd.concat([outcome_df, placeholder], axis=0, ignore_index=True)
+
+    def _build_scan_summary(self, outcome_df):
+        """
+        Build the cross-scan summary: one row per analysed scan, built from the same
+        columns the individual scan analysis reports (basket value at alert / EOD /
+        day-high, absolute and % gain, square-off result), best EOD performer first.
+        """
+        import pandas as pd
+        if outcome_df is None or outcome_df.empty or "Stock" not in outcome_df.columns:
+            return None
+        baskets = outcome_df[outcome_df["Stock"] == "BASKET"].copy()
+        if baskets.empty:
+            return None
+        if "Pattern" not in baskets.columns:
+            baskets["Pattern"] = ""
+        fallback_scan_name = str(getattr(self.args, "options", "") or "").replace("_", ":")
+        baskets["Scan Name"] = [
+            self._resolve_scan_name(p, f"{fallback_scan_name} (#{i + 1})")
+            for i, p in enumerate(baskets["Pattern"])
+        ]
+        baskets = baskets.drop_duplicates(subset=["Scan Name"], keep="last")
+
+        def numeric(column):
+            return pd.to_numeric(baskets[column], errors="coerce") if column in baskets.columns else pd.Series(float("nan"), index=baskets.index)
+
+        alert, eod, high = numeric("LTP@Alert"), numeric("EoDLTP"), numeric("DayHigh")
+        summary = pd.DataFrame(index=baskets.index)
+        summary["Scan Name"] = baskets["Scan Name"]
+        # The scan's identifier exactly as stamped (e.g. P_1_36, P_1_2_12); blank if unknown.
+        summary["Pattern"] = [
+            "" if str(p).strip().lower() in ("nan", "none") else str(p).strip()
+            for p in baskets["Pattern"]
+        ]
+        stocks = (baskets["AlertTime"].astype(str).str.extract(r"(\d+)\s+stocks")[0]
+                  if "AlertTime" in baskets.columns else pd.Series(index=baskets.index, dtype=object))
+        summary["Stocks"] = pd.to_numeric(stocks, errors="coerce").fillna(0).astype(int)
+        summary["Basket Value@Alert"] = alert
+        summary["Basket Value@EOD"] = eod
+        summary["EoDDiff"] = numeric("EoDDiff")
+        summary["EoD %"] = (100 * summary["EoDDiff"] / alert).round(2)
+        summary["Basket Value@DayHigh"] = high
+        summary["DayHighDiff"] = numeric("DayHighDiff")
+        summary["DayHigh %"] = (100 * summary["DayHighDiff"] / alert).round(2)
+        if "SqrOffDiff" in baskets.columns:
+            summary["SqrOffDiff"] = numeric("SqrOffDiff")
+        summary = summary.sort_values(by="EoD %", ascending=False, na_position="last").reset_index(drop=True)
+        # Scans that found no stocks stay listed (so the run is auditable) but show blanks, not NaN.
+        return summary.astype(object).where(summary.notna(), "")
+
     def _save_send_final_outcome(self, optional_final_outcome_df):
         """
         Save and send final outcome dataframe as formatted report.
@@ -466,42 +629,18 @@ class IntradayAnalysisRunner:
         import pandas as pd
         from pkscreener.classes import Utility
         from pkscreener.globals import sendQuickScanResult, showBacktestResults
+        from pkscreener.classes.MenuOptions import (
+            PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS,
+            PREDEFINED_SCAN_MENU_TEXTS,
+        )
         
         if optional_final_outcome_df is None or optional_final_outcome_df.empty:
             return
         
-        final_df = None
-        try:
-            optional_final_outcome_df.drop('FairValue', axis=1, inplace=True, errors="ignore")
-            df_grouped = optional_final_outcome_df.groupby("Stock")
-            
-            for stock, df_group in df_grouped:
-                if stock == "BASKET":
-                    cols = ["Pattern", "LTP", "LTP@Alert", "SqrOffLTP", "SqrOffDiff", "EoDDiff", "DayHigh", "DayHighDiff"]
-                    if final_df is None:
-                        final_df = df_group[cols]
-                    else:
-                        final_df = pd.concat([final_df, df_group[cols]], axis=0)
-        except Exception as e:
-            default_logger().debug(f"Error processing intraday analysis: {e}")
-        
+        final_df = self._build_scan_summary(optional_final_outcome_df)
         if final_df is None or final_df.empty:
             return
-        
-        with pd.option_context('mode.chained_assignment', None):
-            final_df = final_df[["Pattern", "LTP@Alert", "LTP", "EoDDiff", "DayHigh", "DayHighDiff"]]
-            final_df.rename(
-                columns={
-                    "Pattern": "Scan Name",
-                    "LTP@Alert": "Basket Value@Alert",
-                    "LTP": "Basket Value@EOD",
-                    "DayHigh": "Basket Value@DayHigh",
-                },
-                inplace=True,
-            )
-            final_df.dropna(inplace=True)
-            final_df.dropna(how="all", axis=1, inplace=True)
-        
+
         mark_down = colorText.miniTabulator().tabulate(
             final_df,
             headers="keys",

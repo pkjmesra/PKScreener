@@ -83,6 +83,7 @@ from pkscreener.classes.MenuOptions import (
     level2_X_MenuDict,
     level2_P_MenuDict,
     level3_X_ChartPattern_MenuDict,
+    level3_X_NewsOutlook_MenuDict,
     level3_X_PopularStocks_MenuDict,
     level3_X_PotentialProfitable_MenuDict,
     PRICE_CROSS_SMA_EMA_DIRECTION_MENUDICT,
@@ -414,7 +415,13 @@ class MenuManager:
                 else:
                     execute_option = int(execute_option)
                     
-                    if execute_option < 0 or execute_option > MAX_MENU_OPTION:
+                    if (
+                        execute_option < 0
+                        or (
+                            execute_option > MAX_SUPPORTED_MENU_OPTION
+                            and execute_option != MAX_MENU_OPTION
+                        )
+                    ):
                         raise ValueError
             else:
                 execute_option = 0
@@ -503,6 +510,12 @@ class MenuManager:
                     self.menu_choice_hierarchy = (
                         self.menu_choice_hierarchy
                         + f'>{level3_X_PopularStocks_MenuDict[self.selected_choice["3"]].strip()}'
+                    )
+
+                elif self.selected_choice["2"] == "51":
+                    self.menu_choice_hierarchy = (
+                        self.menu_choice_hierarchy
+                        + f'>{level3_X_NewsOutlook_MenuDict[self.selected_choice["3"]].strip()}'
                     )
                     
                 elif self.selected_choice["2"] == "33":

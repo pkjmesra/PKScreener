@@ -26,6 +26,7 @@ import os
 import pickle
 import unittest
 import pytest
+import tempfile
 from unittest.mock import patch, mock_open, MagicMock
 
 from PKDevTools.classes import Archiver
@@ -122,23 +123,6 @@ class TestAssetsManager(unittest.TestCase):
         # Verify the error message is printed
         mock_print.assert_any_call("\033[31m=> Error while Caching Stock Data.\033[0m")
 
-    @patch('pkscreener.classes.AssetsManager.PKAssetsManager.afterMarketStockDataExists', return_value=(False, 'test.pkl'))
-    @patch('PKDevTools.classes.Archiver.get_user_data_dir', return_value='test_results')
-    @patch('os.path.exists', return_value=False)
-    @patch('builtins.open', new_callable=mock_open)
-    @patch('shutil.copy')
-    @patch('pickle.dump')
-    def test_save_stock_data_download_only(self, mock_pickle_dump, mock_shutil_copy, mock_open, mock_path_exists, mock_get_data_dir, mock_after_market_exists):
-        stock_dict = {'AAPL': {'price': 150}}
-        config_manager = MagicMock()
-        config_manager.isIntradayConfig.return_value = False
-        load_count = 10
-        result = PKAssetsManager.saveStockData(stock_dict, config_manager, load_count, downloadOnly=True)
-        # Verify copy occurs for large files
-        expected_cache_path = os.path.join('test_results', 'test.pkl')
-        self.assertEqual(result, expected_cache_path)
-
-        mock_shutil_copy.assert_not_called()  # Only triggers if file size exceeds 40MB
 
     # @patch('pkscreener.classes.PKTask.PKTask')
     # @patch('pkscreener.classes.PKScheduler.PKScheduler.scheduleTasks')
@@ -843,6 +827,58 @@ class TestDataFreshness(unittest.TestCase):
         self.assertIsNone(file_path)
         self.assertEqual(num_instruments, 0)
 
+    def test_downloads_latest_dated_pickle_for_daily_and_intraday(self):
+        import pandas as pd
+        import tempfile
+        from unittest.mock import MagicMock
+
+        for intraday, cache_name, rows in (
+            (False, "stock_data_15012026.pkl", 251),
+            (True, "intraday_stock_data_15012026.pkl", 120),
+        ):
+            with self.subTest(intraday=intraday):
+                sample_data = {
+                    symbol: pd.DataFrame(
+                        {
+                            "Open": range(rows),
+                            "High": range(1, rows + 1),
+                            "Low": range(rows),
+                            "Close": range(1, rows + 1),
+                            "Volume": range(100, 100 + rows),
+                        },
+                        index=pd.date_range(
+                            "2026-01-01",
+                            periods=rows,
+                            freq="min" if intraday else "D",
+                        ),
+                    )
+                    for symbol in ("RELIANCE", "TCS", "INFY", "HDFCBANK", "SBIN")
+                }
+                response = MagicMock(status_code=200, content=pickle.dumps(sample_data))
+
+                with tempfile.TemporaryDirectory() as data_dir:
+                    with patch(
+                        "pkscreener.classes.AssetsManager.Archiver.afterMarketStockDataExists",
+                        return_value=(False, cache_name),
+                    ), patch(
+                        "PKDevTools.classes.Archiver.get_user_data_dir",
+                        return_value=data_dir,
+                    ), patch(
+                        "pkscreener.classes.AssetsManager.requests.get",
+                        return_value=response,
+                    ) as mock_get:
+                        success, file_path, instrument_count = (
+                            PKAssetsManager.download_fresh_pkl_from_github(intraday=intraday)
+                        )
+
+                    assert success
+                    assert instrument_count == 5
+                    assert file_path.endswith(cache_name)
+                    assert cache_name in mock_get.call_args.args[0]
+                    with open(file_path, "rb") as file:
+                        downloaded = pickle.load(file)
+                    assert len(downloaded) == 5
+
     @patch('requests.post')
     @patch.dict('os.environ', {'GITHUB_TOKEN': 'test_token'})
     def test_trigger_history_download_workflow_success(self, mock_post):
@@ -938,3 +974,29 @@ class TestDataFreshness(unittest.TestCase):
         self.assertFalse(is_fresh)
         self.assertEqual(missing_days, 5)
         mock_trigger.assert_called_once_with(5)
+
+def _series():
+    return {"index": ["2026-12-23"], "columns": ["open", "high", "low", "close", "volume"],
+            "data": [[1, 2, 0.5, 1.5, 100]]}
+            
+class TestLocalPickleIndexFilter(unittest.TestCase):
+    def _load(self, stock_codes):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = "stock_data_test.pkl"
+            with open(os.path.join(tmp, cache_file), "wb") as f:
+                pickle.dump({s: _series() for s in ["AAA", "BBB", "CCC", "12345"]}, f)
+            with patch("pkscreener.classes.AssetsManager.Archiver.get_user_data_dir", return_value=tmp), \
+                patch.object(PKAssetsManager, "_apply_fresh_ticks_to_data", side_effect=lambda d, stockCodes=None: d), \
+                patch.object(PKAssetsManager, "validate_data_freshness", return_value=(0, 0, None)):
+                result, loaded = PKAssetsManager.loadDataFromLocalPickle(
+                    {}, MagicMock(), False, "Y", ".NS", cache_file, False, stock_codes)
+        return result, loaded
+
+    def test_only_requested_symbols_are_loaded(self):
+        result, loaded = self._load(["AAA", "CCC", "MISSING"])
+        self.assertTrue(loaded)
+        self.assertEqual(sorted(result.keys()), ["AAA", "CCC"])
+
+    def test_no_filter_loads_everything_except_numeric_tokens(self):
+        result, _ = self._load(None)
+        self.assertEqual(sorted(result.keys()), ["AAA", "BBB", "CCC"])

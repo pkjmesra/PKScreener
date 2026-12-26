@@ -117,6 +117,7 @@ jobs:
                 --hidden-import imageio.v2 `
                 --hidden-import imageio.plugins `
                 --collect-all imageio `
+                --collect-all vaderSentiment `
                 --copy-metadata imageio `
                 --hidden-import numba `
                 --hidden-import llvmlite `
@@ -189,6 +190,7 @@ jobs:
                 --hidden-import imageio.v2 \
                 --hidden-import imageio.plugins \
                 --collect-all imageio \
+                --collect-all vaderSentiment \
                 --copy-metadata imageio \
                 --hidden-import numba \
                 --hidden-import llvmlite \
@@ -261,6 +263,7 @@ jobs:
                 --hidden-import imageio.v2 \
                 --hidden-import imageio.plugins \
                 --collect-all imageio \
+                --collect-all vaderSentiment \
                 --copy-metadata imageio \
                 --hidden-import numba \
                 --hidden-import llvmlite \
@@ -324,141 +327,142 @@ jobs:
             OUT_PATH: /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
             FILE_NAME: pkscreenercli_arm64.bin
 
-          - os: macos-latest
-            platform_id: macosx_arm64
-            TARGET: MacOS
-            CMD_BUILD: |
-              pyinstaller --onefile --windowed \
-                --hidden-import imageio \
-                --hidden-import imageio.v2 \
-                --hidden-import imageio.plugins \
-                --collect-all imageio \
-                --copy-metadata imageio \
-                --hidden-import numba \
-                --hidden-import llvmlite \
-                --hidden-import coverage \
-                --collect-all numba \
-                --collect-all llvmlite \
-                --collect-all coverage \
-                --add-data="README.md:." \
-                --add-data="LICENSE:." \
-                --add-data="docs/LICENSE-Others:." \
-                --add-data="Disclaimer.txt:." \
-                --icon=screenshots/icon.ico \
-                --hidden-import cmath \
-                --hidden-import talib.stream \
-                --hidden-import numpy \
-                --hidden-import pandas \
-                --hidden-import alive_progress \
-                --hidden-import yfinance \
-                --hidden-import vectorbt \
-                --hidden-import PKDevTools \
-                --hidden-import PKNSETools \
-                --hidden-import scipy.special._cdflib \
-                --hidden-import chardet \
-                --hidden-import charset_normalizer \
-                --hidden-import pkg_resources \
-                --hidden-import pkg_resources.py2_warn \
-                --hidden-import setuptools \
-                --hidden-import apscheduler \
-                --hidden-import apscheduler.triggers.interval \
-                --hidden-import apscheduler.jobstores.base \
-                --hidden-import apscheduler.executors.pool \
-                --collect-all setuptools \
-                --collect-all pkg_resources \
-                --collect-all apscheduler \
-                --hidden-import libsql \
-                --collect-all libsql \
-                pkscreener/pkscreenercli.py
-              mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
-            DEP_BUILD: |
-              brew install ta-lib
-              brew upgrade ta-lib
-              arch -arm64 brew install ta-lib
-              python3 -m pip install --upgrade pip
-              pip3 uninstall -y PKNSETools
-              pip3 uninstall -y PKDevTools
-              pip3 install -r requirements.txt
-              pip3 install -r requirements-dev.txt
-              export TA_INCLUDE_PATH="$(brew --prefix ta-lib)/include"
-              export TA_LIBRARY_PATH="$(brew --prefix ta-lib)/lib"
-              #python3 -m pip install -U ta-lib
-              python3 -m pip install --no-cache-dir ta-lib==0.6.4
-              pip3 install libsql
-              pip3 install .
-            TEST_BUILD: |
-              /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run -e -a Y -o H
-              exit $?
-            OUT_PATH: /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
-            FILE_NAME: pkscreenercli_arm64.run
+          # - os: macos-latest
+          #   platform_id: macosx_arm64
+          #   TARGET: MacOS
+          #   CMD_BUILD: |
+          #     pyinstaller --onefile --windowed \
+          #       --hidden-import imageio \
+          #       --hidden-import imageio.v2 \
+          #       --hidden-import imageio.plugins \
+          #       --collect-all imageio \
+          #       --copy-metadata imageio \
+          #       --hidden-import numba \
+          #       --hidden-import llvmlite \
+          #       --hidden-import coverage \
+          #       --collect-all numba \
+          #       --collect-all llvmlite \
+          #       --collect-all coverage \
+          #       --add-data="README.md:." \
+          #       --add-data="LICENSE:." \
+          #       --add-data="docs/LICENSE-Others:." \
+          #       --add-data="Disclaimer.txt:." \
+          #       --icon=screenshots/icon.ico \
+          #       --hidden-import cmath \
+          #       --hidden-import talib.stream \
+          #       --hidden-import numpy \
+          #       --hidden-import pandas \
+          #       --hidden-import alive_progress \
+          #       --hidden-import yfinance \
+          #       --hidden-import vectorbt \
+          #       --hidden-import PKDevTools \
+          #       --hidden-import PKNSETools \
+          #       --hidden-import scipy.special._cdflib \
+          #       --hidden-import chardet \
+          #       --hidden-import charset_normalizer \
+          #       --hidden-import pkg_resources \
+          #       --hidden-import pkg_resources.py2_warn \
+          #       --hidden-import setuptools \
+          #       --hidden-import apscheduler \
+          #       --hidden-import apscheduler.triggers.interval \
+          #       --hidden-import apscheduler.jobstores.base \
+          #       --hidden-import apscheduler.executors.pool \
+          #       --collect-all setuptools \
+          #       --collect-all pkg_resources \
+          #       --collect-all apscheduler \
+          #       --hidden-import libsql \
+          #       --collect-all libsql \
+          #       pkscreener/pkscreenercli.py
+          #     mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
+          #   DEP_BUILD: |
+          #     brew install ta-lib
+          #     brew upgrade ta-lib
+          #     arch -arm64 brew install ta-lib
+          #     python3 -m pip install --upgrade pip
+          #     pip3 uninstall -y PKNSETools
+          #     pip3 uninstall -y PKDevTools
+          #     pip3 install -r requirements.txt
+          #     pip3 install -r requirements-dev.txt
+          #     export TA_INCLUDE_PATH="$(brew --prefix ta-lib)/include"
+          #     export TA_LIBRARY_PATH="$(brew --prefix ta-lib)/lib"
+          #     #python3 -m pip install -U ta-lib
+          #     python3 -m pip install --no-cache-dir ta-lib==0.6.4
+          #     pip3 install libsql
+          #     pip3 install .
+          #   TEST_BUILD: |
+          #     /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run -e -a Y -o H
+          #     exit $?
+          #   OUT_PATH: /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
+          #   FILE_NAME: pkscreenercli_arm64.run
           
-          - os: macos-15
-            platform_id: macosx_x86_64
-            TARGET: MacOS
-            CMD_BUILD: |
-              pyinstaller --onefile --windowed \
-                --hidden-import imageio \
-                --hidden-import imageio.v2 \
-                --hidden-import imageio.plugins \
-                --collect-all imageio \
-                --copy-metadata imageio \
-                --hidden-import numba \
-                --hidden-import llvmlite \
-                --hidden-import coverage \
-                --collect-all numba \
-                --collect-all llvmlite \
-                --collect-all coverage \
-                --add-data="README.md:." \
-                --add-data="LICENSE:." \
-                --add-data="docs/LICENSE-Others:." \
-                --add-data="Disclaimer.txt:." \
-                --icon=screenshots/icon.ico \
-                --hidden-import cmath \
-                --hidden-import talib.stream \
-                --hidden-import numpy \
-                --hidden-import pandas \
-                --hidden-import alive_progress \
-                --hidden-import yfinance \
-                --hidden-import vectorbt \
-                --hidden-import PKDevTools \
-                --hidden-import PKNSETools \
-                --hidden-import scipy.special._cdflib \
-                --hidden-import chardet \
-                --hidden-import charset_normalizer \
-                --hidden-import pkg_resources \
-                --hidden-import pkg_resources.py2_warn \
-                --hidden-import setuptools \
-                --hidden-import apscheduler \
-                --hidden-import apscheduler.triggers.interval \
-                --hidden-import apscheduler.jobstores.base \
-                --hidden-import apscheduler.executors.pool \
-                --collect-all setuptools \
-                --collect-all pkg_resources \
-                --collect-all apscheduler \
-                --hidden-import libsql \
-                --collect-all libsql \
-                pkscreener/pkscreenercli.py
-              mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
-            DEP_BUILD: |
-              brew install ta-lib
-              brew upgrade ta-lib
-              arch -x86_64 brew install ta-lib
-              python3 -m pip install --upgrade pip
-              pip3 uninstall -y PKNSETools
-              pip3 uninstall -y PKDevTools
-              pip3 install -r requirements.txt
-              pip3 install -r requirements-dev.txt
-              export TA_INCLUDE_PATH="$(brew --prefix ta-lib)/include"
-              export TA_LIBRARY_PATH="$(brew --prefix ta-lib)/lib"
-              #python3 -m pip install -U ta-lib
-              python3 -m pip install --no-cache-dir ta-lib==0.6.4
-              pip3 install libsql
-              pip3 install .
-            TEST_BUILD: |
-              /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run --testbuild
-              exit $?
-            OUT_PATH: /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
-            FILE_NAME: pkscreenercli_x64.run
+          # - os: macos-15
+          #   platform_id: macosx_x86_64
+          #   TARGET: MacOS
+          #   CMD_BUILD: |
+          #     pyinstaller --onefile --windowed \
+          #       --hidden-import imageio \
+          #       --hidden-import imageio.v2 \
+          #       --hidden-import imageio.plugins \
+          #       --collect-all imageio \
+          #       --collect-all vaderSentiment \
+          #       --copy-metadata imageio \
+          #       --hidden-import numba \
+          #       --hidden-import llvmlite \
+          #       --hidden-import coverage \
+          #       --collect-all numba \
+          #       --collect-all llvmlite \
+          #       --collect-all coverage \
+          #       --add-data="README.md:." \
+          #       --add-data="LICENSE:." \
+          #       --add-data="docs/LICENSE-Others:." \
+          #       --add-data="Disclaimer.txt:." \
+          #       --icon=screenshots/icon.ico \
+          #       --hidden-import cmath \
+          #       --hidden-import talib.stream \
+          #       --hidden-import numpy \
+          #       --hidden-import pandas \
+          #       --hidden-import alive_progress \
+          #       --hidden-import yfinance \
+          #       --hidden-import vectorbt \
+          #       --hidden-import PKDevTools \
+          #       --hidden-import PKNSETools \
+          #       --hidden-import scipy.special._cdflib \
+          #       --hidden-import chardet \
+          #       --hidden-import charset_normalizer \
+          #       --hidden-import pkg_resources \
+          #       --hidden-import pkg_resources.py2_warn \
+          #       --hidden-import setuptools \
+          #       --hidden-import apscheduler \
+          #       --hidden-import apscheduler.triggers.interval \
+          #       --hidden-import apscheduler.jobstores.base \
+          #       --hidden-import apscheduler.executors.pool \
+          #       --collect-all setuptools \
+          #       --collect-all pkg_resources \
+          #       --collect-all apscheduler \
+          #       --hidden-import libsql \
+          #       --collect-all libsql \
+          #       pkscreener/pkscreenercli.py
+          #     mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
+          #   DEP_BUILD: |
+          #     brew install ta-lib
+          #     brew upgrade ta-lib
+          #     arch -x86_64 brew install ta-lib
+          #     python3 -m pip install --upgrade pip
+          #     pip3 uninstall -y PKNSETools
+          #     pip3 uninstall -y PKDevTools
+          #     pip3 install -r requirements.txt
+          #     pip3 install -r requirements-dev.txt
+          #     export TA_INCLUDE_PATH="$(brew --prefix ta-lib)/include"
+          #     export TA_LIBRARY_PATH="$(brew --prefix ta-lib)/lib"
+          #     #python3 -m pip install -U ta-lib
+          #     python3 -m pip install --no-cache-dir ta-lib==0.6.4
+          #     pip3 install libsql
+          #     pip3 install .
+          #   TEST_BUILD: |
+          #     /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run --testbuild
+          #     exit $?
+          #   OUT_PATH: /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
+          #   FILE_NAME: pkscreenercli_x64.run
     steps:
       - uses: actions/checkout@v4
         with:
@@ -514,9 +518,8 @@ jobs:
             pip3 install mistletoe
             echo ${{ steps.vars.outputs.CURRENT_VERSION }}
             echo ${{ steps.vars.outputs.THIS_VERSION }}
-            python3 .github/workflows/updateVersion.py -p pkscreener/release.md -f ${{ steps.vars.outputs.CURRENT_VERSION }} -r ${{ steps.vars.outputs.THIS_VERSION }} -t link
-            python3 .github/workflows/updateVersion.py -p pkscreener/release.md -f [v${{ steps.vars.outputs.CURRENT_VERSION }}] -r [v${{ steps.vars.outputs.THIS_VERSION }}] -t text
-            python3 .github/workflows/updateVersion.py -p README.md -f ${{ steps.vars.outputs.CURRENT_VERSION }} -r ${{ steps.vars.outputs.THIS_VERSION }} -t link
+            # README.md and release.md: set the new version (whatever the links carried before) and verify the asset links
+            python3 .github/workflows/syncReleaseVersion.py --version ${{ steps.vars.outputs.THIS_VERSION }}
             git add pkscreener/classes/__init__.py --force
             git add pkscreener/release.md --force
             git add README.md --force
@@ -551,7 +554,7 @@ jobs:
         shell: bash
         run: |
           pip3 install mistletoe
-          python3 .github/workflows/updateVersion.py -p pkscreener/release.md -f /${{ steps.vars.outputs.CURRENT_VERSION }}/ -r /${{ steps.vars.outputs.THIS_VERSION }}/ -t link
+          python3 .github/workflows/syncReleaseVersion.py --version ${{ steps.vars.outputs.THIS_VERSION }}
           r=$(cat pkscreener/release.md)
           r="${r//'%'/'%25'}"
           r="${r//$'\n'/'%0A'}"
@@ -619,18 +622,21 @@ jobs:
             pip3 install mistletoe
             echo ${{ needs.Build.outputs.version }}
             echo ${{ needs.Build.outputs.oldVersion }}
-            v1=${{ needs.Build.outputs.oldVersion }}
-            v2=${{ needs.Build.outputs.version }}
-            python3 .github/workflows/updateVersion.py -p pkscreener/release.md -f ${{ needs.Build.outputs.oldVersion }} -r ${{ needs.Build.outputs.version }} -t link
-            python3 .github/workflows/updateVersion.py -p pkscreener/release.md -f ${{ needs.Build.outputs.oldVersion }} -r ${{ needs.Build.outputs.version }} -t text
-            python3 .github/workflows/updateVersion.py -p pkscreener/release.md -f [v${{ needs.Build.outputs.oldVersion }}] -r [v${{ needs.Build.outputs.version }}] -t text
+            # Fails the job (nothing is committed) if a link has the wrong version or names an asset that is not built
+            python3 .github/workflows/syncReleaseVersion.py --version ${{ needs.Build.outputs.version }}
             python3 .github/workflows/updateVersion.py -p pkscreener/classes/__init__.py -f ${{ needs.Build.outputs.devVersion }} -r ${{ needs.Build.outputs.version }} -t text
-            sed -i "s/$v1/$v2/g" README.md
             git add pkscreener/classes/__init__.py --force
             git add pkscreener/release.md --force
             git add README.md --force
             git commit -m "GitHub Action Workflow - Updating version to latest"
             git push -v
+
+      - name: Check the release really has the linked assets
+        shell: bash
+        continue-on-error: true  # report only: never block PyPI/Docker publishing on a slow asset upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/workflows/syncReleaseVersion.py --check --version ${{ needs.Build.outputs.version }} --assets-from-release
 
   Call-python-publish-workflow:
     uses: pkjmesra/PKScreener/.github/workflows/w2-workflow-python-publish.yml@main

@@ -177,7 +177,11 @@ class StockScreener:
             bidGreaterThanAsk = False
             bidAskRatio = 0
             if executeOption == 29: # Bid vs Ask 
-                hostRef.intradayNSEFetcher.symbol = stock.upper()
+                if hostRef is not None and hostRef.intradayNSEFetcher is not None:
+                    hostRef.intradayNSEFetcher.symbol = stock.upper()
+                else:
+                    raise StockDataEmptyException("hostRef.intradayNSEFetcher None")
+
                 priceData = hostRef.intradayNSEFetcher.price_order_info()
                 if priceData is not None:
                     try:
@@ -237,6 +241,7 @@ class StockScreener:
             # hostRef.default_logger.info(f"Will pre-process data:\n{data.tail(10)}")
             data = data.rename(columns=str.lower)
             fullData, processedData, data = self.getCleanedDataForDuration(backtestDuration, portfolio, screeningDictionary, saveDictionary, configManager, screener, data)
+            # fullData  = screener.apply_scan_specific_filters(fullData, scan_key=executeOption)
             if "RUNNER" not in os.environ.keys() and backtestDuration == 0 and configManager.calculatersiintraday:
                 if (intraday_data is not None and not intraday_data.empty):
                     intraday_fullData, intraday_processedData = screener.preprocessData(
@@ -684,6 +689,13 @@ class StockScreener:
                         or (executeOption == 40 and priceCrossed)
                         or (executeOption == 41 and priceCrossed)
                     ):
+                        if self.configManager.strictMode:
+                            if executeOption in [1,2,17,23,48,49]:
+                                if not screener.atrCompressionValid(fullData):
+                                    return returnLegibleData(f"executeOption:{executeOption} does not meet ATR Compression criteria.")
+                            if executeOption in [2,17,23,48]:
+                                if not screener.closedInTopQuartile(fullData):
+                                    return returnLegibleData(f"executeOption:{executeOption} does not meet Closed in Top Quartile criteria.")
                         isNotMonitoringDashboard = userArgs is None or userArgs.monitor is None or (userArgs.monitor is not None and "~" not in userArgs.monitor)
                         # Now screen for common ones to improve performance
                         if isNotMonitoringDashboard and not (executeOption == 6 and reversalOption == 7):
@@ -746,6 +758,7 @@ class StockScreener:
                             if "RVM" not in saveDictionary.keys():
                                 screener.findRVM(df=fullData,screenDict=screeningDictionary, saveDict=saveDictionary)
                         hostRef.processingResultsCounter.value += 1
+                        # screener._log_scan_signal(df=fullData, scan_key=executeOption, stock_name=stock)
                         return (
                             screeningDictionary,
                             saveDictionary,
@@ -1161,7 +1174,7 @@ class StockScreener:
             if not isinstance(df_copy.index, pd.DatetimeIndex):
                 # Try to convert index to datetime
                 try:
-                    df_copy.index = pd.to_datetime(df_copy.index, errors='coerce')
+                    df_copy.index = pd.to_datetime(df_copy.index, errors='raise')
                 except Exception:
                     # If index conversion fails, try to use Date column
                     if 'Date' in df_copy.columns:
@@ -1253,43 +1266,42 @@ class StockScreener:
         
         # Handle Datetime column if present
         if data is not None:
-            if "Datetime" in data.columns:
-                with pd.option_context('mode.chained_assignment', None):
-                    data["Date"] = data["Datetime"]
-            
-            try:
-                # Ensure we have a proper datetime index
-                if data.index.name != 'Date' and 'Date' not in data.columns:
-                    data.reset_index(inplace=True)
-                    data.rename(columns={"index": "Date"}, inplace=True)
-                
-                # If Date is a column, parse and set as index
-                if 'Date' in data.columns:
-                    # data['Date'] = data['Date'].apply(parse_mixed_date)
-                    data.set_index("Date", inplace=True)
-                
-                # CRITICAL: Ensure newest-first order
-                # data = ensure_newest_first(data)
-                
-                # # Log date range for debugging (only for first few stocks to avoid spam)
-                # if hasattr(hostRef, '_data_date_logged_count'):
-                #     hostRef._data_date_logged_count = getattr(hostRef, '_data_date_logged_count', 0) + 1
-                # else:
-                #     hostRef._data_date_logged_count = 1
-                
-                # if hostRef._data_date_logged_count <= 3 and not data.empty:
-                #     latest_date = data.index[0]
-                #     oldest_date = data.index[-1]
-                #     hostRef.default_logger.info(f"Data date range for {stock}: {oldest_date} to {latest_date} ({len(data)} rows) - NEWEST FIRST")
-                    
-            except Exception as e:
-                hostRef.default_logger.debug(f"Error parsing date index: {e}", exc_info=True)
-                # Fallback: try to sort if possible
-                # if data is not None and not data.empty:
-                #     try:
-                #         data = ensure_newest_first(data)
-                #     except Exception:
-                #         pass
+            # If we already have a clean, valid datetime index, leave it alone.
+            # This is the common case after reconstruction from hostData["index"]
+            # and avoids losing rows when an auxiliary "Datetime"/"Date" column is
+            # partially populated (e.g. only on daily bars, NaN on intraday bars).
+            index_already_valid = (
+                isinstance(data.index, pd.DatetimeIndex)
+                and len(data.index) > 0
+                and not data.index.isna().any()
+            )
+
+            if not index_already_valid:
+                # Fill the Date source, preferring existing valid values and only
+                # falling back to Datetime where Date is missing. Never blindly
+                # overwrite — a sparse Datetime column would turn valid rows into NaT.
+                if "Datetime" in data.columns:
+                    with pd.option_context('mode.chained_assignment', None):
+                        if "Date" in data.columns:
+                            data["Date"] = data["Date"].fillna(data["Datetime"])
+                        elif data.index.name == "Date":
+                            # Date is the index name; do NOT create a shadowing
+                            # "Date" column — set_index below would clobber the index.
+                            pass
+                        else:
+                            data["Date"] = data["Datetime"]
+
+                try:
+                    # Ensure we have a proper datetime index
+                    if data.index.name != 'Date' and 'Date' not in data.columns:
+                        data.reset_index(inplace=True)
+                        data.rename(columns={"index": "Date"}, inplace=True)
+
+                    # If Date is a column, parse and set as index
+                    if 'Date' in data.columns:
+                        data.set_index("Date", inplace=True)
+                except Exception as e:
+                    hostRef.default_logger.debug(f"Error parsing date index: {e}", exc_info=True)
         
         # Cache the data if needed
         if ((shouldCache and not self.isTradingTime and (hostData is None or hostDataLength == 0)) or downloadOnly) or (shouldCache and hostData is None):
@@ -1314,7 +1326,7 @@ class StockScreener:
         if userArgsLog:
             self.setupLoggers(hostRef, screener, logLevel, stock, userArgsLog=True)
         period = configManager.period
-        if volumeRatio <= 0:
+        if not str(volumeRatio).upper().startswith("P") and float(str(volumeRatio)) <= 0:
             volumeRatio = configManager.volumeRatio
             # Data download adjustment for Newly Listed only feature
         if newlyListedOnly:
@@ -1369,24 +1381,6 @@ class StockScreener:
 
     def initResultDictionaries(self):
         periods = self.configManager.periodsRange
-        columns = [
-            "Stock",
-            "LTP",
-            "%Chng",
-            "52Wk-H",
-            "52Wk-L",
-            "RSI",
-            "RSIi",
-            "volume",
-            "22-Pd",
-            "Consol.",
-            "Breakout",
-            "MA-Signal",
-            "Trend",
-            "Pattern",
-            "CCI",
-            "FairValue"
-        ]
         screeningDictionary = {
             "Stock": "",
             "LTP": 0,
@@ -1424,13 +1418,9 @@ class StockScreener:
             "FairValue": "-"
         }
         for prd in periods:
-            columns.append(f"LTP{prd}")
-            columns.append(f"Growth{prd}")
             screeningDictionary[f"LTP{prd}"] = np.nan
             saveDictionary[f"LTP{prd}"] = np.nan
             screeningDictionary[f"Growth{prd}"] = np.nan
             saveDictionary[f"Growth{prd}"] = np.nan
-
-        screenResults = pd.DataFrame(columns=columns)
 
         return screeningDictionary, saveDictionary

@@ -22,6 +22,7 @@
     SOFTWARE.
 
 """
+import copy
 from enum import Enum
 
 from PKDevTools.classes.ColorText import colorText
@@ -168,8 +169,8 @@ level0MenuDict = {
     "M": "Monitor (Dashboard)",
     # "S": "Strategies",
     # "B": "Backtests",
-    # "G": "Growth of 10k",
-    # "C": "Analyse morning vs close outcomes",
+    "G": "Growth of 10k",
+    "C": "Analyse morning vs close outcomes",
     "P": "Piped Scanners",
     "D": "Data Downloads",
     "X": "Scanners",
@@ -537,6 +538,18 @@ for indexKey in level1_X_MenuDict.keys():
     if (indexKey.isnumeric() and int(indexKey) > 0) or (indexKey in ["M"]):
         INDICES_MAP[indexKey] = level1_X_MenuDict[indexKey].strip()
 
+SCAN_TIERS = {
+    "1": "B",  "2": "A",  "3": "B",  "4": "C",  "5": "B",  "6": "B",
+    "7": "B",  "8": "B",  "9": "A",  "10": "C", "11": "B", "12": "C",
+    "13": "A", "14": "C", "15": "C",  "16": "C", "17": "A", "18": "B",
+    "19": "B", "20": "B", "21": "A",  "22": "C", "23": "A", "24": "B",
+    "25": "B", "26": "C", "27": "A",  "28": "C", "29": "B", "30": "B",
+    "31": "A", "32": "B", "33": "B",  "34": "B", "35": "C", "36": "C",
+    "37": "C", "38": "C", "39": "C",  "40": "B", "41": "B", "42": "C",
+    "43": "C", "44": "A", "45": "B",  "46": "B", "47": "C", "48": "A",
+    "49": "A", "50": "C", "51": "B",
+}
+
 level2_X_MenuDict = {
     "0": "Full Screening (Shows Technical Parameters without any criterion)",
     "1": "Probable Breakouts                        ",
@@ -589,12 +602,20 @@ level2_X_MenuDict = {
     "48": "Bullish 10-day high breakout             ",
     "49": "52-week high approaching breakout        ",
     "50": "Show Last Screened Results               ",
+    "51": "News Outlook                             ",
 
     "M": "Back to the Top/Main menu                 ",
     "Z": "Exit (Ctrl + C)                           ",
 }
-MAX_SUPPORTED_MENU_OPTION = 49
+MAX_SUPPORTED_MENU_OPTION = 51
 MAX_MENU_OPTION = 50
+
+level3_X_NewsOutlook_MenuDict = {
+    "1": "Positive",
+    "2": "Negative",
+
+    "0": "Cancel",
+}
 
 level3_X_Reversal_MenuDict = {
     "1": "Buy Signals (Bullish Reversal)",
@@ -743,6 +764,20 @@ CANDLESTICK_DICT["M"] = "Cancel"
 
 CANDLESTICK_DICT_Keys = [x for x in CANDLESTICK_DICT.keys() if str(x).isnumeric() and int(x) > 0]
 
+def _annotate_with_tiers(menu_dict, tiers):
+    """Append a colour-coded [A/B/C] tier label to each entry's text."""
+    colour = {"A": colorText.GREEN, "B": colorText.WARN, "C": colorText.FAIL}
+    out = {}
+    for k, v in menu_dict.items():
+        t = tiers.get(k)
+        if t in colour:
+            out[k] = f"{v.rstrip()}  {colour[t]}[{t}]{colorText.END}"
+        else:
+            out[k] = v
+    return out
+
+level2_X_MenuDict_Annotated = _annotate_with_tiers(level2_X_MenuDict, SCAN_TIERS)
+
 class MenuRenderStyle(Enum):
     STANDALONE = 1
     TWO_PER_ROW = 2
@@ -853,15 +888,16 @@ class menus:
             return False
         return (time.time() - cls._menu_cache_time[key]) < cls.CACHE_TTL
     
-    @classmethod
-    def _get_cached_menu(cls, key, loader_func):
+    def _get_cached_menu(self, key, loader_func):
         """Get cached menu or load it."""
-        
-        # if key in cls._menu_cache and cls._is_cache_valid(key):
-        #     return cls._menu_cache[key]
+        cls = type(self)
+        if key in cls._menu_cache and cls._is_cache_valid(key):
+            result, menu_dict = copy.deepcopy(cls._menu_cache[key])
+            self.menuDict = menu_dict
+            return result
         
         result = loader_func()
-        cls._menu_cache[key] = result
+        cls._menu_cache[key] = copy.deepcopy((result, self.menuDict))
         cls._menu_cache_time[key] = time.time()
         return result
     
@@ -1136,7 +1172,11 @@ class menus:
     
     def renderForMenu(self, selectedMenu:menu=None, skip=[], asList=False, renderStyle=None):
         if selectedMenu is None and self.level == 0:
-            cache_key = f"level0_{hash(str(skip))}_{asList}"
+            cache_key = (
+                f"level0_{hash(str(skip))}_{asList}_{renderStyle}_"
+                f"{self.is_subscription_enabled}_{configManager.period}_"
+                f"{configManager.duration}"
+            )
             # Top level Application Main menu
             def load_level0():
                 return self.renderMenuFromDictionary(dict=level0MenuDict,
@@ -1149,7 +1189,9 @@ class menus:
                                                  parent=selectedMenu,
                                                  checkUpdate=True,
                                                  subOnly=["S", "B", "G", "P", "D", "F", "M", "C"]) 
-            return self._get_cached_menu(cache_key, load_level0)
+            if asList:
+                return self._get_cached_menu(cache_key, load_level0)
+            return load_level0()
         
         elif selectedMenu is not None:
             if selectedMenu.menuKey == "S" and selectedMenu.level == 0:
@@ -1206,7 +1248,11 @@ class menus:
                                                          checkUpdate=False,
                                                          subOnly=["D","I"])
                 else:
-                    cache_key = f"level1_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}"
+                    cache_key = (
+                        f"level1_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}_"
+                        f"{renderStyle}_{configManager.defaultIndex}_"
+                        f"{self.is_subscription_enabled}"
+                    )
                     # sub-menu of the top level main selected menu
                     def load_level1():
                         return self.renderMenuFromDictionary(dict=level1_X_MenuDict,
@@ -1221,7 +1267,9 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False,
                                                          subOnly=["W","E","S","2","3","4","5","6","7","8","9","10","11","12","13","14","15"])
-                    return self._get_cached_menu(cache_key, load_level1)
+                    if asList:
+                        return self._get_cached_menu(cache_key, load_level1)
+                    return load_level1()
                 
             elif selectedMenu.level == 1:
                 self.level = 2
@@ -1302,23 +1350,30 @@ class menus:
                                                          parent=selectedMenu,
                                                          checkUpdate=False)
                 else:
-                    cache_key = f"level2_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}"
+                    cache_key = (
+                        f"level2_{selectedMenu.menuKey}_{hash(str(skip))}_{asList}_"
+                        f"{renderStyle}_{self.is_subscription_enabled}_"
+                        f"{getattr(selectedMenu.parent, 'menuKey', '')}"
+                    )
                     # next levelsub-menu of the selected sub-menu
                     def load_level2():
-                        return self.renderMenuFromDictionary(dict=level2_X_MenuDict,
+                        return self.renderMenuFromDictionary(dict=level2_X_MenuDict_Annotated if not asList else level2_X_MenuDict,
                                                          exceptionKeys=["0", str(MAX_MENU_OPTION), "M"],
                                                          coloredValues=(["9"] if not asList else []),
                                                          defaultMenu="9",
                                                          skip=skip, 
                                                          asList=asList,
-                                                         optionText=f"  [+]{self.addl_option_text} Select a Criterion for Stock Screening: ",
+                                                         optionText=f"  [+]{self.addl_option_text} Select a Criterion for Stock Screening [{colorText.GREEN}A hit-rate ≥ 60 %{colorText.END}, "
+                                                         f"{colorText.BRIGHTYELLOW}B 45–60 %{colorText.END}, {colorText.FAIL}C < 45 %{colorText.END})]: ",
                                                          renderStyle=renderStyle
                                                             if renderStyle is not None
                                                             else MenuRenderStyle.TWO_PER_ROW, 
                                                          parent=selectedMenu,
                                                          checkUpdate=False,
                                                          subOnly=[] if selectedMenu.menuKey in ["1"] else [x for x in level2_X_MenuDict.keys() if x not in ["M", "Z",str(MAX_MENU_OPTION)]])
-                    return self._get_cached_menu(cache_key, load_level2)
+                    if asList:
+                        return self._get_cached_menu(cache_key, load_level2)
+                    return load_level2()
                 
             elif selectedMenu.level == 2:
                 self.level = 3
@@ -1362,6 +1417,15 @@ class menus:
                                                          asList=asList,
                                                          renderStyle=renderStyle,
                                                          skip=skip, 
+                                                         parent=selectedMenu)
+                elif selectedMenu.menuKey == "51":
+                    return self.renderMenuFromDictionary(dict=level3_X_NewsOutlook_MenuDict,
+                                                         exceptionKeys=["0"],
+                                                         coloredValues=["1"],
+                                                         defaultMenu="1",
+                                                         asList=asList,
+                                                         renderStyle=renderStyle,
+                                                         skip=skip,
                                                          parent=selectedMenu)
                 elif selectedMenu.menuKey in ["30","32"]:
                     return self.renderMenuFromDictionary(dict=level4_X_Lorenzian_MenuDict,
@@ -1481,6 +1545,19 @@ class menus:
         if asList:
             return menuText
         else:
+            from pkscreener.classes import tui as _tui
+            if _tui.is_active():
+                # Multi-panel UI: the Menu panel renders this list with arrow-key navigation.
+                from pkscreener.classes.tui.menu_model import items_from_menus
+                _ui = _tui.get_ui()
+                _ui.publish_menu(optionText, items_from_menus(self.menuDict.values()), default=defaultMenu)
+                if checkUpdate and "RUNNER" not in os.environ.keys():
+                    _start_background_update_check()
+                    if _update_cache["is_available"] is True:
+                        _ui.status = f"✅ Update v{_update_cache['latest_version']} available!"
+                    elif _update_cache["in_progress"]:
+                        _ui.status = "⚠️ Checking for updates..."
+                return menuText
             if OutputControls().enableMultipleLineOutput:
                 OutputControls().printOutput(
                     colorText.WARN

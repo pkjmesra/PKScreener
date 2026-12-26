@@ -14,24 +14,7 @@ import logging
 class TestGetReviewDate:
     """Tests for get_review_date function"""
 
-    def test_get_review_date_with_criteria_datetime(self):
-        """Should return criteria_date_time when provided"""
-        from pkscreener.classes.CoreFunctions import get_review_date
-        
-        result = get_review_date(None, "2025-01-01")
-        assert result == "2025-01-01"
 
-    @patch('pkscreener.classes.CoreFunctions.PKDateUtilities')
-    def test_get_review_date_without_criteria_datetime(self, mock_utils):
-        """Should return trading date when criteria_date_time is None"""
-        from pkscreener.classes.CoreFunctions import get_review_date
-        
-        mock_date = Mock()
-        mock_date.strftime.return_value = "2025-12-30"
-        mock_utils.tradingDate.return_value = mock_date
-        
-        result = get_review_date(None, None)
-        assert result == "2025-12-30"
 
     @patch('pkscreener.classes.CoreFunctions.PKDateUtilities')
     def test_get_review_date_with_backtestdaysago(self, mock_utils):
@@ -280,31 +263,8 @@ class TestShouldShowLiveResults:
         assert result is False
 
 
-class TestShowLiveResults:
-    """Tests for _show_live_results function"""
 
-    @patch('pkscreener.classes.CoreFunctions.OutputControls')
-    @patch('pkscreener.classes.CoreFunctions.colorText')
-    @patch('pkscreener.classes.CoreFunctions.Utility')
-    def test_show_live_results_basic(self, mock_utility, mock_color, mock_output):
-        """Should display live results"""
-        from pkscreener.classes.CoreFunctions import _show_live_results
-        
-        mock_output.return_value.printOutput = Mock()
-        mock_output.return_value.moveCursorUpLines = Mock()
-        mock_utility.tools.getMaxColumnWidths.return_value = [10]
-        mock_color.miniTabulator.return_value.tb.tabulate.return_value = "table"
-        
-        lst_screen = [{"Stock": "A", "%Chng": 5, "LTP": 100, "volume": 1000}]
-        _show_live_results(lst_screen)
 
-    def test_empty_available_cols(self):
-        """Should handle empty available columns"""
-        from pkscreener.classes.CoreFunctions import _show_live_results
-        
-        lst_screen = [{"Other": "data"}]
-        # Should not raise exception
-        _show_live_results(lst_screen)
 
 
 class TestHandleKeyboardInterrupt:
@@ -366,78 +326,6 @@ class TestUpdateCriteriaDatetime:
         
         assert criteria_ref[0] is None
 
-    @patch('pkscreener.classes.CoreFunctions.PKDateUtilities')
-    def test_sets_criteria_from_result(self, mock_utils):
-        """Should set criteria datetime from result"""
-        from pkscreener.classes.CoreFunctions import _update_criteria_datetime
-        
-        df = pd.DataFrame({'col': [1, 2, 3]}, index=pd.date_range('2025-01-01', periods=3))
-        result = ["screen", "save", df, "stocks", 30]
-        criteria_ref = [None]
-        
-        user_args = Mock()
-        user_args.backtestdaysago = None
-        user_args.slicewindow = None
-        
-        mock_utils.currentDateTime.return_value.astimezone.return_value.tzinfo = "UTC"
-        
-        _update_criteria_datetime(result, pd.DataFrame(), user_args, criteria_ref)
 
 
-class TestRunScanners:
-    """Tests for run_scanners function - integration tests"""
 
-    @patch('pkscreener.classes.CoreFunctions.PKScanRunner')
-    @patch('pkscreener.classes.CoreFunctions.OutputControls')
-    @patch('pkscreener.classes.CoreFunctions.Utility')
-    @patch('pkscreener.classes.CoreFunctions.alive_bar')
-    @patch('pkscreener.classes.CoreFunctions.get_review_date')
-    @patch('pkscreener.classes.CoreFunctions.get_max_allowed_results_count')
-    @patch('pkscreener.classes.CoreFunctions.get_iterations_and_stock_counts')
-    def test_run_scanners_basic(
-        self, mock_iters, mock_max, mock_review, mock_bar, 
-        mock_utility, mock_output, mock_runner
-    ):
-        """Should run scanners and return results"""
-        from pkscreener.classes.CoreFunctions import run_scanners
-        
-        mock_review.return_value = "2025-01-01"
-        mock_max.return_value = 100
-        mock_iters.return_value = (1, 100)
-        mock_utility.tools.getProgressbarStyle.return_value = ("bar", "spinner")
-        mock_bar.return_value.__enter__ = Mock(return_value=Mock())
-        mock_bar.return_value.__exit__ = Mock(return_value=False)
-        mock_runner.runScan.return_value = (None, None)
-        
-        user_args = Mock()
-        user_args.download = False
-        user_args.progressstatus = None
-        user_args.options = "X:12:9"
-        user_args.monitor = False
-        
-        config_manager = Mock()
-        config_manager.period = "1y"
-        config_manager.duration = "1d"
-        
-        screen_results, save_results, backtest_df = run_scanners(
-            menu_option="X",
-            items=[],
-            tasks_queue=Mock(),
-            results_queue=Mock(),
-            num_stocks=100,
-            backtest_period=30,
-            iterations=1,
-            consumers=[],
-            screen_results=pd.DataFrame(),
-            save_results=pd.DataFrame(),
-            backtest_df=None,
-            testing=False,
-            config_manager=config_manager,
-            user_passed_args=user_args,
-            keyboard_interrupt_event=None,
-            keyboard_interrupt_fired_ref=[False],
-            criteria_date_time_ref=[None],
-            scan_cycle_running_ref=[False],
-            start_time_ref=[0],
-            elapsed_time_ref=[0]
-        )

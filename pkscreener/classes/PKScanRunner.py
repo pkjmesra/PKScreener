@@ -762,10 +762,13 @@ class PKScanRunner:
 
         # Start all workers in parallel using threads
         # This is safe because Process.start() is non-blocking and returns quickly
-        max_workers = max(2,max_workers)
+        # os.fork() from several threads at once is racy ("os.fork is unsafe while
+        # filelock is changing descriptor ownership" was seen on GitHub runners, which
+        # silently cost the scan a worker). Linux forks are cheap, so start serially there.
+        max_workers = 1 if sys.platform.startswith('linux') else max(2,max_workers)
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             # Submit all start tasks
-            future_to_worker = {executor.submit(worker.start): worker for worker in consumers}
+            future_to_worker = {executor.submit(PKScanRunner._startWorkerWithRetry, worker): worker for worker in consumers}
             
             # Wait for all to complete (they complete quickly since start is non-blocking)
             for future in as_completed(future_to_worker):
@@ -780,6 +783,24 @@ class PKScanRunner:
         
         # if OutputControls().enableMultipleLineOutput:
         #     OutputControls().moveCursorUpLines(1)
+
+    @staticmethod
+    def _startWorkerWithRetry(worker, attempts=5, delay=0.25):
+        """Start a worker process, retrying if the fork is transiently refused.
+
+        A failed fork leaves the Process unstarted, so start() can safely be retried.
+        Re-raises the last error if every attempt fails.
+        """
+        import time
+        for attempt in range(1, attempts + 1):
+            try:
+                worker.start()
+                return
+            except Exception as e:
+                default_logger().debug(f"Worker start attempt {attempt}/{attempts} failed: {e}")
+                if attempt == attempts:
+                    raise
+                time.sleep(delay * attempt)
 
     @staticmethod
     def startWorkersSequential(consumers):

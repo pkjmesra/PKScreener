@@ -182,7 +182,45 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
     # Result Management
     # ========================================================================
     
-    def saveMonitorResultStocks(self, results_df):
+    @staticmethod
+    def _alertedStocksFile():
+        """Today's file of already-alerted stocks (one per day, so yesterday's never suppresses today's)."""
+        from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+        day = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
+        return os.path.join(Archiver.get_user_data_dir(), f"alerted_stocks_{day}.json")
+
+    def _loadAlertedStocks(self, key):
+        """Stocks already alerted today for this scan, read back after a monitor restart."""
+        try:
+            import json
+            with open(self._alertedStocksFile(), "r") as f:
+                return [str(x) for x in json.load(f).get(key, [])]
+        except Exception:
+            return []
+
+    def _persistAlertedStocks(self, key):
+        """Write this scan's alerted stocks to disk so a restarted monitor does not alert them again."""
+        try:
+            import glob
+            import json
+            path = self._alertedStocksFile()
+            try:
+                with open(path, "r") as f:
+                    data = json.load(f)
+            except Exception:
+                data = {}
+            data[key] = list(self.alertedStocks.get(key, []))
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, path)
+            for old in glob.glob(os.path.join(os.path.dirname(path), "alerted_stocks_*.json")):
+                if os.path.abspath(old) != os.path.abspath(path):
+                    os.remove(old)
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+
+    def saveMonitorResultStocks(self, results_df, screenOptions=None):
         """
         Save and track stock results for alert detection.
         
@@ -191,14 +229,20 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         
         Args:
             results_df: DataFrame of screening results
+            screenOptions: the scan these results belong to. When given, the stocks
+                already alerted today are kept per scan (not per rotating slot, which
+                ``currentMonitorOption`` has already advanced by now) and persisted,
+                so a monitor restart does not repeat the same list.
         """
+        persist = screenOptions is not None
+        key = str(screenOptions) if persist else str(self.monitorIndex)
         try:
             # Ensure alert storage exists for current monitor
-            if len(self.alertedStocks.keys()) < self.monitorIndex + 1:
-                self.alertedStocks[str(self.monitorIndex)] = []
+            if key not in self.alertedStocks:
+                self.alertedStocks[key] = self._loadAlertedStocks(key) if persist else []
             
             self.alertStocks = []
-            lastSavedResults = self.monitorResultStocks.get(str(self.monitorIndex), "")
+            lastSavedResults = self.monitorResultStocks.get(key, "")
             lastSavedResults = lastSavedResults.split(",") if lastSavedResults else []
         except:
             lastSavedResults = []
@@ -211,11 +255,10 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
             prevOutput_results = ",".join(prevOutput_results.index)
         
         # Preserve previous results if current is empty
-        if (len(self.monitorResultStocks.keys()) > self.monitorIndex and
-            str(self.monitorIndex) in self.monitorResultStocks.keys() and
-            len(self.monitorResultStocks[str(self.monitorIndex)]) > 0 and
+        if (key in self.monitorResultStocks.keys() and
+            len(self.monitorResultStocks[key]) > 0 and
             prevOutput_results == "NONE"):
-            prevOutput_results = self.monitorResultStocks[str(self.monitorIndex)]
+            prevOutput_results = self.monitorResultStocks[key]
         
         # Detect newly added stocks
         addedStocks = list(set(prevOutput_results.split(',')) - set(lastSavedResults))
@@ -223,16 +266,18 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
             self.alertStocks = addedStocks
         
         # Filter out already alerted stocks
-        diffAlerts = list(set(self.alertStocks) - set(self.alertedStocks[str(self.monitorIndex)]))
+        diffAlerts = list(set(self.alertStocks) - set(self.alertedStocks[key]))
         if len(diffAlerts) > 0:
             self.alertStocks = diffAlerts
-            self.alertedStocks[str(self.monitorIndex)].extend(diffAlerts)
+            self.alertedStocks[key].extend(diffAlerts)
+            if persist:
+                self._persistAlertedStocks(key)
         else:
             self.alertStocks = []
         
         # Update saved results
         if len(addedStocks) > 0:
-            self.monitorResultStocks[str(self.monitorIndex)] = prevOutput_results
+            self.monitorResultStocks[key] = prevOutput_results
     
     # ========================================================================
     # Display Refresh
@@ -269,6 +314,7 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         highlightCols = []
         telegram_df = None
         screen_monitor_df = screen_df.copy()
+        self._alertSourceDf = screen_df.copy()
         monitorPosition = self.monitorPositions.get(screenOptions)
         
         # Update display based on mode
@@ -334,14 +380,14 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         
         return telegram_df if "RUNNER" in os.environ.keys() else None
     
-    def _prepareGridModeData(self, screen_monitor_df, ImageUtility, telegram):
+    def _prepareGridModeData(self, screen_monitor_df, ImageUtility, telegram, maxRows=None):
         """Prepare data for grid display mode."""
         screen_monitor_df.reset_index(inplace=True)
         with pd.option_context('mode.chained_assignment', None):
             rsi_col = "RSI/i" if "RSI/i" in screen_monitor_df.columns else "RSI"
             screen_monitor_df = screen_monitor_df[[
                 "Stock", "LTP", "%Chng", "52Wk-H", rsi_col, "volume"
-            ]].head(self.maxNumRowsInEachResult - 1)
+            ]].head(self.maxNumRowsInEachResult - 1 if maxRows is None else maxRows)
             
             # Format columns
             screen_monitor_df.loc[:, "%Chng"] = screen_monitor_df.loc[:, "%Chng"].astype(str).apply(
@@ -536,6 +582,7 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         """Handle alert sounds and Telegram updates."""
         from pkscreener.classes import Utility
         
+        self._notifySubscribers(screenOptions, chosenMenu, dbTimestamp)
         shouldAlert = (
             (screenOptions in self.alertOptions and numRecords > 1) or
             len(self.alertStocks) > 0
@@ -564,24 +611,49 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
             sleep(self.pinnedIntervalWaitSeconds)
     
     def _handlePinnedModeAlert(self, screenOptions, chosenMenu, dbTimestamp, telegram_df):
-        """Handle alerts in pinned single monitor mode."""
-        if telegram_df is not None:
-            telegram_df.reset_index(inplace=True)
-            notify_df = telegram_df[telegram_df["Stock"].isin(self.alertStocks)]
-            notify_df = notify_df[["Stock", "LTP", "Ch%", "Vol"]].head(50)
-            
-            if len(notify_df) > 0:
-                notify_output = self.updateIfRunningInTelegramBotMode(
-                    screenOptions, chosenMenu, dbTimestamp, False,
-                    notify_df, maxcolwidths=None
-                )
-                if len(notify_output) > 0:
-                    from PKDevTools.classes.pubsub.publisher import PKUserService
-                    PKUserService().notify_user(
-                        scannerID=self.getScanOptionName(screenOptions),
-                        notification=notify_output
-                    )
-    
+        """Pinned single monitor mode: subscribers are alerted by _notifySubscribers for every mode."""
+        return None
+
+    def _notifySubscribers(self, screenOptions, chosenMenu, dbTimestamp):
+        """
+        Send the stocks that just appeared in this scan to everyone subscribed to it.
+
+        Works in grid and pinned mode alike (the old path only ran in pinned mode on a CI
+        runner). Does nothing unless SUBSCRIPTION_ENABLED and there are new stocks, so the DB
+        is only queried when an alert is actually due.
+        """
+        if not self.alertStocks:
+            return []
+        try:
+            import pkscreener.classes.AlertSubscriptions as AlertSubs
+            if not AlertSubs.isSubscriptionEnabled():
+                return []
+            from pkscreener.classes import ImageUtility
+            source = getattr(self, "_alertSourceDf", None)
+            if source is None or source.empty:
+                return []
+            alerted = source.reset_index()
+            keep = alerted["Stock"].apply(
+                lambda x: ImageUtility.PKImageTools.stockNameFromDecoratedName(str(x)) in self.alertStocks)
+            alerted = alerted[keep].set_index("Stock")
+            if alerted.empty:
+                return []
+            _, notify_df = self._prepareGridModeData(alerted, ImageUtility, True, maxRows=50)
+            if notify_df is None or len(notify_df) == 0:
+                return []
+            output = self.updateIfRunningInTelegramBotMode(
+                screenOptions, chosenMenu, dbTimestamp, False, notify_df, maxcolwidths=None
+            )
+            if not output:
+                return []
+            from PKDevTools.classes.DBManager import DBManager
+            return AlertSubs.notifySubscribers(
+                DBManager(), self.getScanOptionName(screenOptions), output
+            )
+        except Exception as e:
+            default_logger().debug(e, exc_info=True)
+            return []
+
     # ========================================================================
     # Telegram Integration
     # ========================================================================
@@ -732,9 +804,17 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
                 Archiver.get_user_data_dir(),
                 f"monitor_outputs_{self.monitorIndex}.txt"
             )
-            with open(filePath, "w") as f:
-                f.write(result_output)
-        except:
+            # Write to a temp file and swap it in, so that a reader (the bot) never sees
+            # a half-written file.
+            tmpPath = f"{filePath}.{os.getpid()}.tmp"
+            try:
+                with open(tmpPath, "w") as f:
+                    f.write(result_output)
+                os.replace(tmpPath, filePath)
+            finally:
+                if os.path.exists(tmpPath):
+                    os.remove(tmpPath)
+        except Exception:
             pass
     
     # ========================================================================

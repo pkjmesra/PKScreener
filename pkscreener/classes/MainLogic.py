@@ -6,6 +6,7 @@ in globals.py. It handles menu processing, scanning, and result handling.
 """
 
 import os
+import re
 import sys
 from time import sleep
 from typing import Any, Dict, List, Optional, Tuple
@@ -367,6 +368,10 @@ class MenuOptionHandler:
         if userPassedArgs.monitor and "-e -o" in scannerOptionQuoted:
             scannerOptionQuoted = scannerOptionQuoted.replace("-e -o", "-m")
         
+        from pkscreener.classes import tui
+        if tui.queue_piped_scan(userPassedArgs, f"{launcher} {scannerOptionQuoted}"):
+            OutputControls().printOutput(f"{colorText.GREEN}  [+] Running the piped scanners in this window...{colorText.END}")
+            return (False, None, None, None, None)
         OutputControls().printOutput(
             f"{colorText.GREEN}Launching PKScreener with piped scanners. "
             f"If it does not launch, please try with the following:{colorText.END}\n"
@@ -453,6 +458,28 @@ def handle_mdilf_menus(
     else:
         ConsoleUtility.PKConsoleTools.clearScreen(clearAlways=True, forceTop=True)
         return (True, listStockCodes, None, None)
+
+
+def _is_interactive_session(userPassedArgs) -> bool:
+    """True when a person is at the console: no -a default answer, and not a bot/monitor/system launch."""
+    return (
+        userPassedArgs is not None
+        and userPassedArgs.answerdefault is None
+        and not userPassedArgs.systemlaunched
+        and not userPassedArgs.monitor
+        and not userPassedArgs.telegram
+    )
+
+
+def _let_child_prompt_when_interactive(command: str, userPassedArgs) -> str:
+    """
+    Predefined scanner commands are stored with a baked-in ``-a y``, which makes the
+    launched PKScreener skip every "Press <Enter>" and menu prompt. When the user
+    started this session without ``-a``, remove it so the child waits for them too.
+    """
+    if not _is_interactive_session(userPassedArgs):
+        return command
+    return re.sub(r"\s-a\s+y\b", "", command, flags=re.IGNORECASE)
 
 
 def _get_launcher() -> str:
@@ -784,7 +811,7 @@ def _handle_predefined_option_1_4(
     
     # Build launcher command
     launcher = _get_launcher()
-    scannerOptionQuoted = scannerOption.replace("'", '"')
+    scannerOptionQuoted = _let_child_prompt_when_interactive(scannerOption.replace("'", '"'), userPassedArgs)
     
     if listStockCodes is not None and len(listStockCodes) > 0:
         scannerOptionQuoted = scannerOptionQuoted.replace(":12:", ":0:")
@@ -829,6 +856,12 @@ def _handle_predefined_option_1_4(
     if userPassedArgs.monitor and "-e -o" in scannerOptionQuoted:
         scannerOptionQuoted = scannerOptionQuoted.replace("-e -o", "-m")
     
+    from pkscreener.classes import tui
+    if tui.queue_piped_scan(userPassedArgs, f"{launcher} {scannerOptionQuoted}"):
+        # Multi-window UI: the CLI loop runs this chain in this process, so progress, live results and
+        # final results appear in their windows like any other scan.
+        OutputControls().printOutput(f"{colorText.GREEN}  [+] Running the piped scanners in this window...{colorText.END}")
+        return (True, None, listStockCodes)
     OutputControls().printOutput(
         f"{colorText.GREEN}Launching PKScreener with piped scanners.{colorText.END}\n"
         f"{colorText.FAIL}{launcher} {scannerOptionQuoted}{requestingUser}{enableLog}"

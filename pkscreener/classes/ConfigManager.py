@@ -55,6 +55,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.alwaysHiddenDisplayColumns = ",52Wk-L,RSI,22-Pd,Consol.,Pattern,CCI"
         self.consolidationPercentage = 10
         self.otpInterval = 120
+        self.prodScansTriggerTime = "27"  # HH:MM IST at which the bot triggers the prod scans workflow
         self.telegramImageFormat = "JPEG"
         self.telegramImageCompressionRatio = 0.6
         self.telegramImageQualityPercentage = 10
@@ -66,7 +67,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.barometerwindowwidth = 1920
         self.barometerwindowheight = 1080
 
-        self.volumeRatio = 2.5
+        self.volumeRatio = 25
         self.minLTP = 20.0
         self.maxLTP = 50000
         self.period = "1y"
@@ -77,6 +78,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.cupAndHandle_20EMARetestOrMomentum = True
         self.stageTwo = False
         self.useEMA = False
+        self.strictMode = False
         self.showunknowntrends = True
         self.enablePortfolioCalculations = False
         self.logsEnabled = False
@@ -116,6 +118,15 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.enableAdditionalVCPEMAFilters = False
         self.enableAdditionalTrendFilters = False
         self.enableUsageAnalytics = True
+        # Bot alert subscriptions (SUBSCRIPTION_ENABLED=1) are in test mode: only the bot's
+        # OWNER_USER sees them. Set subscriptionsOwnerOnly = n to open them to every user.
+        self.subscriptionsOwnerOnly = False
+        # Database behind the bot's users/subscriptions: "turso" (remote, default) or "sqlite"
+        # (our own SQLite file, synced with the actions-data-download branch).
+        self.dbProvider = "turso"
+        # Scans the alert monitor runs for All_Scans_* subscribers, comma separated scan ids such as
+        # "P_1_1_12,X_12_9_2.5". Empty = every predefined piped scan on index 12.
+        self.allScansCatalog = ""
         # This determines how many days apart the backtest calculations are run.
         # For example, for weekly backtest calculations, set this to 5 (5 days = 1 week)
         # For fortnightly, set this to 10 and so on (10 trading sessions = 2 weeks)
@@ -138,6 +149,24 @@ class tools(SingletonMixin, metaclass=SingletonType):
             self.periods.extend(self.maxBacktestWindow)
         MarketHours().setMarketOpenHourMinute(self.marketOpen)
         MarketHours().setMarketCloseHourMinute(self.marketClose)
+
+    @staticmethod
+    def parseTriggerTime(value, default="09:27"):
+        """Validate an HH:MM string; return it normalised as HH:MM, or default if invalid."""
+        try:
+            hour, minute = str(value).strip().split(":")
+            hour, minute = int(hour), int(minute)
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return f"{hour:02d}:{minute:02d}"
+        except (ValueError, AttributeError):
+            pass
+        return default
+
+    @property
+    def prodScansTriggerHourMinute(self):
+        """(hour, minute) tuple in IST for the prod scans workflow trigger."""
+        hour, minute = self.parseTriggerTime(self.prodScansTriggerTime).split(":")
+        return int(hour), int(minute)
 
     @property
     def candleDurationInt(self):
@@ -268,6 +297,9 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "atrtrailingstopvolumeconfirmation", "y" if self.atrTrailingStopVolumeConfirmation else "n")
             parser.set("config", "enablePortfolioCalculations", "y" if self.enablePortfolioCalculations else "n")
             parser.set("config", "enableUsageAnalytics", "y" if self.enableUsageAnalytics else "n")
+            parser.set("config", "subscriptionsOwnerOnly", "y" if self.subscriptionsOwnerOnly else "n")
+            parser.set("config", "dbProvider", str(self.dbProvider))
+            parser.set("config", "allScansCatalog", str(self.allScansCatalog))
             parser.set("config", "generalTimeout", str(self.generalTimeout))
             parser.set("config", "logsEnabled", "y" if (self.logsEnabled or "PKDevTools_Default_Log_Level" in os.environ.keys()) else "n")
             parser.set("config", "longTimeout", str(self.longTimeout))
@@ -284,6 +316,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "onlyStageTwoStocks", "y" if self.stageTwo else "n")
             parser.set("config", "otp", str(self.otp) if self.otp is not None and len(self.otp) >=1 else "")
             parser.set("config", "otpInterval", str(self.otpInterval))
+            parser.set("config", "prodScansTriggerTime", str(self.prodScansTriggerTime))
             parser.set("config", "period", self.period)
             parser.set("config", "pinnedMonitorSleepIntervalSeconds", str(self.pinnedMonitorSleepIntervalSeconds))
             parser.set("config", "showPastStrategyData", "y" if self.showPastStrategyData else "n")
@@ -313,7 +346,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("filters", "minimumVolume", str(self.minVolume))
             parser.set("filters", "minPrice", str(self.minLTP))
             parser.set("filters", "volumeRatio", str(self.volumeRatio))
-
+            parser.set("filters", "strictmode", "y" if self.strictMode else "n")
             try:
                 fp = open("pkscreener.ini", "w")
                 parser.write(fp)
@@ -612,6 +645,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("config", "onlyStageTwoStocks", str(self.stageTwoPrompt))
                 parser.set("config", "otp", str(self.otp) if self.otp is not None and len(self.otp) >=1 else "")
                 parser.set("config", "otpInterval", str(self.otpInterval))
+                parser.set("config", "prodScansTriggerTime", str(self.prodScansTriggerTime))
                 if self.period:
                     endPeriod = str(self.period)[-1].lower()
                     endPeriod = "d" if endPeriod not in ["d","o","y","x"] else ""
@@ -643,6 +677,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 parser.set("filters", "minimumVolume", str(self.minVolume))
                 parser.set("filters", "minPrice", str(self.minLTP))
                 parser.set("filters", "volumeRatio", str(self.volumeRatio))
+                parser.set("filters", "strictmode", str(self.strictMode))
 
             except Exception as e: # pragma: no cover
                 default_logger().debug(e,exc_info=True)
@@ -698,6 +733,14 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 self.pinnedMonitorSleepIntervalSeconds = int(parser.get("config", "pinnedMonitorSleepIntervalSeconds"))
                 self.minLTP = float(parser.get("filters", "minprice"))
                 self.maxLTP = float(parser.get("filters", "maxprice"))
+                try:
+                    self.strictMode = (
+                            True
+                            if "y" in str(parser.get("filters", "strictmode")).lower()
+                            else False
+                        )
+                except:
+                    self.strictMode = False
                 self.volumeRatio = float(parser.get("filters", "volumeRatio"))
                 self.consolidationPercentage = float(
                     parser.get("filters", "consolidationPercentage")
@@ -766,6 +809,10 @@ class tools(SingletonMixin, metaclass=SingletonType):
                 )
                 self.atrTrailingStopEMAPeriod = int(parser.get("config", "atrtrailingstopemaperiod"))
                 self.otpInterval = int(parser.get("config", "otpInterval"))
+                # Optional key: use a fallback so older ini files are not reset to defaults
+                self.prodScansTriggerTime = self.parseTriggerTime(
+                    parser.get("config", "prodScansTriggerTime", fallback="09:27")
+                )
                 self.atrTrailingStopPeriod = int(parser.get("config", "atrtrailingstopperiod"))
                 self.atrTrailingStopSensitivity = float(parser.get("config", "atrtrailingstopsensitivity"))
                 self.atrTrailingStopConsecutiveConfirmationBars = int(parser.get("config", "atrtrailingstopconsecutiveconfirmationbars"))
@@ -801,6 +848,11 @@ class tools(SingletonMixin, metaclass=SingletonType):
                     if "y" not in str(parser.get("config", "enableUsageAnalytics")).lower()
                     else True
                 )
+                self.subscriptionsOwnerOnly = (
+                    "n" not in str(parser.get("config", "subscriptionsOwnerOnly", fallback="y")).strip().lower()
+                )
+                self.dbProvider = str(parser.get("config", "dbProvider", fallback="turso")).strip().lower() or "turso"
+                self.allScansCatalog = str(parser.get("config", "allScansCatalog", fallback="")).strip()
                 self.longTimeout = float(parser.get("config", "longTimeout"))
                 self.maxdisplayresults = int(parser.get("config", "maxdisplayresults"))
                 self.maxNetworkRetryCount = int(parser.get("config", "maxNetworkRetryCount"))

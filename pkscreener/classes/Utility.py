@@ -100,7 +100,8 @@ def marketStatus(instrument_id=256265, prefix=""):
         instrument_data = all_data.get(str(instrument_id))
         
         if not instrument_data:
-            return f"Error: No data found for instrument ID: {instrument_id}"
+            default_logger().debug(f"Error: No data found for instrument ID: {instrument_id}")
+            raise Exception(f"No data found for instrument ID: {instrument_id}")
         
         # Extract required fields
         trading_symbol = instrument_data.get('trading_symbol', 'N/A')
@@ -132,7 +133,7 @@ def marketStatus(instrument_id=256265, prefix=""):
         result = f"{prefix}{' | ' if len(prefix) > 0 else ''}{trading_symbol} ({close_price} | {percent_formatted} | {date_formatted} | {time_formatted})"
         return result if len(prefix) > 0 else marketStatus(instrument_id=265, prefix=result)
     except Exception as e:
-        return "N/A"
+        return f"{prefix}{' | ' if len(prefix) > 0 else ''}"
 
 art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
 
@@ -417,7 +418,24 @@ class tools:
     
     def getMaxColumnWidths(df):
         columnWidths = [None]
-        addnlColumnWidths = [40 if (x in ["Trend(22Prds)"] or "-Pd" in x) else (20 if (x in ["Pattern"]) else ((25 if (x in ["MA-Signal"]) else (11 if "ScanOption" in x else (90 if "ScanDescription" in x else None))))) for x in df.columns]
+        addnlColumnWidths = [
+            40
+            if (str(x).startswith("Trend(") or "-Pd" in str(x))
+            else (
+                20
+                if x == "Pattern"
+                else (
+                    25
+                    if x == "MA-Signal"
+                    else (
+                        11
+                        if "ScanOption" in str(x)
+                        else 90 if "ScanDescription" in str(x) else None
+                    )
+                )
+            )
+            for x in df.columns
+        ]
         columnWidths.extend(addnlColumnWidths)
         columnWidths = columnWidths[:-1]
         return columnWidths

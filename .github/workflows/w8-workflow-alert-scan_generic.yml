@@ -247,13 +247,13 @@ jobs:
       id: exe-cache
       uses: actions/cache@v4
       with:
-        path: ${{ steps.exe-names.outputs.compressed_name }}
-        # This exact key won't match (because it has run_id), so it falls back to restore-keys
+        # Cache the raw binary: actions/cache already zstd-compresses, so a
+        # gzip layer only added ~25s per run and no size benefit.
+        path: ${{ steps.exe-names.outputs.binary_name }}
+        # Exact key only. A restore-keys fallback would restore an OLD
+        # release's binary (~800MB, ~5s), report cache-hit=false and then
+        # download the right one anyway.
         key: exe-${{ runner.os }}-${{ steps.releaseurlsetter.outputs.VERSION }}
-        # These restore-keys WILL be used as fallbacks
-        restore-keys: |
-          exe-${{ runner.os }}-${{ steps.releaseurlsetter.outputs.VERSION }}
-          exe-${{ runner.os }}-
             
     # - name: Log executable cache restore status
     #   shell: bash
@@ -365,62 +365,30 @@ jobs:
     # ============================================================================
     # DECOMPRESS EXECUTABLE FOR USE (if cached)
     # ============================================================================
-    - name: Decompress executable from cache (Ubuntu)
+    - name: Prepare cached executable (Ubuntu)
       if: (steps.exe-cache.outputs.cache-hit == 'true') && startsWith(runner.os, 'Linux') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
       shell: bash
       run: |
         BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
-        COMPRESSED_NAME="${{ steps.exe-names.outputs.compressed_name }}"
-        
-        echo "📦 Decompressing cached executable..."
-        
-        # Check if compressed file exists
-        if [ ! -f "$COMPRESSED_NAME" ]; then
-          echo "ERROR: Compressed file not found: $COMPRESSED_NAME"
-          exit 1
-        fi
-        
-        # Decompress
-        gunzip -c "$COMPRESSED_NAME" > "$BINARY_NAME"
-        chmod +x "$BINARY_NAME"
-        
-        # Verify decompressed file
         if [ ! -f "$BINARY_NAME" ]; then
-          echo "ERROR: Failed to decompress executable"
+          echo "ERROR: Cached executable not found: $BINARY_NAME"
           exit 1
         fi
-        
+        chmod +x "$BINARY_NAME"
         FILE_SIZE=$(stat -c%s "$BINARY_NAME")
-        echo "✅ Decompressed executable size: $FILE_SIZE bytes"
-        echo "✅ Executable ready at: $BINARY_NAME"
+        echo "✅ Executable restored from cache: $FILE_SIZE bytes"
 
-    - name: Decompress executable from cache (Windows)
+    - name: Prepare cached executable (Windows)
       if: (steps.exe-cache.outputs.cache-hit == 'true') && startsWith(runner.os, 'Windows') && steps.check-tensorflow.outputs.requires_tensorflow != 'true'
       shell: bash
       run: |
         BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
-        COMPRESSED_NAME="${{ steps.exe-names.outputs.compressed_name }}"
-        
-        echo "📦 Decompressing cached executable..."
-        
-        # Check if compressed file exists
-        if [ ! -f "$COMPRESSED_NAME" ]; then
-          echo "ERROR: Compressed file not found: $COMPRESSED_NAME"
-          exit 1
-        fi
-        
-        # Decompress
-        gunzip -c "$COMPRESSED_NAME" > "$BINARY_NAME"
-        
-        # Verify decompressed file
         if [ ! -f "$BINARY_NAME" ]; then
-          echo "ERROR: Failed to decompress executable"
+          echo "ERROR: Cached executable not found: $BINARY_NAME"
           exit 1
         fi
-        
         FILE_SIZE=$(stat -c%s "$BINARY_NAME")
-        echo "✅ Decompressed executable size: $FILE_SIZE bytes"
-        echo "✅ Executable ready at: $BINARY_NAME"
+        echo "✅ Executable restored from cache: $FILE_SIZE bytes"
 
     # ============================================================================
     # VALIDATE EXECUTABLE INTEGRITY
@@ -532,6 +500,9 @@ jobs:
     - name: Create virtual environment (if needed)
       if: steps.venv-cache.outputs.cache-hit != 'true' && steps.check-tensorflow.outputs.requires_tensorflow == 'true'
       run: |
+        rm -rf .venv
+        # The venv module ships with the interpreter installed by actions/setup-python.
+        # (apt has no "python-venv" package; on Debian/Ubuntu it is "python3-venv".)
         python -m venv .venv
 
     # Activate virtual environment for all subsequent Python steps
@@ -546,7 +517,7 @@ jobs:
     - name: Upgrade pip
       if: steps.check-tensorflow.outputs.requires_tensorflow == 'true'
       run: |
-        python -m pip install --upgrade pip
+        python3.12 -m pip install --upgrade pip
 
     - name: Install TA-Lib for Windows
       if: ${{ inputs.installtalib != 'N' && startsWith(runner.os, 'Windows') }}
@@ -709,14 +680,14 @@ jobs:
         KPWD: ${{ secrets.KPWD }}
         KTOTP: ${{ secrets.KTOTP }}
         DB_TYPE: "local"
-        DB_TICKS: ${{ secrets.DB_TICKS }}
+        DB_TICKS: ${{ vars.DB_TICKS || '0' }}
         TBTOKEN: ${{ secrets.TBTOKEN }}
         BBTOKEN: ${{ secrets.BBTOKEN }}
         Tel_API_ID: ${{ secrets.Tel_API_ID }}
         Tel_API_Hash: ${{ secrets.Tel_API_Hash }}
         Tel_Phone_Number: ${{ secrets.Tel_Phone_Number }}
         TEL_SESSION_DATA: ${{ secrets.TEL_SESSION_DATA }}
-        SUBSCRIPTION_ENABLED: ${{ secrets.SUBSCRIPTION_ENABLED }}
+        SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
       run: |
         # Quote all values to handle spaces properly
         cat > .env.dev << EOF
@@ -806,6 +777,8 @@ jobs:
         GSHEET_SERVICE_ACCOUNT_DEV: ${{secrets.GSHEET_SERVICE_ACCOUNT_DEV}}
         GSHEET_VIEWONLY_LINK: ${{secrets.GSHEET_VIEWONLY_LINK}}
         ALERT_TRIGGER: ${{ inputs.alertTrigger || 'N' }}
+        # timeit: 1
+        # PK_DEBUG_ALL: 1
         # PKDevTools_Default_Log_Level: 10
         # PK_LOG_LEVEL: 10
         # PK_DEBUG_FILES: 'PKAnalytics.py,subscriber.py'
@@ -816,13 +789,8 @@ jobs:
         /home/runner/work/PKScreener/PKScreener/pkscreenercli_x64.bin -l ${{ inputs.params }}
         ${{ inputs.postrun }}
         # cat /home/runner/work/PKScreener/PKScreener/results/Data/pkscreener-logs.txt
-        BINARY_NAME="${{ steps.exe-names.outputs.binary_name }}"
-        COMPRESSED_NAME="${{ steps.exe-names.outputs.compressed_name }}"
-        # Compress to save storage (700+ MB -> ~200 MB)
-        echo "🗜️ Compressing executable..."
-        gzip -c "$BINARY_NAME" > "$COMPRESSED_NAME"
-        pwd
-        ls -l
+        # No gzip step here: it took ~24s per run on an ~850MB binary and
+        # actions/cache already compresses what it stores.
 
     - name: Run Scan on Ubuntu from source with TensorFlow (if required)
       shell: bash

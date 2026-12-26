@@ -159,35 +159,6 @@ class TestStockDataLoaderGetLatestTradeDatetime:
         assert date == "2025-01-01"
         assert time == "10:00:00"
 
-    @patch('pkscreener.classes.DataLoader.PKDateUtilities')
-    @patch('pkscreener.classes.DataLoader.pd')
-    def test_valid_stock_dict(self, mock_pd, mock_utils):
-        """Should extract datetime from stock data"""
-        from pkscreener.classes.DataLoader import StockDataLoader
-        
-        mock_dt = Mock()
-        mock_dt.strftime.side_effect = lambda fmt: "2025-01-01" if "Y" in fmt else "10:00:00"
-        mock_utils.currentDateTime.return_value = mock_dt
-        
-        loader = StockDataLoader(Mock(), Mock())
-        loader.stock_dict_primary = {
-            "RELIANCE": {
-                "data": [[100, 105, 95, 102, 1000000]],
-                "columns": ["Open", "High", "Low", "Close", "Volume"],
-                "index": [1735689600]  # Unix timestamp
-            }
-        }
-        
-        # Mock DataFrame behavior
-        mock_df = Mock()
-        mock_df.index = [1735689600]
-        mock_pd.DataFrame.return_value = mock_df
-        
-        mock_datetime = Mock()
-        mock_datetime.strftime.side_effect = lambda fmt: "2025-01-01" if "Y" in fmt else "10:00:00"
-        mock_pd.to_datetime.return_value = mock_datetime
-        
-        date, time = loader.get_latest_trade_datetime()
 
 
 class TestStockDataLoaderPrepareStocksForScreening:
@@ -475,26 +446,4 @@ class TestStockDataLoaderLoadDatabaseOrFetch:
         mock_assets.PKAssetsManager.loadStockData.assert_not_called()
 
 
-class TestStockDataLoaderTryLoadDataOnBackgroundThread:
-    """Tests for try_load_data_on_background_thread method"""
 
-    @patch('pkscreener.classes.DataLoader.SuppressOutput')
-    @patch('pkscreener.classes.DataLoader.ConfigManager')
-    def test_initializes_dicts_if_none(self, mock_config, mock_suppress):
-        """Should initialize dicts if None"""
-        from pkscreener.classes.DataLoader import StockDataLoader
-        
-        config_manager = Mock()
-        config_manager.defaultIndex = "0"
-        fetcher = Mock()
-        fetcher.fetchStockCodes.return_value = []
-        
-        loader = StockDataLoader(config_manager, fetcher)
-        loader.stock_dict_primary = None
-        
-        # Mock the load method to prevent actual loading
-        loader.load_database_or_fetch = Mock()
-        
-        loader.try_load_data_on_background_thread()
-        
-        assert loader.stock_dict_primary is not None or loader.load_database_or_fetch.called

@@ -152,13 +152,13 @@ jobs:
             platform_id: manylinux_x86_64
             manylinux_image: manylinux2014
 
-          - os: macos-15
-            python: 312
-            platform_id: macosx_x86_64
+          # - os: macos-15
+          #   python: 312
+          #   platform_id: macosx_x86_64
 
-          - os: macos-14
-            python: 312
-            platform_id: macosx_arm64
+          # - os: macos-14
+          #   python: 312
+          #   platform_id: macosx_arm64
 
     steps:
       - name: Checkout PKScreener
@@ -361,14 +361,14 @@ jobs:
           KPWD: ${{ secrets.KPWD }}
           KTOTP: ${{ secrets.KTOTP }}
           DB_TYPE: "local"
-          DB_TICKS: ${{ secrets.DB_TICKS }}
+          DB_TICKS: ${{ vars.DB_TICKS || '0' }}
           TBTOKEN: ${{ secrets.TBTOKEN }}
           BBTOKEN: ${{ secrets.BBTOKEN }}
           Tel_API_ID: ${{ secrets.Tel_API_ID }}
           Tel_API_Hash: ${{ secrets.Tel_API_Hash }}
           Tel_Phone_Number: ${{ secrets.Tel_Phone_Number }}
           TEL_SESSION_DATA: ${{ secrets.TEL_SESSION_DATA }}
-          SUBSCRIPTION_ENABLED: ${{ secrets.SUBSCRIPTION_ENABLED }}
+          SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
         run: |
           # Quote all values to handle spaces properly
           cat > .env.dev << EOF

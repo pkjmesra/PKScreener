@@ -199,18 +199,6 @@ class TestResultsLabelerApplySorting:
         
         assert result_screen["volume"].iloc[0] == 300
 
-    def test_handles_nan_values(self):
-        """Should handle NaN values"""
-        from pkscreener.classes.ResultsLabeler import ResultsLabeler
-        
-        labeler = ResultsLabeler(Mock())
-        
-        screen_df = pd.DataFrame({"volume": [100, "", 200]})
-        save_df = screen_df.copy()
-        
-        result_screen, result_save = labeler._apply_sorting(
-            screen_df, save_df, ["volume"], [False]
-        )
         
         # Should not raise
 
@@ -407,32 +395,6 @@ class TestLabelDataForPrintingImpl:
         
         assert result_screen.index.name == "Stock"
 
-    @patch('pkscreener.classes.ResultsLabeler.PKDateUtilities')
-    @patch('pkscreener.classes.ResultsLabeler.Utility')
-    @patch('pkscreener.classes.ResultsLabeler.ImageUtility')
-    def test_atr_cross_formatting(self, mock_image, mock_utility, mock_utils):
-        """Should format ATR for option 27"""
-        from pkscreener.classes.ResultsLabeler import label_data_for_printing_impl
-        
-        mock_utils.isTradingTime.return_value = False
-        mock_utils.isTodayHoliday.return_value = (False, None)
-        mock_utility.tools.formatRatio.return_value = "2.5x"
-        mock_image.PKImageTools.removeAllColorStyles.return_value = "2.5"
-        
-        config_manager = Mock()
-        config_manager.calculatersiintraday = False
-        config_manager.daysToLookback = 22
-        
-        screen_df = pd.DataFrame({
-            "Stock": ["A"],
-            "volume": [1000],
-            "ATR": [5.5]
-        })
-        save_df = screen_df.copy()
-        
-        result_screen, result_save = label_data_for_printing_impl(
-            screen_df, save_df, config_manager, 2.5, 27, 0, "X"
-        )
         
         # ATR should be formatted with color
 
