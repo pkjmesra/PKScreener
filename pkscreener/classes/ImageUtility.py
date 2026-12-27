@@ -45,7 +45,8 @@ from PKDevTools.classes.log import default_logger
 from PKDevTools.classes.PKDateUtilities import PKDateUtilities
 
 from pkscreener.classes import Utility, ConfigManager
-from pkscreener.classes.Utility import artText, marketStatus
+from pkscreener.classes.Utility import marketStatus
+from pkscreener.classes.ArtTexts import getArtText
 import pkscreener.classes.Fetcher as Fetcher
 
 
@@ -449,7 +450,7 @@ class PKImageTools:
         
         # Get text dimensions
         arttext_width, arttext_height = PKImageTools.getsize_multiline(
-            font=artfont, srcText=artText + f"{marketStatus()}"
+            font=artfont, srcText=getArtText(force=True) + f"{marketStatus()}"
         )
         label_width, label_height = PKImageTools.getsize_multiline(font=stdfont, srcText=label)
         table_width, table_height = PKImageTools.getsize_multiline(
@@ -517,7 +518,7 @@ class PKImageTools:
         # Draw artwork header
         draw.text(
             (startColValue, rowPixelRunValue),
-            artText + f"{PKImageTools.removeAllColorStyles(marketStatus())}",
+            getArtText(force=True) + f"{PKImageTools.removeAllColorStyles(marketStatus())}",
             font=artfont, fill=artColor
         )
         rowPixelRunValue += dimensions['arttext_height'] + 1

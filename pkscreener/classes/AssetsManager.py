@@ -2321,38 +2321,8 @@ class PKAssetsManager:
             # After market hours: update today's data to market close time (15:30) if it has early morning timestamps
             # After loading stockData, before applying fresh ticks
             if stockDict and len(stockDict) > 0:
-                # Log sample of current data dates BEFORE applying ticks
-                default_logger().debug("=" * 60)
-                default_logger().debug("BEFORE applying fresh ticks - Sample stock dates:")
-                sample_count = 0
-                for stock in list(stockDict.keys())[:10]:
-                    stock_data = stockDict.get(stock)
-                    if stock_data is not None and isinstance(stock_data, dict) and 'index' in stock_data.keys() and stock_data['index']:
-                        last_idx = str(stock_data['index'][-1])[:10] if stock_data['index'] else "N/A"
-                        row_count = len(stock_data.get('data', []))
-                        default_logger().debug(f"  {stock}: last_date={last_idx}, rows={row_count}")
-                        sample_count += 1
-                    if sample_count >= 5:
-                        break
-                default_logger().debug("=" * 60)
-                
                 # Apply fresh ticks
                 stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
-                
-                # Log sample of current data dates AFTER applying ticks
-                default_logger().debug("=" * 60)
-                default_logger().debug("AFTER applying fresh ticks - Sample stock dates:")
-                sample_count = 0
-                for stock in list(stockDict.keys())[:10]:
-                    stock_data = stockDict.get(stock)
-                    if stock_data is not None and isinstance(stock_data, dict) and 'index' in stock_data.keys() and stock_data['index']:
-                        last_idx = str(stock_data['index'][-1]) if stock_data['index'] else "N/A"
-                        row_count = len(stock_data.get('data', []))
-                        default_logger().debug(f"  {stock}: last_date={last_idx}, rows={row_count}")
-                        sample_count += 1
-                    if sample_count >= 5:
-                        break
-                default_logger().debug("=" * 60)
             if stockDict and len(stockDict) > 0:                
                 # Save updated stockDict back to PKL file if we're in downloadOnly mode or GitHub Actions
                 # This ensures PKL files committed to actions-data-download branch contain the latest tick data

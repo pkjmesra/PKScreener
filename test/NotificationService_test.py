@@ -338,9 +338,9 @@ class TestNotificationServiceSendMediaGroup:
         service = NotificationService()
         service.media_group_dict = {}
         
-        service._send_media_group("message", "caption", "12345")
+        service._send_media_group("message", "caption", "12345")   # must not raise, and must not log chatter
         
-        mock_logger.return_value.debug.assert_called()
+        mock_logger.return_value.debug.assert_not_called()
 
 
 

@@ -107,6 +107,22 @@ def begin_final(defer=False):
 
 
 @contextmanager
+def keep_final_results():
+    """Multi-window UI: clear the Final Results window once, then let every scan's result tables (and the
+    final summary) of the ``with`` block pile up in it instead of replacing the previous scan's."""
+    ui = get_ui()
+    if ui is None or not ui.active:
+        yield
+        return
+    ui.emit("clear", "final")
+    ui.keep_final = True
+    try:
+        yield
+    finally:
+        ui.keep_final = False
+
+
+@contextmanager
 def report(title=""):
     """Informational output (help, configuration, update check ...): shown full width in the Final
     Results window under a title line, exactly where the result tables of a scan go. The prompt that

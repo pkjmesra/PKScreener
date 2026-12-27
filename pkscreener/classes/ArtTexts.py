@@ -248,7 +248,16 @@ P\/_/      \/_/      \_\_\_____\/  \/____________\/_/    \_\ /__________\/______
 """
 
 
-def getArtText(compact=False) -> str:
+def _bannerEnabled() -> bool:
+    """The ``showBanner`` config flag (default off). Imported lazily to avoid circular imports."""
+    try:
+        from pkscreener.classes import ConfigManager
+        return bool(getattr(ConfigManager.tools(), "showBanner", False))
+    except Exception:
+        return False
+
+
+def getArtText(compact=False, force=False) -> str:
     """
     Retrieve a randomly selected ASCII art banner with system information and version.
     
@@ -268,6 +277,8 @@ def getArtText(compact=False) -> str:
     
     Args:
         compact (bool): True returns the shortest art (``artText_Standard``) instead of a random one.
+        force (bool): Return the art even when the ``showBanner`` config flag is off. For output that is
+            not the console banner and must carry the brand terms (images/reports meant for sharing).
 
     Returns:
         str: A formatted string containing:
@@ -291,7 +302,12 @@ def getArtText(compact=False) -> str:
     """
     # See the terms of usage of these art texts at the top of this file
     # under comments section.
-    
+
+    # The console banner is opt-in (config showBanner, off by default): print nothing when it is off.
+    # (The start-up splash of a frozen build is separate - see splash.py - and is not affected.)
+    if not force and not _bannerEnabled():
+        return ""
+
     if compact:
         # The shortest listed art (5 rows, UPI id and flag included as-is): used while results are on
         # screen so the Final Results window gets the height. Same version/system suffix.

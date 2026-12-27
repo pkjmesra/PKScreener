@@ -48,49 +48,32 @@ except Exception:  # pragma: no cover
     except Exception:  # pragma: no cover
         pandas_ta = None
 
+def _noTaLibNotice(message):
+    """Import-time notice about a missing TA-Lib. The user-facing note is printed once, by the start-up
+    dependency check in the main process; every scan worker re-imports this module and must stay quiet,
+    so here it only goes to the log."""
+    from PKDevTools.classes.log import default_logger
+    default_logger().warning(message)
+
+
 if Imports["talib"]:
     try:
         import talib
     except Exception as e: # pragma: no cover
-        issueLink = "https://github.com/pkjmesra/PKScreener"
-        issueLink = f"\x1b[97m\x1b]8;;{issueLink}\x1b\\{issueLink}\x1b]8;;\x1b\\\x1b[0m"
-        taLink = "https://github.com/ta-lib/ta-lib-python"
-        taLink = f"\x1b[97m\x1b]8;;{taLink}\x1b\\{taLink}\x1b]8;;\x1b\\\x1b[0m"
-        OutputControls().printOutput(
-                colorText.FAIL
-                + f"  [+] 'TA-Lib' library is not installed. For best results, please install 'TA-Lib'! You may wish to follow instructions from\n  [+] {issueLink}"
-                + colorText.END
-            )
         try:
             if pandas_ta is None:
                 raise ImportError("pandas_ta_classic")
             talib = pandas_ta
-            OutputControls().printOutput(
-                colorText.FAIL
-                + f"  [+] TA-Lib is not installed. Falling back on {pandas_ta.__name__}.\n  [+] For full coverage(candle patterns), you may wish to follow instructions from\n  [+] {taLink}"
-                + colorText.END
-            )
+            _noTaLibNotice(f"TA-Lib is not installed. Falling back on {pandas_ta.__name__} (candle patterns are limited).")
         except: # pragma: no cover
-            OutputControls().printOutput(
-                colorText.FAIL
-                + f"  [+] pandas_ta_classic is not installed. Falling back on pandas_ta_classic also failed.\n  [+] For full coverage(candle patterns), you may wish to follow instructions from\n  [+] {taLink}"
-                + colorText.END
-            )
-            pass
-        pass
+            _noTaLibNotice("Neither TA-Lib nor pandas_ta_classic could be imported.")
 else:
     try:
         if pandas_ta is None:
             raise ImportError("pandas_ta_classic")
         talib = pandas_ta
-        OutputControls().printOutput(
-            colorText.FAIL
-            + f"  [+] TA-Lib is not installed. Falling back on {pandas_ta.__name__}.\n  [+] For full coverage(candle patterns), you may wish to follow instructions from\n  [+] https://github.com/ta-lib/ta-lib-python"
-            + colorText.END
-        )
-        sleep(3)
+        _noTaLibNotice(f"TA-Lib is not installed. Falling back on {pandas_ta.__name__} (candle patterns are limited).")
     except Exception:  # pragma: no cover
-        # default_logger().debug(e, exc_info=True)
         import talib
 
 

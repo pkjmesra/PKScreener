@@ -48,6 +48,7 @@ from time import sleep
 
 from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.log import default_logger
+from pkscreener.classes import tui as pktui
 from PKDevTools.classes.PKDateUtilities import PKDateUtilities
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes import Archiver
@@ -648,8 +649,12 @@ class IntradayAnalysisRunner:
             showindex=False
         ).encode("utf-8").decode(Utility.STD_ENCODING)
         
+        # Same as any scan: the cross-scan summary tables belong to the Final Results window
+        # (both calls are no-ops without the multi-window TUI).
+        pktui.begin_final()
         showBacktestResults(final_df, optionalName="Intraday_Backtest_Result_Summary", choices="Summary")
-        OutputControls().printOutput(mark_down)
+        with pktui.results_channel():
+            OutputControls().printOutput(mark_down)
         
         from PKDevTools.classes.Environment import PKEnvironment
         channel_id, _, _, _ = PKEnvironment().secrets

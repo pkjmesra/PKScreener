@@ -548,6 +548,29 @@ class OutputController:
 # LOGGER SETUP
 # =============================================================================
 
+class RepeatLogFilter(log.logging.Filter):
+    """Drop a record identical to one already logged in the last ``window`` seconds (same level, origin
+    and text): loops that re-log the same state added nothing but noise to the log and the Debug window."""
+
+    def __init__(self, window=30.0, max_tracked=512):
+        super().__init__()
+        self.window, self.max_tracked, self._seen = window, max_tracked, {}
+
+    def filter(self, record):
+        if record.levelno >= log.logging.ERROR:
+            return True                     # never swallow errors
+        now = time.monotonic()
+        try:
+            key = (record.levelno, record.pathname, record.lineno, record.getMessage())
+        except Exception:
+            return True
+        last = self._seen.get(key)
+        self._seen[key] = now
+        if len(self._seen) > self.max_tracked:
+            self._seen = {k: t for k, t in self._seen.items() if now - t < self.window}
+        return last is None or now - last >= self.window
+
+
 class LoggerSetup:
     """Handles logging configuration for the application.
     
@@ -615,6 +638,9 @@ class LoggerSetup:
             filter=None,
             selective_debug= False if "PK_DEBUG_ALL" in os.environ.keys() else True
         )
+        app_logger = log.logging.getLogger("pkscreener")
+        if not any(isinstance(f, RepeatLogFilter) for f in app_logger.filters):
+            app_logger.addFilter(RepeatLogFilter())
         debug_config_path = os.path.join(Archiver.get_user_data_dir(), "debug_config.ini")
         if os.path.exists(debug_config_path) and os.path.isfile(debug_config_path):
             manager = DebugConfigManager()
@@ -644,25 +670,15 @@ class DependencyChecker:
         displaying appropriate warnings and fallback information to the user.
         """
         if not Imports["talib"]:
-            OutputControls().printOutput(
-                colorText.FAIL + "  [+] TA-Lib is not installed. Looking for pandas_ta_classic." + colorText.END
-            )
-            sleep(1)
-            
             issue_link = "https://github.com/pkjmesra/PKScreener"
             issue_link = f"\x1b[97m\x1b]8;;{issue_link}\x1b\\{issue_link}\x1b]8;;\x1b\\\x1b[0m"
-            
             if Imports["pandas_ta_classic"]:
-                ta_link = "https://github.com/ta-lib/ta-lib-python"
-                ta_link = f"\x1b[97m\x1b]8;;{ta_link}\x1b\\{ta_link}\x1b]8;;\x1b\\\x1b[0m"
+                # One short line, no pauses: this is a note, not a question.
                 OutputControls().printOutput(
-                    colorText.GREEN +
-                    f"  [+] Found and falling back on pandas_ta_classic.\n"
-                    f"  [+] For full coverage (candle patterns), read README: {issue_link}\n"
-                    f"  [+] or follow instructions from {ta_link}" +
+                    colorText.WARN +
+                    f"  [+] TA-Lib not installed: using pandas_ta_classic (fewer candle patterns). See {issue_link}" +
                     colorText.END
                 )
-                sleep(1)
             else:
                 OutputControls().printOutput(
                     colorText.FAIL +
@@ -1028,6 +1044,10 @@ class ApplicationRunner:
             self.args.pending_monitor = False
             run_monitor_session()       # M menu of the multi-window UI: the monitor runs here, like -m
             return
+        pending_analysis = getattr(self.args, "pending_intraday", None)
+        if pending_analysis:
+            self._run_queued_intraday_analysis(pending_analysis)
+            return
         pending = getattr(self.args, "pending_piped", None)
         if not pending:
             return
@@ -1049,6 +1069,30 @@ class ApplicationRunner:
         finally:
             if after:       # e.g. the download flags of menu D, so the next menu choice is a normal one
                 after()
+
+    def _run_queued_intraday_analysis(self, options):
+        """Run the intraday analysis the interactive C menu queued, as a launch-time
+        "-o <options> --runintradayanalysis" would, then return to the interactive menu."""
+        self.args.pending_intraday = None
+        try:
+            from pkscreener import globals as pkglobals
+            for sub_menu in (pkglobals.m1, pkglobals.m2, pkglobals.m3, pkglobals.m4):
+                sub_menu.menuDict = {}      # the C menu left its own sub-menus behind; reload the X ones
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+        saved = (self.args.options, self.args.runintradayanalysis, self.args.answerdefault)
+        self.args.options = options
+        self.args.runintradayanalysis = True
+        self.args.answerdefault = "Y"       # like "-a Y" at launch: no prompt (legends, save, <Enter>) once it runs
+        try:
+            from pkscreener.classes import tui as pktui
+            with pktui.keep_final_results():    # nothing is cleared from the Final window until the summary is out
+                self._run_intraday_analysis()
+        finally:
+            self.args.options, self.args.runintradayanalysis, self.args.answerdefault = saved
+            self.args.progressstatus = None
+            self.args.pipedmenus = None
+            self.args.pipedtitle = None
 
     def _process_results(self, update_menu_hierarchy, monitor_option_org):
         """Process scan results.

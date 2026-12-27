@@ -145,7 +145,7 @@ def test_monitor_mode_stays_compact():
 
 def test_compact_art_is_the_shortest_listed_art_with_the_required_suffix():
     from pkscreener.classes import ArtTexts as A
-    compact = A.getArtText(compact=True)
+    compact = A.getArtText(compact=True, force=True)
     assert compact.startswith(A.artText_Standard) and "| v" in compact
     shortest = min(len(v.strip("\n").split("\n")) for k, v in vars(A).items() if k.startswith("artText_"))
     assert len(A.artText_Standard.strip("\n").split("\n")) == shortest

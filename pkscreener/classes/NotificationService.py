@@ -245,10 +245,6 @@ class NotificationService:
             user: User ID to send to
             mediagroup: Whether to send as media group
         """
-        default_logger().debug(
-            f"Received message:{message}, caption:{caption}, "
-            f"for user: {user} with mediagroup:{mediagroup}"
-        )
         
         # Check if we should send
         if not self._should_send_message():
@@ -371,14 +367,6 @@ class NotificationService:
             )
             message = self.media_group_dict.get("CAPTION", "-").replace('&', 'n').replace("<", "*")[:1024]
             
-            default_logger().debug(
-                f"Received updated message:{message}, caption:{caption}, "
-                f"for user: {user} with mediagroup:True"
-            )
-        else:
-            default_logger().debug(
-                f"No ATTACHMENTS in media_group_dict: {self.media_group_dict.keys()}"
-            )
         
         # Cleanup files
         for f in file_paths:
@@ -561,10 +549,6 @@ def send_message_to_telegram_channel_impl(
     if media_group_dict is None:
         media_group_dict = {}
     
-    default_logger().debug(
-        f"Received message:{message}, caption:{caption}, "
-        f"for user: {user} with mediagroup:{mediagroup}"
-    )
     
     # Check if we should send
     should_send = True
@@ -661,16 +645,6 @@ def send_message_to_telegram_channel_impl(
             )
             message = media_group_dict.get("CAPTION", "-").replace('&', 'n').replace("<", "*")[:1024]
             
-            default_logger().debug(
-                f"Received updated message:{message}, caption:{caption}, "
-                f"for user: {user} with mediagroup:True"
-            )
-        else:
-            default_logger().debug(
-                f"No ATTACHMENTS in media_group_dict: {media_group_dict.keys()}\n"
-                f"Received updated message:{message}, caption:{caption}, "
-                f"for user: {user} with mediagroup:{mediagroup}"
-            )
         
         # Cleanup files
         for f in file_paths:

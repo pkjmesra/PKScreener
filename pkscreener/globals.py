@@ -30,6 +30,7 @@ stock screening, backtesting, and result presentation.
 """
 
 # Keep module imports prior to classes
+import contextlib
 import os
 import random
 import warnings
@@ -346,6 +347,104 @@ def getHistoricalDays(numStocks, testing):
         2 if testing else configManager.backtestPeriod
     )  # if numStocks <= 2000 else 120 # (5 if iterations < 5 else (100 if iterations > 100 else iterations))
 
+_loggedPassedArgs = []
+
+class _NoProgressBar:
+    """Stands in for an alive_bar with nothing to count."""
+    def __call__(self, *a, **k):
+        pass
+    def text(self, *a, **k):
+        pass
+
+def buildIntradayAnalysisOptions(indexOption, scanSeries=None, scanChoice=None):
+    """
+    Build the "-o" options string for an intraday analysis run chosen interactively.
+
+    Args:
+        indexOption: Index chosen after menu "C".
+        scanSeries (str): None for all scans, "X" for a scanner or "P" for a predefined scan.
+        scanChoice (str|int): Menu number of the scan within the chosen series.
+
+    Returns:
+        str: "C:<index>:" (all scans), "C:<index>:<scan>:" (X series) or the predefined
+        piped option of the P-series scan (it carries its own index), or None if invalid.
+    """
+    series = None if scanSeries is None else str(scanSeries).strip().upper()
+    if series is None:
+        return f"C:{indexOption}:"
+    choice = str(scanChoice).strip()
+    if not choice.isnumeric():
+        return None
+    if series == "X":
+        return f"C:{indexOption}:{int(choice)}:" if 0 < int(choice) <= MAX_SUPPORTED_MENU_OPTION else None
+    if series == "P":
+        from pkscreener.classes.MenuOptions import PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS
+        position = int(choice)
+        if 0 < position <= len(PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS):
+            return PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS[position - 1]
+    return None
+
+def _askFromList(title, choices, default=None, prompt="  [+] Select option: "):
+    """
+    Ask for one of ``choices`` [(key, label), ...] the way every other menu does.
+
+    In the multi-window UI the list is published to the Menu panel (up/down arrows + Enter, typing a
+    key still works). In the classic console it is printed as "key > label" lines.
+    """
+    if pktui.is_active():
+        from pkscreener.classes.tui.menu_model import MenuItem
+        pktui.get_ui().publish_menu(title, [MenuItem(str(k), str(v)) for k, v in choices], default=default)
+    else:
+        OutputControls().printOutput(colorText.FAIL + f"  [+] {title}" + colorText.END)
+        for key, label in choices:
+            OutputControls().printOutput(f"      {key} > {label}")
+    answer = str(OutputControls().takeUserInput(colorText.FAIL + prompt, defaultInput=default) or default or "").strip()
+    OutputControls().printOutput(colorText.END, end="")
+    return answer
+
+def promptIntradayAnalysisScope(indexOption):
+    """
+    Interactively ask whether intraday analysis should run for all scans or one scan.
+
+    Returns:
+        str: options string for the analysis run, or None if the user backed out.
+    """
+    back = ("0", "Back")
+    for _ in range(3):
+        scope = _askFromList("Intraday Analysis: run it for", [("1", "All scans"), ("2", "A specific scan (X: or P: series)"), back], default="1")
+        if scope == "0":
+            return None
+        if scope == "1":
+            return buildIntradayAnalysisOptions(indexOption)
+        if scope == "2":
+            break
+    else:
+        return None
+    for _ in range(3):
+        series = _askFromList("Scan series", [("X", "X: Scanners"), ("P", "P: Predefined piped scanners"), back], default="X").upper()
+        if series == "0":
+            return None
+        if series not in ("X", "P"):
+            continue
+        if series == "X":
+            # The regular X scan menu for this index: published for arrow-key selection in the TUI.
+            m2.renderForMenu(selectedMenu=m1.find(str(indexOption)), skip=[], asList=False)
+            choice = OutputControls().takeUserInput(colorText.FAIL + "  [+] Select scan: ")
+            OutputControls().printOutput(colorText.END, end="")
+        else:
+            choice = _askFromList(
+                "Predefined scan",
+                [(key, level2_P_MenuDict[key].strip()) for key in PREDEFINED_SCAN_MENU_KEYS] + [back],
+                default="1", prompt="  [+] Select scan: ",
+            )
+        if str(choice).strip() == "0":
+            return None
+        options = buildIntradayAnalysisOptions(indexOption, series, choice)
+        if options is not None:
+            return options
+        OutputControls().printOutput(colorText.FAIL + "  [+] Invalid scan option. Try again." + colorText.END)
+    return None
+
 def getScannerMenuChoices(testBuild=False, downloadOnly=False, startupoptions=None, menuOption=None, indexOption=None, executeOption=None, defaultAnswer=None, user=None):
     """
     Get and process scanner menu choices from the user.
@@ -382,6 +481,16 @@ def getScannerMenuChoices(testBuild=False, downloadOnly=False, startupoptions=No
                 indexOption=indexOption,
                 executeOption=executeOption,
             )
+            if (menuOption == "C" and executeOption is None and indexOption is not None
+                    and str(indexOption).isnumeric()
+                    and userPassedArgs is not None and userPassedArgs.options is None):
+                # Interactive only: launch-time options (-o C:...) keep the existing behaviour.
+                analysisOptions = promptIntradayAnalysisScope(indexOption)
+                if analysisOptions is not None:
+                    # Not run from inside this main(): the CLI loop runs it right after main() returns,
+                    # exactly as it runs a launch-time "-o C:..." (see _run_queued_piped_scan).
+                    userPassedArgs.pending_intraday = analysisOptions
+                return menuOption, None, None, selectedChoice
             indexOption, executeOption = initPostLevel1Execution(
                 indexOption=indexOption, executeOption=executeOption
             )
@@ -1098,7 +1207,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     configManager.setConfig(ConfigManager.parser,default=True,showFileCreatedText=False)
     if not runCleanUp and userPassedArgs is not None and not userPassedArgs.systemlaunched:
         cleanupLocalResults()
-    if userPassedArgs.log:
+    if userPassedArgs.log and not _loggedPassedArgs:
+        _loggedPassedArgs.append(True)      # once per process: main() runs once per scan of a chain
         default_logger().debug(f"User Passed args: {userPassedArgs}")
     screenResults, saveResults = PKScanRunner.initDataframes()
     options, menuOption, indexOption, executeOption = getTopLevelMenuChoices(
@@ -1620,8 +1730,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         bar, spinner = Utility.tools.getProgressbarStyle()
         # Lets begin from y days ago, evaluate from that date if the selected strategy had yielded any result
         # and then keep coming to the next day (x-1) until we get to today (actualHistoricalDuration = 0)
-        OutputControls().printOutput(f"{colorText.GREEN}  [+] Adding stocks to the queue...{colorText.END}")
-        with alive_bar(actualHistoricalDuration, bar=bar, spinner=spinner) as progressbar:
+        with (alive_bar(actualHistoricalDuration, bar=bar, spinner=spinner) if actualHistoricalDuration > 0
+              else contextlib.nullcontext(_NoProgressBar())) as progressbar:   # a plain scan has no days to step through: no empty '0 in 0.0s' bar
             while actualHistoricalDuration >= 0:
                 daysInPast = PKScanRunner.getBacktestDaysForScan(userPassedArgs, backtestPeriod, menuOption, actualHistoricalDuration)
                 try:
@@ -3383,6 +3493,14 @@ def _futureResult(future, default):
         return default
 
 
+def _skipNewsOutlook():
+    """No per-scan news outlook for intraday analysis (C:) and market monitor (-m) runs."""
+    args = userPassedArgs
+    if args is None:
+        return False
+    options = str(args.options or "").upper()
+    return bool(args.runintradayanalysis or args.monitor is not None or options.startswith("C:") or "|C:" in options)
+
 def _collectNewsOutlooks(saveResults):
     """Fetch recent-news outlooks for the scan results (network bound)."""
     news_outlooks = []
@@ -3733,6 +3851,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     news_future = None
     if (
         not testing
+        and not _skipNewsOutlook()
         and screenResults is not None
         and not screenResults.empty
     ):

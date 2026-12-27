@@ -146,6 +146,7 @@ class PKTui:
         self.jit_total = 0
         self.in_final = False   # program-order flag: result tables are being printed
         self.show_help = False
+        self.keep_final = False     # analysis run: result tables accumulate in the Final window
         self.defer_results = False  # piped scan step that is not the last: its tables are not shown
         self.activity = "scan"      # what the busy controls act on: scan | login | ...
         self.cur_phase = "command"  # routing phase in program order (restored after progress blocks)
@@ -872,7 +873,7 @@ class PKTui:
         if defer:
             self.emit("phase", "command")
             return
-        if not self.monitor_mode:       # the monitor's dashboard stays on screen between scans
+        if not self.monitor_mode and not self.keep_final:   # the monitor's dashboard / an analysis run's tables stay
             self.emit("clear", "final")
         # The Final window holds only the "You chose" line and the result tables (no banner).
         self.results_mode = True    # results get the screen: top windows shrink to the banner height

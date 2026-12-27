@@ -71,11 +71,11 @@ configManager.getConfig(ConfigManager.parser)
 nseFetcher = nseStockDataFetcher()
 fetcher = Fetcher.screenerStockDataFetcher()
 
-artText = f"{getArtText()}\n"
+artText = f"{getArtText()}\n"   # getArtText is drawn into shareable images: the brand terms must stay
 
 STD_ENCODING=sys.stdout.encoding if sys.stdout is not None else 'utf-8'
 
-def marketStatus(instrument_id=256265, prefix=""):
+def marketStatus(instrument_id=256265, prefix="", forSharing=False):
     """
     Fetches market data directly from the ticks.json file and returns a formatted status string.
     
