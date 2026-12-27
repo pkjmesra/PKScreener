@@ -793,7 +793,7 @@ def editMessageText(query, editedText, reply_markup):
         reply_markup: Inline keyboard markup for the edited message
     """
     # .replace(microsecond=0).isoformat()
-    editedText = f"<b>📈 PKScreener v{VERSION}</b> <i>· {PKDateUtilities.currentDateTime().strftime('%d %b %Y, %H:%M')}</i>\n{editedText}"
+    editedText = f"<b>📈 PKScreener v{VERSION}</b> <i>· {PKDateUtilities.currentDateTime()}</i>\n{editedText}" # .strftime('%d %b %Y, %H:%M')
     if query is not None and hasattr(query, "edit_message_text"):
         query.edit_message_text(text=editedText, reply_markup=reply_markup, parse_mode="HTML")
 
