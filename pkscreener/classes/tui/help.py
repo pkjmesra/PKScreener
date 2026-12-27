@@ -37,6 +37,7 @@ HELP_SECTIONS = [
     ]),
     ("Other", [
         ("F5  or  ?", "show / hide this help (? works outside text prompts)"),
+        ("N", "while a scan runs: next tip of the walkthrough (tips also advance by themselves)"),
         ("T  (in this help)", "turn the first-run tips on / off; Help menu (H) offers the walkthrough again"),
         ("Ctrl+C", "stop the running scan / exit"),
         ("Shift+drag", "select text with the terminal's own selection (mouse mode is on)"),

@@ -180,6 +180,7 @@ class PKTui:
         self.cmd_w_user = None
         self.walk = walkthrough.Walkthrough(persist=self.persist_layout)   # first-run tips (see walkthrough.py)
         self._prompt_kind = None
+        self.walk.results_provider = lambda: self.final.snapshot()
         self.main_frac = 0.5
         self.main_user_sized = False     # the user chose the Banner|Live split: a new banner must not undo it
         self._banner_compact = False
@@ -914,6 +915,7 @@ class PKTui:
     def jit_result(self, row, n=None):
         """A stock was found: add one line to the live-results window."""
         self.jit_count = n if n is not None else self.jit_count + 1
+        self.walk.on_live_row(self.jit_count)
         self.jit.write(format_jit_row(row, self.jit_count) + "\n")
         if self.monitor_mode and self.monitor_live_hook is not None and self._last_stage():
             # live results merge into the dashboard in the Final window, at most twice a second
@@ -997,7 +999,9 @@ class PKTui:
         self._last_input = time.monotonic()
         if value is None:
             raise EOFError("PKScreener UI closed")
-        self.walk.on_answer(self._prompt_kind, value or (menu.result() if menu is not None else ""))
+        answer = value or (menu.result() if menu is not None else "")
+        label = next((i.label for i in menu.items if i.key.upper() == str(answer).upper()), None) if menu is not None else None
+        self.walk.on_answer(self._prompt_kind, answer, label)
         echo = plain.rstrip(":> ").strip()
         if echo:
             self.cmd.write(f"\x1b[90m  » {echo}: {value or '(default)'}\x1b[0m\n")
@@ -1432,7 +1436,10 @@ class PKTui:
         elif key in ("PGUP", "PGDN", "HOME", "END", "LEFT", "RIGHT"):
             self.scroll["cmd"].handle_key(key)      # scroll the static command text
         elif key.startswith("CHAR:"):
-            self._run_action(key[5:].upper())
+            if key[5:].upper() == "N":
+                self.walk.advance()             # next tip of the walkthrough
+            else:
+                self._run_action(key[5:].upper())
 
     def _run_action(self, action):
         if action == "P":
