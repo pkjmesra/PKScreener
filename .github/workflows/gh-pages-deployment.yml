@@ -65,10 +65,10 @@ jobs:
 
       - name: Publish scans page
         shell: bash
+        continue-on-error: true
         run: |
           rm -rf scans
           cp -r _main/scans scans
-          rm -rf _main
           ls -la scans
 
       - name: Set up Python 
@@ -98,6 +98,10 @@ jobs:
           rm -rf pkscreener/*.xlsx
           rm -rf pkscreener/*.ttf
           rm -rf Backtest-Reports/*_OneLine_Summary.html
+          cp -rf _main/tos.txt tos.txt
+          cp -rf _main/Disclaimer.txt Disclaimer.txt
+          rm -rf _main
+          ls -la .
 
       - name: Upload Artifact
         uses: actions/upload-pages-artifact@v3.0.1

@@ -51,6 +51,8 @@ results
 *.txt
 !pkscreener.ini
 !requirements.txt
+!Disclaimer.txt
+!tos.txt
 # Static web scan launcher published to GitHub Pages
 !scans/
 !scans/index.html
