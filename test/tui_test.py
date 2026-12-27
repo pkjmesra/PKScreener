@@ -493,6 +493,7 @@ def test_keyboard_resize_changes_the_boundaries():
     h = ui._geom["final_h"]
     ui.handle_key("MUP")                           # final focused: Up grows it
     assert ui.metrics(160, 50)["final_h"] > h
+    ui.mode = "busy"                               # the Debug/Live window can be opened only while something runs
     ui.handle_key("F3"); ui._geom = ui.metrics(160, 50)
     side = ui._geom["side_w"]
     ui.handle_key("MRIGHT")                        # side focused: Right shrinks it
@@ -549,7 +550,7 @@ def test_final_window_has_no_banner_and_results_collapse_the_top_windows(monkeyp
     assert sent == [("clear", "final"), ("phase", "command")] and written == []   # no banner in Final
     m = ui.metrics(180, 48)
     from pkscreener.classes.tui import upiqr
-    assert m["top_h"] == upiqr.size()[1] + 2 < auto and m["final_h"] > m["top_h"]   # results get the screen, QR kept
+    assert m["top_h"] == upiqr.size()[1] + 2 <= auto and m["final_h"] > m["top_h"]   # results get the screen, QR kept
     ui.banner_rows = 20
     assert ui.metrics(180, 60)["top_h"] == 22                             # exactly the banner + its two borders
     ui.begin_scan(total=5)
@@ -657,6 +658,7 @@ def test_pins_fall_back_when_the_window_is_too_small():
 def test_banner_window_fits_the_banner_and_a_user_resize_wins_over_every_later_banner():
     ui = _ui(); ui.active = True; ui.mode = "menu"; ui.side_visible = True
     ui.set_banner(BANNER)
+    ui.cmd_w_user = 48                             # the width these assertions were written for (the default is now half)
     m = ui.metrics(180, 48)
     from pkscreener.classes.tui import upiqr
     qr = upiqr.size()[0] + 1                       # the UPI QR code always sits at the right of the window

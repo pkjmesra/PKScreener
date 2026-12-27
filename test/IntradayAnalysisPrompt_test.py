@@ -102,13 +102,14 @@ def test_keep_final_results_holds_and_releases_the_flag():
     ui.emit.assert_called_once_with("clear", "final")
 
 
-def test_art_text_follows_show_banner_config_but_can_be_forced():
+def test_art_text_follows_show_banner_config():
     from pkscreener.classes import ArtTexts as A
     with patch.object(A, "_bannerEnabled", return_value=False):
         assert A.getArtText() == "" and A.getArtText(compact=True) == ""
-        assert "PKScreener@APL" in A.getArtText(force=True)      # shareable images keep the brand terms
+        forced = A.getArtText(force=True)                     # no art, just the version line
+        assert "| v" in forced and "PKScreener@APL" not in forced
     with patch.object(A, "_bannerEnabled", return_value=True):
-        assert "| v" in A.getArtText()
+        assert "| v" in A.getArtText() and "PKScreener@APL" in A.getArtText(compact=True)
 
 
 def test_repeat_log_filter_drops_identical_records_but_never_errors():
@@ -130,3 +131,26 @@ def test_talib_notice_helper_only_logs(capsys):
         P._noTaLibNotice("x")
     logger.return_value.warning.assert_called_once_with("x")
     assert capsys.readouterr().out == ""
+
+
+def test_command_window_gets_inputs_only_status_goes_to_progress():
+    from pkscreener.classes.tui.ansi_buffer import AnsiBuffer
+    from pkscreener.classes.tui.router import OutputRouter
+    bufs = {n: AnsiBuffer() for n in ("cmd", "main", "final", "jit", "logs")}
+    r = OutputRouter(bufs)
+    r.write("  [+] You chose: Scanners > Nifty\n  [+] Caching Stock Data for future use, Please Wait...\n"
+            "  [+] Found 12 Stocks in 4.2 sec\n  [+] Notes:\n  [+] 1.Trend calculation is based on x\n"
+            "  [+] 2.Reduce the console font\n  Enter the RSI range\n  » Select option: 3\n")
+    cmd = "\n".join(bufs["cmd"].snapshot())
+    main = "\n".join(bufs["main"].snapshot())
+    for text in ("You chose", "Caching", "Found 12", "Notes", "Trend calculation", "Reduce the console"):
+        assert text in main and text not in cmd
+    assert "Enter the RSI range" in cmd and "Select option: 3" in cmd
+
+
+def test_status_line_detection_is_specific():
+    from pkscreener.classes.tui.router import is_status_line
+    assert is_status_line("\x1b[91m  [+] You chose: X\x1b[0m")
+    assert not is_status_line("  1 > All scans")
+    assert not is_status_line("  [+] Select option: ")
+    assert is_status_line("  [+] 1.Trend", in_notes=True) and not is_status_line("  [+] 1.Trend")

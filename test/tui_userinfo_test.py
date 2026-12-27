@@ -131,6 +131,7 @@ def test_text_block_is_dropped_before_the_qr_when_the_window_is_narrow(monkeypat
     ui.userinfo.background = False
     monkeypatch.setattr(ui.userinfo, "_fetch", lambda uid: (1.0, ""))
     ui.set_banner(BANNER)
+    ui.cmd_w_user = 46               # the width this assertion was written for (the default is now half)
     ui.main_w_user = None            # automatic width: half of what is left of a 170 column terminal
     text = _plain(ui, w=170, h=60)
     assert text.count("\u2580") >= 27 * 14 - 10

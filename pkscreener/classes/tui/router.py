@@ -23,6 +23,25 @@ OSC_PREFIX = "\x1b]777;pk;"
 _MARK = re.compile(r"\x1b\]777;pk;([a-z]+)=([\w-]*)\x07")
 PHASE_TARGET = {"command": "cmd", "scan": "main", "final": "final"}
 
+# The Command window is for inputs only (prompts, menus, what the user typed). Status lines the app prints
+# between two prompts - what was chosen, what is being cached, how many stocks were found, notes - are
+# progress, and go to the Banner & Progress window instead.
+_STATUS = re.compile(
+    r"^\s*(?:\[\+\]\s*)?(?:"
+    r"You chose|As of .*You chose|Caching|Found\b|Pipe Results Found|Notes:?|Results saved|Saved\b|"
+    r"Scan results for|Running (?:the piped|final analysis)|Finished running|Updating candles|"
+    r"Downloaded\b|Using Period|Adding \d+ stocks|Starting (?:Stock Screening|download)|"
+    r"Automatically Using|Time taken|Total time"
+    r")", re.I)
+_NOTE_ITEM = re.compile(r"^\s*(?:\[\+\]\s*)?\d+\.\s*\S")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def is_status_line(line, in_notes=False):
+    """True for a line of progress/status text (not an input aid)."""
+    plain = _ANSI.sub("", line)
+    return bool(_STATUS.match(plain) or (in_notes and _NOTE_ITEM.match(plain)))
+
 
 def marker(kind, value=""):
     return f"{OSC_PREFIX}{kind}={value}\x07"
@@ -37,6 +56,7 @@ class OutputRouter:
         self.on_clear = on_clear
         self.phase = "command"
         self.channel = None
+        self._in_notes = False
         self.sync_seen = set()
         self._pending = ""
         self._lock = threading.RLock()
@@ -84,8 +104,17 @@ class OutputRouter:
         return self.channel or PHASE_TARGET.get(self.phase, "cmd")
 
     def _emit(self, text):
-        if text:
-            self.buffers[self.target()].write(text)
+        if not text:
+            return
+        if self.channel is None and self.phase == "command" and "main" in self.buffers:
+            for line in text.splitlines(keepends=True):
+                plain = _ANSI.sub("", line).strip()
+                status = is_status_line(line, self._in_notes)
+                if plain:
+                    self._in_notes = bool(re.match(r"^(?:\[\+\]\s*)?Notes:?", plain, re.I)) or (self._in_notes and status)
+                self.buffers["main" if status else "cmd"].write(line)
+            return
+        self.buffers[self.target()].write(text)
 
     def _apply(self, kind, value):
         if kind == "phase" and value in PHASE_TARGET:

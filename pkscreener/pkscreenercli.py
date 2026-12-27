@@ -1519,6 +1519,30 @@ def run_monitor_session():
         tui.clear_monitor_mode()
 
 
+def _classic_quick_start(a, environ=None):
+    """First ever launch in the classic console (docker, a terminal too small for the multi-window UI ...):
+    the multi-window UI shows its tips over the windows; here the same guidance is printed once as text.
+    Only for an interactive session - never for scripted/system runs."""
+    environ = os.environ if environ is None else environ
+    try:
+        scripted = ("RUNNER" in environ or getattr(a, "options", None) or getattr(a, "answerdefault", None)
+                    or any(getattr(a, f, None) for f in ("systemlaunched", "telegram", "monitor", "prodbuild",
+                                                         "testbuild", "download", "runintradayanalysis", "v")))
+        if scripted or not sys.stdin.isatty():
+            return False
+        from pkscreener.classes.tui import walkthrough
+        tips = walkthrough.Walkthrough()
+        if not tips.first_launch:
+            return False
+        for line in walkthrough.quick_start_lines():
+            OutputControls().printOutput(line)
+        tips.stop()                 # shown once; the Help menu offers it again
+        return True
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
+        return False
+
+
 def _maybe_start_tui(a):
     _splash.close()     # everything is imported: the program is ready, take the splash window down
     if not _should_use_tui(a):
@@ -1609,7 +1633,8 @@ def pkscreenercli():
         configManager.getConfig(ConfigManager.parser)
         
         # Multi-panel UI starts before the very first prompt (ToS, login, menus)
-        _maybe_start_tui(args)
+        if _maybe_start_tui(args) is None:
+            _classic_quick_start(args)
         
         # Validate TOS acceptance
         from pkscreener.classes.cli.PKCliRunner import CliConfigManager
@@ -1650,7 +1675,6 @@ def pkscreenercli():
             if _tui.is_active():
                 _tui.get_ui().logs_enabled = True
                 _tui.get_ui().side_mode = "logs"
-                _tui.get_ui().side_visible = True       # asked for explicitly (-l / config): show the Debug window
             if not args.prodbuild and args.answerdefault is None:
                 try:
                     OutputControls().takeUserInput("Press <Enter> to continue...")

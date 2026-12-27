@@ -1,5 +1,6 @@
 """Remembered window sizes, the compact results banner and the silent analytics collectors.
 No network, no real config/disk (tmp files only), no terminal."""
+from unittest.mock import patch
 import io
 import json
 import threading
@@ -75,18 +76,49 @@ def test_a_user_resize_freezes_every_window_size_for_the_session():
     assert (g["top_h"], g["cmd_w"], g["main_w"]) == (m["top_h"], m["cmd_w"], m["main_w"])
 
 
-def test_debug_live_window_is_hidden_at_launch_toggled_by_the_user_and_remembered(tmp_path):
+def test_debug_live_window_is_hidden_at_launch_opened_only_while_busy_and_never_remembered(tmp_path):
     path = tmp_path / "l.json"
     ui = _ui(path)
     assert not ui.side_shown() and "side" not in ui._windows()
     assert ui._geometry()["side_w"] == 0                 # its room goes to Banner/Progress
-    ui.activity = "scan"
-    ui._run_action("D")                                  # Show/Hide from the busy controls
+    ui.mode = "menu"
+    ui.set_side_visible(True)
+    assert not ui.side_shown()                           # nothing to watch at a prompt: refused
+    ui.mode = "busy"; ui.activity = "scan"
+    ui._run_action("D")                                  # Show from the busy controls
     assert ui.side_shown() and "side" in ui._windows()
-    assert layout_prefs.load(str(path))["side_visible"] is True
-    assert _ui(path).side_shown()                        # respected on the next launch
-    ui._run_action("D")
-    assert not _ui(path).side_shown()
+    assert "side_visible" not in layout_prefs.load(str(path))
+    assert not _ui(path).side_shown()                    # hidden again at the next launch
+    ui.focus = "side"; ui.side_mode = "jit"
+    ui.handle_key("ENTER")                               # Enter in the focused window flips Live <-> Debug
+    assert ui.side_mode == "logs"
+    ui.handle_key("ENTER")
+    assert ui.side_mode == "jit"
+
+
+def test_the_window_stays_open_until_the_next_prompt_then_closes():
+    ui = _ui(persist=False); ui.active = True
+    ui.mode = "busy"; ui.set_side_visible(True)
+    ui.begin_final()                                     # results are being printed: still open
+    assert ui.side_shown()
+    ui.pending_menu = None
+    import threading
+    t = threading.Thread(target=lambda: ui.input("  [+] Select option: "), daemon=True); t.start()
+    import time
+    deadline = time.time() + 5
+    while ui.mode not in ("text", "menu") and time.time() < deadline:     # input() first waits for the output sync
+        time.sleep(0.02)
+    assert not ui.side_shown()                           # the next prompt closed it
+    ui._answers.put("x"); t.join(2)
+
+
+def test_default_layout_gives_the_input_window_half_the_width_and_30_percent_height():
+    ui = _ui(persist=False); ui.mode = "menu"
+    m = ui.metrics(200, 60)
+    assert m["cmd_w"] == 100
+    assert m["top_h"] == max(6, int(60 * 0.30)) or m["top_h"] >= 18      # a tall QR may raise, never lower, it
+    ui.cmd_w_user = 70                                   # what the user last chose wins
+    assert ui.metrics(200, 60)["cmd_w"] == 70
 
 
 def test_the_command_window_is_wide_enough_for_every_menu_option():
@@ -145,7 +177,8 @@ def test_monitor_mode_stays_compact():
 
 def test_compact_art_is_the_shortest_listed_art_with_the_required_suffix():
     from pkscreener.classes import ArtTexts as A
-    compact = A.getArtText(compact=True, force=True)
+    with patch.object(A, "_bannerEnabled", return_value=True):
+        compact = A.getArtText(compact=True)
     assert compact.startswith(A.artText_Standard) and "| v" in compact
     shortest = min(len(v.strip("\n").split("\n")) for k, v in vars(A).items() if k.startswith("artText_"))
     assert len(A.artText_Standard.strip("\n").split("\n")) == shortest

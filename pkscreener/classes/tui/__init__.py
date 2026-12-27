@@ -322,3 +322,13 @@ def run_in_windows(command, title="", activity="monitor"):
     if ui is None or not ui.active:
         return None
     return ui.run_in_windows(command, title, activity)
+
+
+def restart_walkthrough():
+    """Help menu: walk through the tips again, as on the very first launch. True when the UI shows them."""
+    ui = get_ui()
+    if ui is None or not ui.active:
+        return False
+    ui.walk.restart()
+    ui.mark_dirty()
+    return True

@@ -726,6 +726,23 @@ def showSendConfigInfo(defaultAnswer=None, user=None):
     if defaultAnswer is None:
         input("Press any key to continue...")
 
+def offerWalkthrough():
+    """Help menu: let the user choose a walkthrough again; it then behaves as on the very first launch."""
+    answer = _askFromList(
+        "Would you like a walkthrough of how to use the app?",
+        [("Y", "Yes, walk me through it again"), ("N", "No, thanks")], default="N",
+    ).upper()
+    if answer != "Y":
+        return False
+    from pkscreener.classes.tui import walkthrough
+    if pktui.restart_walkthrough():
+        OutputControls().printOutput(f"{colorText.GREEN}  [+] Tips will guide you step by step from the main menu.{colorText.END}")
+    else:                       # classic console: the same guidance as plain text
+        walkthrough.Walkthrough().restart()
+        for line in walkthrough.quick_start_lines():
+            OutputControls().printOutput(line)
+    return True
+
 def showSendHelpInfo(defaultAnswer=None, user=None):
     """
     Show help information and optionally send to Telegram.
@@ -742,6 +759,8 @@ def showSendHelpInfo(defaultAnswer=None, user=None):
     if user is not None:
         for dumpCard in TelegramUI.pre_dump_cards("About PKScreener", "ℹ️", ImageUtility.PKImageTools.removeAllColorStyles(helpData)):
             sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)
+    if defaultAnswer is None and user is None:
+        offerWalkthrough()
     if defaultAnswer is None:
         input("Press any key to continue...")
 

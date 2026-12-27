@@ -316,8 +316,9 @@ class Overlay:
 
     STYLE = "bold black on bright_yellow"
 
-    def __init__(self, base, lines, x, y):
+    def __init__(self, base, lines, x, y, style=None):
         self.base, self.lines, self.x, self.y = base, lines, x, y
+        self.style = style or self.STYLE
 
     def __rich_console__(self, console, options):
         from rich.style import Style
@@ -331,7 +332,7 @@ class Overlay:
         bw = inner + 4
         x = max(0, min(self.x, width - bw))
         y = self.y if self.y + len(box) <= len(rows) else max(0, self.y - len(box) - 1)
-        style = Style.parse(self.STYLE)
+        style = Style.parse(self.style)
         for i, text in enumerate(box):
             r = y + i
             if 0 <= r < len(rows):
