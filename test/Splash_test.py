@@ -110,3 +110,39 @@ def test_pyi_splash_is_never_imported_without_the_bootloader_variable(monkeypatc
     monkeypatch.setitem(sys.modules, "pyi_splash", boom)
     splash.update_text("x")
     assert splash.close() is False
+
+
+def test_build_workflow_builds_onefile_and_zipped_onedir_for_windows_and_linux_with_macos_commented_out():
+    import os
+    import yaml
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".github", "workflows", "w1-workflow-build-matrix.yml")
+    text = open(path, encoding="utf-8").read()
+    job = yaml.safe_load(text)["jobs"]["Build"]
+    entries = job["strategy"]["matrix"]["include"]
+    assert {e["TARGET"] for e in entries} == {"Windows", "Linux"}                    # macOS stays commented out
+    assert all(e["ONEDIR_ZIP"].endswith("_onedir.zip") and "ONEDIR_BIN" in e for e in entries)
+    assert all("PK_MODE_FLAGS" in e["CMD_BUILD"] and "--onefile" not in e["CMD_BUILD"] for e in entries)
+    steps = "\n".join(s.get("name", "") for s in job["steps"])
+    assert "(one file)" in steps and "(one directory)" in steps and "Generate the splash image" in steps
+    assert "# - os: macos" in text and "#     pyinstaller $PK_MODE_FLAGS" in text
+
+
+def test_user_guide_is_generated_from_the_menus_and_covers_every_platform_and_piped_scans(tmp_path):
+    import importlib.util
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location("make_user_guide", os.path.join(root, "scripts", "make_user_guide.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = mod.main(str(tmp_path / "USER_GUIDE.txt"))
+    text = open(out, encoding="utf-8").read()
+    from pkscreener.classes.MenuOptions import PREDEFINED_SCAN_MENU_VALUES, level2_X_MenuDict
+    for needle in ("WINDOWS 10 / 11", "LINUX", "macOS", "pkscreenercli.exe", "chmod +x", "xattr", "Piped scans: what they are",
+                   "X:12:9:2.5:>|X:0:31:>|X:0:27:", "Sideways", "Time column", "Deal markers", "NOT INVESTMENT ADVICE"):
+        assert needle in text, needle
+    assert all(name.split("(")[0].strip()[:20] in text for key, name in level2_X_MenuDict.items() if key not in ("M", "Z"))
+    assert len(PREDEFINED_SCAN_MENU_VALUES) >= 30 and PREDEFINED_SCAN_MENU_VALUES[2].split("-o ")[-1].strip("'") in text
+    committed = os.path.join(root, "docs", "USER_GUIDE.txt")
+    assert open(committed, encoding="utf-8").read() == text, "docs/USER_GUIDE.txt is stale: run scripts/make_user_guide.py"
+    wf = open(os.path.join(root, ".github", "workflows", "w1-workflow-build-matrix.yml"), encoding="utf-8").read()
+    assert "make_user_guide.py dist_onedir/pkscreenercli/USER_GUIDE.txt" in wf

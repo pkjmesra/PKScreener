@@ -115,8 +115,10 @@ jobs:
             TARGET: Windows
             CMD_BUILD: |
               $splash = @(python3 scripts/pyi_splash_args.py | Where-Object { $_ -and $_.Trim() })
+              # PK_MODE_FLAGS (set per build step) picks the one-file or the one-directory layout; every other flag is shared
+              $modeArgs = @($env:PK_MODE_FLAGS -split '\s+' | Where-Object { $_ })
               python3 scripts/gen_version_file.py $env:PK_VERSION version_info.txt
-              pyinstaller --onefile `
+              pyinstaller @modeArgs `
                 --noupx `
                 --hidden-import imageio `
                 --hidden-import imageio.v2 `
@@ -197,12 +199,14 @@ jobs:
               exit $?
             OUT_PATH: .\dist\pkscreenercli.exe
             FILE_NAME: pkscreenercli.exe
+            ONEDIR_ZIP: pkscreenercli_windows_x64_onedir.zip
+            ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli.exe
           
           - os: ubuntu-latest
             platform_id: manylinux_x86_64
             TARGET: Linux
             CMD_BUILD: |
-              pyinstaller --onefile \
+              pyinstaller $PK_MODE_FLAGS \
                 --noupx \
                 --hidden-import imageio \
                 --hidden-import imageio.v2 \
@@ -259,8 +263,10 @@ jobs:
                 --collect-all tensorflow.keras \
                 $(python3 scripts/pyi_splash_args.py) \
                 pkscreener/pkscreenercli.py
-              mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
-              chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
+              if [ "$PK_BUILD_MODE" = "onefile" ]; then
+                mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
+                chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
+              fi
             DEP_BUILD: |
               cd .github/dependencies/
               pwd
@@ -280,12 +286,14 @@ jobs:
               exit $?
             OUT_PATH: /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
             FILE_NAME: pkscreenercli_x64.bin
+            ONEDIR_ZIP: pkscreenercli_linux_x64_onedir.zip
+            ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli
 
           - os: ubuntu-24.04-arm
             platform_id: manylinux_arm64
             TARGET: Linux
             CMD_BUILD: |
-              pyinstaller --onefile \
+              pyinstaller $PK_MODE_FLAGS \
                 --noupx \
                 --hidden-import imageio \
                 --hidden-import imageio.v2 \
@@ -342,8 +350,10 @@ jobs:
                 --collect-all tensorflow.keras \
                 $(python3 scripts/pyi_splash_args.py) \
                 pkscreener/pkscreenercli.py
-              mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
-              chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
+              if [ "$PK_BUILD_MODE" = "onefile" ]; then
+                mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
+                chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
+              fi
             DEP_BUILD: |
               cd .github/dependencies/
               pwd
@@ -363,12 +373,14 @@ jobs:
               exit $?
             OUT_PATH: /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
             FILE_NAME: pkscreenercli_arm64.bin
+            ONEDIR_ZIP: pkscreenercli_linux_arm64_onedir.zip
+            ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli
 
           # - os: macos-latest
           #   platform_id: macosx_arm64
           #   TARGET: MacOS
           #   CMD_BUILD: |
-          #     pyinstaller --onefile \
+          #     pyinstaller $PK_MODE_FLAGS \
           #       --hidden-import imageio \
           #       --hidden-import imageio.v2 \
           #       --hidden-import imageio.plugins \
@@ -418,7 +430,9 @@ jobs:
           #       --hidden-import libsql \
           #       --collect-all libsql \
           #       pkscreener/pkscreenercli.py
-          #     mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
+          #     if [ "$PK_BUILD_MODE" = "onefile" ]; then
+          #       mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
+          #     fi
           #   DEP_BUILD: |
           #     brew install ta-lib
           #     brew upgrade ta-lib
@@ -439,12 +453,14 @@ jobs:
           #     exit $?
           #   OUT_PATH: /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
           #   FILE_NAME: pkscreenercli_arm64.run
+          #   ONEDIR_ZIP: pkscreenercli_macos_arm64_onedir.zip
+          #   ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli
           
           # - os: macos-15
           #   platform_id: macosx_x86_64
           #   TARGET: MacOS
           #   CMD_BUILD: |
-          #     pyinstaller --onefile \
+          #     pyinstaller $PK_MODE_FLAGS \
           #       --hidden-import imageio \
           #       --hidden-import imageio.v2 \
           #       --hidden-import imageio.plugins \
@@ -495,7 +511,9 @@ jobs:
           #       --hidden-import libsql \
           #       --collect-all libsql \
           #       pkscreener/pkscreenercli.py
-          #     mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
+          #     if [ "$PK_BUILD_MODE" = "onefile" ]; then
+          #       mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
+          #     fi
           #   DEP_BUILD: |
           #     brew install ta-lib
           #     brew upgrade ta-lib
@@ -516,6 +534,8 @@ jobs:
           #     exit $?
           #   OUT_PATH: /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
           #   FILE_NAME: pkscreenercli_x64.run
+          #   ONEDIR_ZIP: pkscreenercli_macos_x64_onedir.zip
+          #   ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli
     steps:
       - uses: actions/checkout@v4
         with:
@@ -627,17 +647,56 @@ jobs:
         shell: bash
         run: ${{ matrix.DEP_BUILD }}
 
-      - name: Build for ${{ matrix.TARGET }}
+      # screenshots/splash.png is generated here (it is git-ignored by *.png) from the tracked screenshots/logo.png;
+      # scripts/pyi_splash_args.py silently builds WITHOUT a splash when the image is missing.
+      - name: Generate the splash image
+        shell: bash
+        run: |
+          python3 scripts/make_splash.py
+          ls -la screenshots/splash.png
+          echo "splash --splash argument: [$(python3 scripts/pyi_splash_args.py)]"
+
+      - name: Build for ${{ matrix.TARGET }} (one file)
         run: ${{ matrix.CMD_BUILD }}
         env:
           TF_ENABLE_ONEDNN_OPTS : 0
           PK_VERSION: ${{ steps.vars.outputs.THIS_VERSION }}
+          PK_BUILD_MODE: onefile
+          PK_MODE_FLAGS: --onefile
+
+      # Same flags, one-directory layout: starts faster (nothing to unpack) and keeps the native splash. Zipped below.
+      - name: Build for ${{ matrix.TARGET }} (one directory)
+        run: ${{ matrix.CMD_BUILD }}
+        env:
+          TF_ENABLE_ONEDNN_OPTS : 0
+          PK_VERSION: ${{ steps.vars.outputs.THIS_VERSION }}
+          PK_BUILD_MODE: onedir
+          PK_MODE_FLAGS: --onedir --distpath dist_onedir --workpath build_onedir
+
+      - name: Zip the one-directory build for ${{ matrix.TARGET }}
+        shell: bash
+        run: |
+          # The user guide travels inside the zip (generated from the app's own menus; the committed copy is the fallback)
+          python3 scripts/make_user_guide.py dist_onedir/pkscreenercli/USER_GUIDE.txt || cp docs/USER_GUIDE.txt dist_onedir/pkscreenercli/USER_GUIDE.txt
+          cp README.md LICENSE Disclaimer.txt dist_onedir/pkscreenercli/ || true
+          python3 -c "import shutil; print(shutil.make_archive('dist/${{ matrix.ONEDIR_ZIP }}'[:-4], 'zip', root_dir='dist_onedir', base_dir='pkscreenercli'))"
+          ls -la dist/
 
       - name: Test Built Binary for ${{ matrix.TARGET }}
         shell: bash
         timeout-minutes: 2
         continue-on-error: true
         run: ${{ matrix.TEST_BUILD }}
+        env:
+          RUNNER : 1
+
+      - name: Test Built one-directory Binary for ${{ matrix.TARGET }}
+        shell: bash
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          ./${{ matrix.ONEDIR_BIN }} --testbuild
+          exit $?
         env:
           RUNNER : 1
 
@@ -712,6 +771,25 @@ jobs:
           overwrite: true
           prerelease: false
           make_latest: true
+
+      - name: Save zipped one-directory build as Artifact
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          name: ${{ matrix.ONEDIR_ZIP }}
+          path: dist/${{ matrix.ONEDIR_ZIP }}
+
+      - name: Upload zipped one-directory build to Release
+        uses: svenstaro/upload-release-action@v2
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/${{ matrix.ONEDIR_ZIP }}
+          asset_name: ${{ matrix.ONEDIR_ZIP }}
+          tag: ${{ steps.vars.outputs.THIS_VERSION }}
+          overwrite: true
 
       - name: Upload Sigstore bundle to Release
         uses: svenstaro/upload-release-action@v2
