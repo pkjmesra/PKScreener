@@ -244,7 +244,7 @@ class PKTui:
     def can_show_side(self):
         """The Debug/Live window can be opened only while the app is busy (a scan or load is running, or its
         results are being printed); at a prompt there is nothing to watch, so it stays hidden."""
-        return self.mode == "busy"
+        return self.mode == "busy" or not self.monitor_mode
 
     def set_side_visible(self, visible):
         """Show/hide the Debug/Live window. Opening it is refused at a prompt; the choice is per session
@@ -1652,7 +1652,7 @@ class PKTui:
         root["final"].update(self._panel(ScrollView(self.final, self.scroll["final"],
                                          (lambda ls: [[]]) if self.monitor_mode else final_pins,
                                          blink=self.blink_state, on_layout=self._final_layout_seen),
-                                         f"[b]{final_title}[/b] [grey62]F4[/]", "final", self.scroll["final"].describe()))
+                                         f"[b]{final_title}[/b] [grey62]F4[/] [grey62]UPI: PKScreener@APL[/]", "final", self.scroll["final"].describe()))
         root["footer"].update(Text(self._hints(), style="grey62", no_wrap=True, overflow="ellipsis"))
         return root
 

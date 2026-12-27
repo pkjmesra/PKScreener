@@ -82,8 +82,10 @@ def _enable_windows_vt(stream):
 
 def render(version="", ansi=True):
     """The console splash as text (pure function; also what the tests look at)."""
+    if not _bannerEnabled():
+        return ""
     green, dim, off = ("\x1b[92m", "\x1b[90m", "\x1b[0m") if ansi else ("", "", "")
-    head = f"{green}{LOGO}{off}" if _bannerEnabled() else ""
+    head = f"{green}{LOGO}{off}"
     ver = f"  v{version}" if version else ""
     return (f"\n{head}\n{green}{TAGLINE}{off}{dim}{ver}{off}\n"
             f"{dim}Starting PKScreener ... loading the screener engine, data tools and menus ...{off}\n")

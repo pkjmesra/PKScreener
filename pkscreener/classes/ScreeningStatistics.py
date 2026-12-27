@@ -7311,6 +7311,7 @@ class ScreeningStatistics:
         assert isinstance(df, pd.DataFrame)
         data = df.copy()
         data = data[::-1]  # Reverse the dataframe so that its the oldest date first for technical indicator calculations
+        data = data.rename(columns=str.lower)
         # Discard rows with dates later than the calculated cutoff
         if recentDaysToDiscard > 0:
             cutoff_date_str = PKDateUtilities.nthPastTradingDateStringFromFutureDate(recentDaysToDiscard)
