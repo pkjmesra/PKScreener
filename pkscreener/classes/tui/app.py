@@ -174,6 +174,8 @@ class PKTui:
         self.main_user_sized = False     # the user chose the Banner|Live split: a new banner must not undo it
         self._banner_compact = False
         self._input_seen = set()
+        self.side_visible = bool(logs_enabled)   # Debug/Live window: hidden at launch unless the user's setting (or -l) says otherwise
+        self._seen = {}                  # window -> (visible raw lines, hscroll): what is on screen (tooltips)
         if self.persist_layout:
             self._load_layout()
         self._drag = None
@@ -220,7 +222,22 @@ class PKTui:
 
     @top_h_user.setter
     def top_h_user(self, value):
-        self._top_h["results" if self.results_mode else "scan"] = value
+        """The user resized: that height holds for scans, menus and results alike for the rest of the session
+        (the windows never jump again when results arrive)."""
+        self._top_h["results"] = self._top_h["scan"] = value
+
+    def side_shown(self):
+        """The Debug Logs / Live Results window is on screen (never in the monitor, whose Final window shows both)."""
+        return bool(self.side_visible and not self.monitor_mode)
+
+    def set_side_visible(self, visible):
+        """Show/hide the Debug/Live window and remember it as the user's setting."""
+        self.side_visible = bool(visible)
+        if not self.side_visible and self.focus == "side":
+            self.focus = "cmd"
+        self._geom = None
+        self.save_layout()
+        self.mark_dirty()
 
     def _load_layout(self):
         saved = layout_prefs.load(self._layout_path)
@@ -228,9 +245,11 @@ class PKTui:
         if "main_frac" in saved:
             self.main_frac, self.main_user_sized = saved["main_frac"], True
         self._top_h = {"scan": saved.get("top_h_scan"), "results": saved.get("top_h_results")}
+        if "side_visible" in saved:
+            self.side_visible = saved["side_visible"]
 
     def layout_snapshot(self):
-        return {"cmd_w": self.cmd_w_user, "main_frac": self.main_frac if self.main_user_sized else None,
+        return {"side_visible": self.side_visible, "cmd_w": self.cmd_w_user, "main_frac": self.main_frac if self.main_user_sized else None,
                 "top_h_scan": self._top_h["scan"], "top_h_results": self._top_h["results"]}
 
     def save_layout(self):
@@ -978,6 +997,7 @@ class PKTui:
         # A login has no worker processes to freeze, so only a scan can be paused.
         pause = [("P", f"Resume {what}" if self.paused else f"Pause {what}")] if what == "scan" else []
         return pause + [("S", f"Stop {what}  (same as Ctrl+C)"),
+                ("D", "Debug/Live window: " + ("Hide" if self.side_shown() else "Show")),
                 ("L", "Side window: " + ("Live results" if self.show_logs else "Debug logs")),
                 ("Tab", "Focus next window"),
                 ("F5", "All navigation keys")]
@@ -1044,6 +1064,8 @@ class PKTui:
                 self.focus = WINDOWS[int(key[1]) - 1]
                 if self.focus == "side" and self.monitor_mode:
                     self.focus = "final"            # the live results live in the Final window now
+                elif self.focus == "side" and not self.side_visible:
+                    self.set_side_visible(True)     # F3 asks for it: show it (and remember)
             elif key in ("TAB", "BACKTAB"):
                 self._cycle_focus(-1 if key == "BACKTAB" else 1)
             elif key == "CTRL_L":
@@ -1061,10 +1083,14 @@ class PKTui:
         self.mark_dirty()
 
     def _toggle_side(self):
+        """Ctrl+L: show the Debug/Live window when hidden, else switch it between Debug Logs and Live Results."""
+        if not self.side_shown() and not self.monitor_mode:
+            self.set_side_visible(True)
+            return
         self.side_mode = "jit" if self.side_mode == "logs" else "logs"
 
     def _windows(self):
-        return tuple(w for w in WINDOWS if not (self.monitor_mode and w == "side"))
+        return tuple(w for w in WINDOWS if not (w == "side" and not self.side_shown()))
 
     def _cycle_focus(self, step):
         order = self._windows()
@@ -1109,9 +1135,22 @@ class PKTui:
             self._geom = self.metrics(size.width if size else 160, size.height if size else 48)
         return self._geom
 
+    def _freeze(self, m):
+        """The user takes over the layout: from now on nothing resizes by itself (a menu, a scan or arriving results
+        no longer change the window sizes), only the user's later resizes do."""
+        if self.cmd_w_user is None:
+            self.cmd_w_user = m["cmd_w"]
+        if not self.main_user_sized and self.side_shown():
+            self.main_frac = min(0.85, max(0.15, m["main_w"] / max(1, m["main_w"] + m["side_w"])))
+            self.main_user_sized = True
+            self.main_w_user = None
+        if self.top_h_user is None:
+            self.top_h_user = m["top_h"]
+
     def _grow(self, window, dw, dh):
         """Make ``window`` wider/narrower (dw) and taller/shorter (dh) by one step."""
         m = dict(self._geometry())
+        self._freeze(m)
         step_w, step_h = 4, 2
         rest = m["main_w"] + m["side_w"]
         if dw:
@@ -1141,7 +1180,7 @@ class PKTui:
     def window_at(self, x, y):
         m = self._geometry()
         if 3 <= y < 3 + m["top_h"]:
-            return "cmd" if x < m["cmd_w"] else ("main" if (x < m["cmd_w"] + m["main_w"] or self.monitor_mode) else "side")
+            return "cmd" if x < m["cmd_w"] else ("main" if (x < m["cmd_w"] + m["main_w"] or not self.side_shown()) else "side")
         if 3 + m["top_h"] <= y < 3 + m["top_h"] + m["final_h"]:
             return "final"
         return None
@@ -1164,6 +1203,10 @@ class PKTui:
         if b & 64:                                            # wheel
             win = self.window_at(x, y)
             base = b & 67
+            if win == "cmd" and self.mode == "menu" and self.menu is not None and base in (64, 65) and not b & 4 \
+                    and len(self.menu.items) > 1:
+                self.menu.index = min(max(0, self.menu.index + (1 if base == 65 else -1)), len(self.menu.items) - 1)
+                return                                        # the option list scrolls: the highlight follows the wheel
             if win and base in (64, 65, 66, 67):
                 st = self._scroll_for(win)
                 horizontal = base in (66, 67) or bool(b & 4)  # shift+wheel scrolls sideways
@@ -1182,7 +1225,7 @@ class PKTui:
         if b & 3 == 0:                                        # left press
             if in_top and x in (m["cmd_w"] - 1, m["cmd_w"]):
                 self._drag = "v1"
-            elif in_top and x in (m["cmd_w"] + m["main_w"] - 1, m["cmd_w"] + m["main_w"]):
+            elif in_top and self.side_shown() and x in (m["cmd_w"] + m["main_w"] - 1, m["cmd_w"] + m["main_w"]):
                 self._drag = "v2"
             elif y in (3 + m["top_h"] - 1, 3 + m["top_h"]):
                 self._drag = "h"
@@ -1193,7 +1236,7 @@ class PKTui:
                     self.focus = win
                 elif win:
                     self.focus = win
-                if win == "final":
+                if win in self._seen:
                     self._hover(x, y)       # a click explains a scan code too: consoles that do not report plain
                                             # pointer moves (hover) still get the tooltip
 
@@ -1217,15 +1260,20 @@ class PKTui:
         self.mark_dirty()
 
     def _hover(self, x, y):
-        """Rest the pointer on a scan code (P_1_1_12, X_12_9 ...) in the Final window: say what it means."""
+        """Rest the pointer on a scan code (P_1_1_12, X_12_9 ...) or a notation (Sideways, (B)(1M), Ⓑ, BO: ...) in the
+        Progress, Debug/Live or Final window: say what it means."""
         tip = None
         try:
-            if self.window_at(x, y) == "final":
+            win = self.window_at(x, y)
+            if win in self._seen:
                 m = self._geometry()
-                row = y - (3 + m["top_h"]) - 1                # inside the border
-                if 0 <= row < len(self._final_visible):
-                    plain = strip_ansi(self._final_visible[row])
-                    col = x - 2 + self._final_hscroll
+                visible, hscroll = self._seen[win]
+                top = 3 if win != "final" else 3 + m["top_h"]
+                left = {"main": m["cmd_w"], "side": m["cmd_w"] + m["main_w"]}.get(win, 0)
+                row = y - top - 1                             # inside the border
+                if 0 <= row < len(visible):
+                    plain = strip_ansi(visible[row])
+                    col = x - left - 2 + hscroll
                     code = scandesc.code_at(plain, col)
                     text = scandesc.describe(code) if code else None
                     if text:
@@ -1235,12 +1283,17 @@ class PKTui:
                         if found:
                             title, text, span = found
                             tip = {"key": (title, row, span[0]), "lines": [title] + wrap_tooltip(text), "x": x + 1, "y": y + 1}
+                        else:   # a coloured table cell (a symbol in red / white ...): say what the colour means
+                            shade = glossary.color_entry(visible, row, col)
+                            if shade:
+                                tip = {"key": (shade[0], row, col), "lines": [shade[0]] + wrap_tooltip(shade[1]), "x": x + 1, "y": y + 1}
         except Exception:
             tip = None
         self._set_tooltip(tip)
 
     def _drag_to(self, x, y):
         m = self._geometry()
+        self._freeze(m)
         size = self._console.size if self._console else None
         width = size.width if size else 160
         if self._drag == "v1":
@@ -1333,8 +1386,12 @@ class PKTui:
             self._interrupted = True
             self.paused = False
             self.on_stop()
+        elif action == "D":
+            self.set_side_visible(not self.side_visible)
         elif action == "L":
-            self._toggle_side()
+            self.side_mode = "jit" if self.side_mode == "logs" else "logs"
+            if not self.side_visible:
+                self.set_side_visible(True)
         elif action == "TAB":
             self._cycle_focus(1)
         elif action == "F5":
@@ -1402,18 +1459,29 @@ class PKTui:
         final_h = body - top_h
         cmd_w = self.cmd_w_user
         if cmd_w is None:
-            cmd_w = 30 if self.mode in ("busy", "hold") else min(54, max(40, int(width * 0.27)))
+            if self.mode in ("busy", "hold"):
+                cmd_w = 30
+            else:                                           # wide enough for every menu option (border + padding = 4)
+                cmd_w = max(self._menu_cols() + 4, min(54, max(40, int(width * 0.27))))
         cmd_w = min(max(22, cmd_w), max(22, width - 44))
         rest = width - cmd_w
-        if self.monitor_mode:
-            main_w = rest                                   # no Live Results window: its room goes to the banner/progress
+        if not self.side_shown():
+            main_w = rest                                   # no Debug/Live window: its room goes to the banner/progress
         elif self.main_w_user:
             main_w = self.main_w_user + self._info_cols()   # the banner, the QR and the text block beside it
         else:
             main_w = int(rest * self.main_frac)
-        main_w = rest if self.monitor_mode else min(max(20, main_w), rest - 20)
+        main_w = rest if not self.side_shown() else min(max(20, main_w), rest - 20)
         return {"top_h": top_h, "final_h": final_h, "cmd_w": cmd_w, "main_w": main_w, "side_w": rest - main_w,
                 "final_cols": max(20, width - 4), "final_rows": max(5, final_h - 2)}
+
+    def _menu_cols(self):
+        """Columns the option list of the menu on screen needs (0 when there is none)."""
+        menu = self.menu if self.mode == "menu" else None
+        if menu is None or not menu.items:
+            return 0
+        keyw = max(len(i.key) for i in menu.items)
+        return max(keyw + len(i.label) + 7 for i in menu.items)
 
     def _info_cols(self):
         """Columns the UPI/user/plan/alerts text block needs beside the QR code (0 without a QR)."""
@@ -1435,6 +1503,7 @@ class PKTui:
 
     def _final_layout_seen(self, visible, hscroll):
         self._final_visible, self._final_hscroll = visible, hscroll
+        self._seen["final"] = (visible, hscroll)
 
     def _panel(self, content, title, name, subtitle=""):
         focused = self.focus == name
@@ -1469,7 +1538,7 @@ class PKTui:
         root["header"].update(Panel(header, border_style="grey42", padding=(0, 0)))
 
         top = root["top"]
-        if self.monitor_mode:
+        if not self.side_shown():
             top.split_row(Layout(name="cmd", size=m["cmd_w"]), Layout(name="main"))
         else:
             top.split_row(Layout(name="cmd", size=m["cmd_w"]), Layout(name="main", size=m["main_w"]), Layout(name="side"))
@@ -1478,7 +1547,8 @@ class PKTui:
                                       self.scroll["cmd"].describe() if self.mode in ("menu", "text") else ""))
         main_view = ScrollView(self.main, self.scroll["main"],
                                lambda ls: main_pins(ls, self.banner_text),
-                               min_body=0 if (self.results_mode and not self.monitor_mode) else 2)
+                               min_body=0 if (self.results_mode and not self.monitor_mode) else 2,
+                               on_layout=lambda v, h: self._seen.__setitem__("main", (v, h)))
         qr_w, qr_h = upiqr.size()
         from pkscreener.classes import VERSION
         main_title = f"[b]PKScreener Progress v{escape(str(VERSION))}[/b] [grey62]F2[/]"
@@ -1497,9 +1567,10 @@ class PKTui:
         side = self.side_name()
         side_title = ("Debug Logs" if side == "logs"
                       else f"Live Results ({self.jit_count} found)")
-        if not self.monitor_mode:
+        if self.side_shown():
             top["side"].update(self._panel(ScrollView(getattr(self, side), self.scroll[side],
-                                                      jit_pins if side == "jit" else None),
+                                                      jit_pins if side == "jit" else None,
+                                                      on_layout=lambda v, h: self._seen.__setitem__("side", (v, h))),
                                            f"[b]{side_title}[/b] [grey62]F3[/]", "side", self.scroll[side].describe()))
         final_title = ("Market Monitor  (live + final results)" if self.monitor_mode
                        else "Final Results")

@@ -9,6 +9,7 @@ Stored values (all optional, ``None`` = automatic):
     main_frac        share (0.15 - 0.85) of the remaining width that Banner & Progress takes
     top_h_scan       height in rows of the top windows while a scan is running / a menu is shown
     top_h_results    height in rows of the top windows while results are shown
+    side_visible     True/False: the Debug Logs / Live Results window is shown (hidden unless the user turned it on)
 """
 import json
 import os
@@ -39,6 +40,8 @@ def sanitize(raw):
             continue
         if low <= int(val) <= high:
             clean[key] = int(val)
+    if isinstance(raw.get("side_visible"), bool):
+        clean["side_visible"] = raw["side_visible"]
     frac = raw.get("main_frac")
     if not isinstance(frac, bool) and isinstance(frac, (int, float)) and 0.15 <= float(frac) <= 0.85:
         clean["main_frac"] = round(float(frac), 4)

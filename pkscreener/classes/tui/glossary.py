@@ -7,16 +7,20 @@ definition of these columns. ``entry_at(line, col)`` finds the entry under a cha
 """
 import re
 
+_TIME_TEXT = ("The date and time of the price: the LTP and every other value in that row are as of this candle (day/month/year hour:minute). "
+              "Daily data has no time of day, so such a candle shows the market close, 15:30.")
 _D = r"[|\u2502\u2503]"              # cell separators of the result tables / the monitor grid
 # (regex, title, text). A rule with a capture group points at that group (the cell value, not its separators).
 # The most specific (longest) match under the pointer wins.
 _RULES = [
     # ---- column headers
     (r"(?<![\w])Stock(?![\w])", "Stock", "NSE symbol (ticker) of the company. Red means the stock is not in stage two."),
+    (rf"(?:^|{_D})\s*(Time)\s*(?=$|{_D})", "Time", _TIME_TEXT),
+    (r"(?<![\w:/])\d{1,2}/\d{1,2}/\d{2,4}\s+\d{1,2}:\d{2}(?![\w:/])", "Time", _TIME_TEXT),
     (r"(?<![\w])LTP(?![\w@])", "LTP", "Last traded price: the latest (or closing) price. Green/red: the price rose/fell since the last session. "
      "(1.5%, 1.3%) beside it are the gains of the last 1, 2 .. sessions."),
     (r"(?<![\w])(?:%Chng|Ch%)(?![\w])", "Ch% / %Chng", "Change in price, in percent, against the previous session's close. Green: rose. Red: fell."),
-    (r"(?<![\w])52Wk-?H(?![\w])", "52WkH", "52-week high price. Its colour shows how close the price is to it (red, yellow or green)."),
+    (r"(?<![\w])52Wk-?H(?![\w])", "52WkH", "52-week high price. Its colour shows how close the price is to it (red > 10% away, yellow within 10% or green - already above 52wk high)."),
     (r"(?<![\w])52Wk-?L(?![\w])", "52WkL", "52-week low price. Its colour shows how close the price is to it."),
     (r"(?<![\w])RSI/i(?![\w])", "RSI/i", "Relative Strength Index (14 periods) as daily/intraday. 80/41 means the daily RSI is 80 and the intraday RSI is 41. "
      "Below 30 is oversold, above 80 is overbought."),
@@ -38,14 +42,14 @@ _RULES = [
     (r"(?<![\w])MCapWt%", "MCapWt%", "Market-cap weighted portfolio weight to consider investing."),
     (r"(?<![\w])MFI(?![\w:])", "MFI", "Mutual fund / institutional ownership: top 5 mutual funds and top 5 institutions, as on the last month-end (Morningstar)."),
     # ---- values
-    (r"BO:\s*[\d.]+\s*R:\s*[\d.]+", "BO / R", "BO: breakout level, the highest close of the lookback window (22 sessions by default) before today. R: resistance, the highest high of that window. A green BO means the latest close is at or above it (already broken out), red means it is yet to break out. A green R means the close is at or above R too."),
+    (r"BO:\s*[\d.]+\s*R:\s*[\d.]+", "BO / R", "BO: breakout level, the highest close of the lookback window (22 sessions by default, which is 1 month) before today. R: resistance, the highest high of that window. A green BO or R means the latest close is at or above it (already broken out [BO] or crossed resistance [R]), red means it is yet to break out of that level. A green R means the close is at or above R too."),
     (r"(?<![\w.])\d+(?:\.\d+)?x(?![\w])", "Volume ratio", "Today's volume is this many times the average daily volume of the previous 7 sessions (2.5x = 2.5 times). "
      "Green: at least your volume ratio (default 2.5x), red: lower."),
     (r"(?:[Tt]|MFI):[\u25b2\u25bc]", "Trend arrows", "T is the 200-day moving-average trend, t the 50-day one, MFI fund ownership: "
      "\u25b2 means up / rising, \u25bc down / falling."),
-    (rf"(?:^|{_D})\s*(Strong Up|Weak Up)\s*(?=$|{_D})", "Trend: up", "Strong / Weak Up: the trendline of the last sessions is rising steeply / gently. Demand is higher."),
-    (rf"(?:^|{_D})\s*(Strong Down|Weak Down)\s*(?=$|{_D})", "Trend: down", "Strong / Weak Down: the trendline of the last sessions is falling steeply / gently. Demand is lower."),
-    (rf"(?:^|{_D})\s*(Sideways)\s*(?=$|{_D})", "Trend: sideways", "Price is moving horizontally: supply and demand are nearly equal."),
+    (r"(?<![\w])(Strong Up|Weak Up)(?![\w])", "Trend: up", "Strong / Weak Up: the trendline of the last sessions is rising steeply / gently. Demand is higher."),
+    (r"(?<![\w])(Strong Down|Weak Down)(?![\w])", "Trend: down", "Strong / Weak Down: the trendline of the last sessions is falling steeply / gently. Demand is lower."),
+    (r"(?<![\w])(Sideways)(?![\w])", "Trend: sideways", "Price is moving horizontally: supply and demand are nearly equal."),
     (rf"(?:^|{_D})\s*(Bullish|Bearish|Neutral)\s*(?=$|{_D})", "MA-Signal", "Direction from the moving-average strategies: Bullish (buy bias), Bearish (sell bias), Neutral."),
     (r"Range:\s*[\d.]+%", "Consol. range", "The stock's high-to-low range, in percent, over the lookback window (22 sessions by default)."),
     (r"(?:Buy-|Sell-)?NR\d+", "NRx", "Narrow Range: the candle body (open to close) is the smallest of the last x candles, often followed by a bigger move. Buy- / Sell- says the current candle is moving up / down from it."),
@@ -64,7 +68,7 @@ _RULES = [
     (r"(?:Bull|Bear)Cross-\w+", "MA cross", "BullCross / BearCross: price (or the short average) has crossed above / below that moving average."),
     (r"\w+-(?:Support|Resist)(?![\w])", "MA support / resist", "Price is finding support at / being resisted by that moving average."),
     (r"Reversal-\[[^\]]*\](?:EMA|MA)", "MA reversal", "Price reversed at the listed moving averages (EMA or simple MA)."),
-    (r"[\u24b7\u24c1\u24c8]|\((?:B|S)\)\(\d+[MK]?\)", "Deals", "\u24b7 bulk deal, \u24c1 block deal, \u24c8 short deal. (B) bought, (S) sold; (1M) / (1K) is the quantity."),
+    (r"[\u24b7\u24c1\u24c8]|\((?:B|S)\)(?:\s*\(\d+(?:\.\d+)?[MKBL]?\))?", "Deals", "\u24b7 bulk deal, \u24c1 block deal, \u24c8 short deal. (B) bought, (S) sold; (1M) / (1K) or the number within bracket is the quantity."),
     (r"\u2b50", "Quality: high", "VCP quality score is good or excellent."),
     (r"\u26a0\ufe0f?", "Quality: acceptable", "VCP quality score is only acceptable."),
     (r"\u274c", "Quality: poor", "VCP quality score is poor."),
@@ -83,3 +87,86 @@ def entry_at(plain_line, col):
                 shown = f"{m.group(0)}: " if title == "Volume ratio" else ""
                 best = (title, shown + text, (start, end))
     return best
+
+
+# ------------------------------------------------------------------------------------------------ colours
+_SGR = re.compile(r"\x1b\[([0-9;]*)m")
+_SEP = re.compile(_D)
+_FAMILY = {1: "red", 2: "green", 3: "yellow", 4: "blue", 5: "magenta", 6: "cyan", 7: "white", 0: "black"}
+_STOCK_COLOURS = {
+    "red": "Red: the stock is NOT in stage two - its price is below twice its 52-week low and more than 25% below its 52-week high (an uptrend has not been established).",
+    "white": "White (the normal colour): the stock passes the stage-two price test - the price is at least twice the 52-week low or within 25% of the 52-week high - or there is not enough history (under 250 sessions) to judge.",
+}
+_GENERIC = {
+    "red": "Red: unfavourable - a fall, a level not reached, or a condition of the scan that is not met.",
+    "green": "Green: favourable - a rise, a level reached, or a condition of the scan that is met.",
+    "yellow": "Yellow / orange: neutral or caution - flat, or close to a threshold.",
+    "white": "White: a plain value that carries no signal.",
+    "blue": "Blue: informational (for example a value from an earlier session).",
+    "magenta": "Magenta: a highlighted value.",
+    "cyan": "Cyan: a highlighted value.",
+}
+
+
+def style_at(raw, col):
+    """(foreground family, background family) of the character at plain-text column ``col`` of a raw ANSI line; None = default."""
+    fg = bg = None
+    pos = 0
+    last = 0
+    for m in _SGR.finditer(raw):
+        pos += len(raw[last:m.start()])
+        last = m.end()
+        if pos > col:
+            break
+        params = [int(x) if x.isdigit() else 0 for x in (m.group(1).split(";") if m.group(1) else ["0"])]
+        i = 0
+        while i < len(params):
+            n = params[i]
+            if n == 0:
+                fg = bg = None
+            elif 30 <= n <= 37 or 90 <= n <= 97:
+                fg = _FAMILY.get(n % 10)
+            elif n == 39:
+                fg = None
+            elif 40 <= n <= 47 or 100 <= n <= 107:
+                bg = _FAMILY.get(n % 10)
+            elif n == 49:
+                bg = None
+            elif n in (38, 48):
+                kind = params[i + 1] if i + 1 < len(params) else 0
+                if n == 38:
+                    fg = "other"
+                else:
+                    bg = "other"
+                i += 2 if kind == 5 else 4
+            i += 1
+    return fg, bg
+
+
+def color_entry(raw_lines, row, col):
+    """(title, text) explaining the colour of the table cell under (row, plain column) - or None. Only cells of a column
+    whose header is known: ``Stock`` gets the stage-two meaning, others the general red/green/yellow/white reading."""
+    try:
+        plain = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l) for l in raw_lines]
+        line = plain[row]
+        if col < 0 or col >= len(line) or not line[col].strip() or _SEP.fullmatch(line[col]):
+            return None
+        header = next((l for l in plain if len(_SEP.findall(l)) >= 2 and re.search(r"(?<![\w])Stock(?![\w])", l)), None)
+        if header is None or line is header:
+            return None
+        idx = len(_SEP.findall(line[:col]))
+        cells = _SEP.split(header)
+        if idx >= len(cells) or not cells[idx].strip():
+            return None
+        title = cells[idx].strip()
+        fg, bg = style_at(raw_lines[row], col)
+        if fg is None and bg is None:
+            fg = "white"
+        if title == "Stock":
+            if bg == "red":
+                return "Stock colour", "White on red: this symbol is highlighted as an alert - it has just appeared or needs your attention."
+            return "Stock colour", _STOCK_COLOURS.get(fg) or _GENERIC.get(fg, f"{(fg or 'Default').title()}: no specific meaning for a symbol.")
+        text = _GENERIC.get(fg)
+        return (f"{title}: colour", text) if text else None
+    except Exception:
+        return None

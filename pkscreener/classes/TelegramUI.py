@@ -125,7 +125,7 @@ def status_line(kind: str, text: str) -> str:
 
 def donation_footer(sponsor_url: str) -> str:
     return (
-        f"💖 Help cover server costs: UPI {link('PKScreener@APL', DONATE_UPI_URL)}"
+        f"💖 Show your love! Donate: UPI {link('PKScreener@APL', DONATE_UPI_URL)}"
         f" · {link('sponsor', sponsor_url)}"
     )
 

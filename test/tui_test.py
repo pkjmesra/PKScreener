@@ -141,6 +141,8 @@ def test_focus_scroll_both_axes_and_side_toggle():
     ui.handle_key("TAB"); assert ui.focus == "main"
     ui.handle_key("BACKTAB"); assert ui.focus == "cmd"
     assert ui.side_name() == "jit"            # no debug logging -> live results
+    assert not ui.side_shown()                # the Debug/Live window starts hidden ...
+    ui.handle_key("CTRL_L"); assert ui.side_shown() and not ui.show_logs   # ... Ctrl+L shows it first
     ui.handle_key("CTRL_L"); assert ui.show_logs is True
     ui._console.print(ui.render())            # renders without error
 
@@ -615,7 +617,7 @@ def test_pins_fall_back_when_the_window_is_too_small():
 
 
 def test_banner_window_fits_the_banner_and_a_user_resize_wins_over_every_later_banner():
-    ui = _ui(); ui.active = True; ui.mode = "menu"
+    ui = _ui(); ui.active = True; ui.mode = "menu"; ui.side_visible = True
     ui.set_banner(BANNER)
     m = ui.metrics(180, 48)
     from pkscreener.classes.tui import upiqr

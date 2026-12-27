@@ -9,7 +9,10 @@ HELP_SECTIONS = [
         ("Tab / Shift+Tab", "focus the next / previous window"),
         ("Mouse click", "focus the window under the pointer"),
         ("Esc", "back to the Command window"),
-        ("Ctrl+L", "switch the third window between Debug Logs and Live Results"),
+        ("Ctrl+L", "show the Debug Logs / Live Results window (hidden at launch), then switch it between the two"),
+        ("D", "while a scan runs: show / hide the Debug/Live window (remembered for the next launch)"),
+        ("Mouse wheel", "scroll up/down in any window; Shift+wheel (or a horizontal wheel) scrolls sideways"),
+        ("Hover / click", "on a scan code, Sideways, (B)(1M), Ⓑ, BO: ... in any window: what it means"),
     ]),
     ("Command window - menus and prompts", [
         ("↑ / ↓", "move the highlight"),

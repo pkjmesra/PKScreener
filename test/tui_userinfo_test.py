@@ -126,7 +126,7 @@ def test_banner_window_shows_only_the_upi_id_when_nobody_is_logged_in(monkeypatc
 
 
 def test_text_block_is_dropped_before_the_qr_when_the_window_is_narrow(monkeypatch):
-    ui = _ui(); ui.active = True; ui.mode = "menu"
+    ui = _ui(); ui.active = True; ui.mode = "menu"; ui.side_visible = True
     monkeypatch.setattr(ui.userinfo, "_who", lambda: ("4242", "All Scans 1 Month"))
     ui.userinfo.background = False
     monkeypatch.setattr(ui.userinfo, "_fetch", lambda uid: (1.0, ""))
@@ -612,13 +612,24 @@ def test_hovering_a_scan_code_shows_a_tooltip_and_leaving_it_hides_it(monkeypatc
 
 def test_theme_black_by_default_and_readable_on_other_backgrounds():
     from pkscreener.classes.tui import theme
-    assert theme.parse_background("black") == (0, 0, 0) and theme.parse_background("white") == (255, 255, 255)
-    assert theme.parse_background("#001f3f") == (0, 31, 63) and theme.parse_background("nonsense") == (0, 0, 0)
+    # the background is always forced to black, whatever is configured
+    for name in ("black", "white", "#001f3f", "nonsense"):
+        assert theme.parse_background(name) == (0, 0, 0)
     for bg in ((0, 0, 0), (255, 255, 255), (0, 31, 63), (200, 200, 200)):
         for fg in ((255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 0, 0), (100, 100, 100), (0, 0, 255)):
             fixed = theme.ensure_contrast(fg, bg)
             assert theme.contrast(fixed, bg) >= theme.MIN_CONTRAST - 0.01
     assert theme.ensure_contrast((255, 255, 255), (0, 0, 0)) == (255, 255, 255)          # readable: untouched
+
+
+def test_themed_on_black_keeps_the_original_trade_colours():
+    from rich.style import Style
+    from pkscreener.classes.tui import theme
+    th = theme.Themed(None, theme.parse_background("white"))   # forced to black
+    for name in ("red", "green", "yellow", "bright_red", "dark_orange"):
+        st = Style(color=name)
+        assert th.adjust(st).color == st.color
+    assert th.adjust(Style(color="red", dim=True)).dim
 
 
 def test_themed_render_paints_the_background_and_fixes_unreadable_text():

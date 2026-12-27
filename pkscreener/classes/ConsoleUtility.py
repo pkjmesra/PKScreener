@@ -24,6 +24,7 @@
 """
 import os
 import platform
+import sys
 import pandas as pd
 import logging as log
 
@@ -110,9 +111,12 @@ class PKConsoleTools:
                     tui.get_ui().banner_provider = PKConsoleTools._tui_banner_provider(art_text)
                     tui.get_ui()._banner_compact = False     # a regular banner was just drawn ...
                     tui.get_ui().fit_banner_to_mode()        # ... results/monitor on screen: shrink it again
-                    with tui.channel("main"):
-                        OutputControls().printOutput(art.encode('utf-8').decode(STD_ENCODING),
-                                                     enableMultipleLineOutput=True)
+                    # One in-band write: channel switch + banner + switch back travel together, so output of
+                    # another thread can never land between them and the banner can only reach Progress.
+                    from pkscreener.classes.tui.router import marker
+                    sys.stdout.write(marker("ch", "main") + art.encode('utf-8').decode(STD_ENCODING) + "\n"
+                                     + marker("ch", ""))
+                    sys.stdout.flush()
                 except Exception as e:
                     default_logger().debug(e, exc_info=True)
             elif not final:

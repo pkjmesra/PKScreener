@@ -257,6 +257,7 @@ def enable_logs(setup=None):
     setup(should_log=True, trace=False)
     ui.logs_enabled = True
     ui.side_mode = "logs"
+    ui.set_side_visible(True)       # the user asked for it from the menu: show the window and remember that
     ui.mark_dirty()
     return True
 

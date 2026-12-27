@@ -1551,6 +1551,7 @@ def pkscreenercli():
             if _tui.is_active():
                 _tui.get_ui().logs_enabled = True
                 _tui.get_ui().side_mode = "logs"
+                _tui.get_ui().side_visible = True       # asked for explicitly (-l / config): show the Debug window
             if not args.prodbuild and args.answerdefault is None:
                 try:
                     OutputControls().takeUserInput("Press <Enter> to continue...")

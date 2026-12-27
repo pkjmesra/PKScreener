@@ -20,10 +20,14 @@ from rich.terminal_theme import DEFAULT_TERMINAL_THEME
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
 MIN_CONTRAST = 4.5
+FORCE_BLACK = True
 
 
 def parse_background(value):
-    """(r, g, b) of a configured background; black when it cannot be understood."""
+    """(r, g, b) of the console background. Trade colours (red/green/yellow/orange/white) carry meaning and
+    were designed for black, so the background is always forced to black, whatever ``value`` says."""
+    if FORCE_BLACK:
+        return BLACK
     try:
         text = str(value or "black").strip() or "black"
         if text.lower() in ("white", "black"):       # the real thing, not the terminal palette's grey
@@ -92,6 +96,10 @@ class Themed:
             return hit
         if style is None:
             out = self.base + Style(color=Color.from_rgb(*self.default_fg))
+        elif self.bg == BLACK:                      # the colours were made for black: never "improve" them
+            out = self.base + style
+            if style.color is None or style.color.is_default:
+                out = out + Style(color=Color.from_rgb(*self.default_fg))
         else:
             bg = _rgb(style.bgcolor, self.bg)
             fg_color = style.color

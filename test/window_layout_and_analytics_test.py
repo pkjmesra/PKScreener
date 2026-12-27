@@ -52,16 +52,50 @@ def test_user_sizes_survive_a_relaunch(tmp_path):
     assert again.top_h_user == saved["top_h_scan"]
 
 
-def test_scan_and_results_heights_are_independent_and_results_keep_theirs(tmp_path):
+def test_an_automatic_height_differs_per_phase_but_a_user_resize_holds_for_the_session(tmp_path):
     ui = _ui(tmp_path / "l.json")
-    ui.top_h_user = 20                                   # chosen while a menu/scan is shown
-    ui.begin_final()                                     # results: not the scan height, and the choice is not wiped
-    assert ui.results_mode and ui.top_h_user is None
-    ui.top_h_user = 11
-    ui.begin_scan(10)
-    assert ui.top_h_user == 20                           # back in the scan phase: the scan height is intact
+    assert ui.top_h_user is None
     ui.begin_final()
-    assert ui.top_h_user == 11                           # ... and so is the results height
+    assert ui.results_mode and ui.top_h_user is None     # nothing chosen: results use their own automatic height
+    ui.top_h_user = 20                                   # the user resizes ...
+    ui.begin_scan(10)
+    assert ui.top_h_user == 20                           # ... and neither a scan
+    ui.begin_final()
+    assert ui.top_h_user == 20                           # ... nor arriving results change it
+
+
+def test_a_user_resize_freezes_every_window_size_for_the_session():
+    ui = _ui(persist=False); ui.active = True; ui.mode = "menu"; ui.side_visible = True
+    ui.handle_key("F4"); ui.handle_key("MUP")            # resize the Final window
+    m = ui._geometry()
+    ui.mode = "busy"; ui._geom = None                    # a scan starts: the command window used to shrink to 30
+    assert ui._geometry()["cmd_w"] == m["cmd_w"]
+    ui.begin_scan(5); ui.begin_final()
+    g = ui._geometry()
+    assert (g["top_h"], g["cmd_w"], g["main_w"]) == (m["top_h"], m["cmd_w"], m["main_w"])
+
+
+def test_debug_live_window_is_hidden_at_launch_toggled_by_the_user_and_remembered(tmp_path):
+    path = tmp_path / "l.json"
+    ui = _ui(path)
+    assert not ui.side_shown() and "side" not in ui._windows()
+    assert ui._geometry()["side_w"] == 0                 # its room goes to Banner/Progress
+    ui.activity = "scan"
+    ui._run_action("D")                                  # Show/Hide from the busy controls
+    assert ui.side_shown() and "side" in ui._windows()
+    assert layout_prefs.load(str(path))["side_visible"] is True
+    assert _ui(path).side_shown()                        # respected on the next launch
+    ui._run_action("D")
+    assert not _ui(path).side_shown()
+
+
+def test_the_command_window_is_wide_enough_for_every_menu_option():
+    ui = _ui(persist=False); ui.mode = "menu"
+    label = "An unusually long menu option label that must stay readable"
+    ui.menu = SimpleNamespace(items=[SimpleNamespace(key="X", label=label)])
+    assert ui.metrics(200, 50)["cmd_w"] >= len(label) + 8 + 4
+    ui.cmd_w_user = 35                                   # the user's setting overrides
+    assert ui.metrics(200, 50)["cmd_w"] == 35
 
 
 def test_no_persistence_without_opt_in_keeps_tests_off_the_disk(tmp_path, monkeypatch):
@@ -423,3 +457,64 @@ def test_mouse_kinds_are_reported_once_each(monkeypatch):
     for key in ("MOUSE:35:5:5:M", "MOUSE:35:6:5:M", "MOUSE:0:5:5:M", "MOUSE:0:5:5:m", "MOUSE:0:6:6:M", "MOUSE:65:5:5:M"):
         ui.handle_key(key)
     assert seen == ["hover", "click", "wheel"]
+
+
+def test_notations_explain_themselves_in_every_window_not_only_the_final_one():
+    ui = _ui(persist=False); ui.active = True; ui.side_visible = True
+    ui.main.write("x\nRELIANCE (S) (1M) \u24c8  Sideways\n")
+    ui.jit.write("y\nTCS (B)(1) \u24b7\n")
+    ui._console = Console(file=io.StringIO(), force_terminal=True, width=180, height=50)
+    ui._console.print(ui.render())
+    g = ui._geometry()
+
+    def tip(win, text, left):
+        vis, _ = ui._seen[win]
+        row = next(i for i, l in enumerate(vis) if text in l)
+        col = vis[row].index(text)
+        ui.handle_key(f"MOUSE:35:{left + 2 + col + 2}:{3 + 1 + row + 1}:M")
+        return ui.tooltip and ui.tooltip["lines"][0]
+
+    assert tip("main", "Sideways", g["cmd_w"]) == "Trend: sideways"
+    assert tip("main", "(S) (1M)", g["cmd_w"]) == "Deals"
+    assert tip("side", "(B)(1)", g["cmd_w"] + g["main_w"]) == "Deals"
+
+
+def test_wheel_scrolls_every_window_both_ways_and_moves_a_menu_highlight():
+    ui = _ui(persist=False); ui.active = True; ui.side_visible = True
+    g = ui._geometry()
+    for name, buf, x in (("main", ui.main, g["cmd_w"] + 5), ("jit", ui.jit, g["cmd_w"] + g["main_w"] + 5), ("final", ui.final, 5)):
+        buf.write("".join(f"{'w' * 300} {i}\n" for i in range(150)))
+        ui.scroll[name].resolve(total=150, height=10, width=40, max_width=300)
+        y = 10 if name != "final" else 3 + g["top_h"] + 3
+        ui.scroll[name].top = 50
+        ui.handle_key(f"MOUSE:64:{x}:{y}:M"); assert ui.scroll[name].top == 47          # wheel up
+        ui.handle_key(f"MOUSE:65:{x}:{y}:M"); assert ui.scroll[name].top == 50          # wheel down
+        ui.handle_key(f"MOUSE:67:{x}:{y}:M"); assert ui.scroll[name].hscroll > 0        # sideways
+        ui.handle_key(f"MOUSE:66:{x}:{y}:M"); assert ui.scroll[name].hscroll == 0
+    ui.mode = "menu"
+    ui.menu = SimpleNamespace(items=[SimpleNamespace(key=str(i), label="o") for i in range(30)], index=5)
+    ui.handle_key("MOUSE:65:5:10:M"); assert ui.menu.index == 6
+    ui.handle_key("MOUSE:64:5:10:M"); assert ui.menu.index == 5
+
+
+def test_glossary_covers_spaced_deals_and_a_lone_sideways():
+    from pkscreener.classes.tui import glossary
+    for line, token in (("| (B)(1M) \u24b7 | (S) (1K) \u24c8 |", "(S) (1K)"), ("Trend is Sideways, flat", "Sideways"),
+                        ("x (B) y", "(B)")):
+        assert glossary.entry_at(line, line.index(token) + 1) is not None, token
+
+
+def test_time_column_trend_words_and_symbol_colours_have_tooltips():
+    from pkscreener.classes.tui import glossary
+    R, W, E_ = "\x1b[31m", "\x1b[97m", "\x1b[0m"
+    rows = ["|Stock|LTP|Time|Trend(22Prds)|", f"|{R}ABC{E_}|1|{W}27/12/26 15:30{E_}|Strong Down|", f"|XYZ|1|1/1/26 9:15|Weak Up|"]
+    plain = ["|Stock|LTP|Time|Trend(22Prds)|", "|ABC|1|27/12/26 15:30|Strong Down|", "|XYZ|1|1/1/26 9:15|Weak Up|"]
+    assert "price" in glossary.entry_at(plain[0], plain[0].index("Time") + 1)[1]            # header
+    assert glossary.entry_at(plain[1], plain[1].index("27/12") + 2)[0] == "Time"            # value
+    for row, text in ((1, "Strong Down"), (2, "Weak Up")):
+        assert glossary.entry_at(plain[row], plain[row].index(text) + 1) is not None
+    title, text = glossary.color_entry(rows, 1, 2)
+    assert title == "Stock colour" and text.startswith("Red") and "NOT in stage two" in text
+    assert glossary.color_entry(rows, 2, 2)[1].startswith("White")                           # default colour = white
+    assert glossary.color_entry(rows, 0, 2) is None                                           # the header itself
+    assert glossary.color_entry(["no table here"], 0, 3) is None

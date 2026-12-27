@@ -1371,7 +1371,7 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
                 if alertSubscriptionsAvailable(user) and hasattr(dbManager, "standingSubscriptions"):
                     plans = dbManager.standingSubscriptions(user.id)
                     if plans:
-                        scannerJobsSubscribed = f"{scannerJobsSubscribed}\nYour plans:\n" + "\n".join(AlertSubs.describePlan(p) for p in plans) + "\n"
+                        scannerJobsSubscribed = f"{scannerJobsSubscribed}\nYour Alert Subscriptions:\n" + "\n".join(AlertSubs.describePlan(p) for p in plans) + "\n"
             else:
                 scannerJobsSubscribed = "Alert subscription is currently unavailable. Please check back later."
         except Exception as e: # pragma: no cover
