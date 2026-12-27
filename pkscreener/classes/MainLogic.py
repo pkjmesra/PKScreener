@@ -440,7 +440,7 @@ def handle_mdilf_menus(
     launcher = _get_launcher()
     
     if menuOption == "M":
-        _handle_monitor_menu(launcher)
+        _handle_monitor_menu(launcher, userPassedArgs)
         return (True, listStockCodes, None, None)
     
     elif menuOption == "D":
@@ -490,8 +490,17 @@ def _get_launcher() -> str:
     return launcher
 
 
-def _handle_monitor_menu(launcher: str):
+def _handle_monitor_menu(launcher: str, userPassedArgs=None):
     """Handle Monitor menu"""
+    from pkscreener.classes import tui
+    if tui.queue_monitor(userPassedArgs):
+        # Multi-window UI: the CLI loop runs the monitor in this process once the menu has returned, exactly as
+        # ``-m`` does (progress, logs and live results in their windows). Stop / Ctrl+C brings the menu back.
+        PKAnalyticsService().send_event("monitor_M")
+        OutputControls().printOutput(
+            f"{colorText.GREEN}  [+] Starting the market monitor in the windows. "
+            f"Progress is in the Progress window; Stop or Ctrl+C returns to the menu.{colorText.END}")
+        return
     OutputControls().printOutput(
         f"{colorText.GREEN}Launching PKScreener in monitoring mode. "
         f"If it does not launch, please try with the following:{colorText.END}\n"

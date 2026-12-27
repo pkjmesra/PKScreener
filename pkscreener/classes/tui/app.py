@@ -95,6 +95,8 @@ class _LogHandler(logging.Handler):
         self.ui = ui
 
     def emit(self, record):
+        if not getattr(self.ui, "logs_enabled", False):
+            return      # logging is off until the user asks for the Debug window (or -l)
         try:
             msg = " ⏎ ".join(str(record.getMessage()).splitlines()) or ""
             if record.exc_info and record.exc_info[1] is not None:
@@ -117,8 +119,11 @@ def _fd_stream(fd):
 
 class PKTui:
     def __init__(self, logs_enabled=False, console=None, key_reader=None, use_threads=True, background="black", show_qr=False,
-                 persist_layout=None, layout_path=None):
+                 persist_layout=None, layout_path=None, show_banner=True):
         self.logs_enabled = logs_enabled
+        self.show_banner = bool(show_banner)   # config flag showBanner (the app passes it; off by default)
+        self.on_logs_wanted = None             # callable(): turn real logging on when the Debug window is asked for
+        self._logs_requested = False
         # window sizes the user chose are remembered across launches (the real UI only: tests stay off the disk)
         self.persist_layout = bool(use_threads) if persist_layout is None else bool(persist_layout)
         self._layout_path = layout_path
@@ -343,8 +348,8 @@ class PKTui:
     def can_run(stdin=None, stdout=None, size=None):
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
-        if winconsole.is_windows() and not winconsole.opted_in():
-            return False  # Windows keeps the classic console unless PKSCREENER_WINDOWS_TUI=1 / --tui
+        if winconsole.is_windows() and winconsole.opted_out():
+            return False  # Windows runs the multi-window UI by default; PKSCREENER_WINDOWS_TUI=0 / --classic opts out
         try:
             if not (stdin.isatty() and stdout.isatty()):
                 return False
@@ -1081,6 +1086,27 @@ class PKTui:
             else:
                 self._busy_key(key)
         self.mark_dirty()
+        self._logs_if_wanted()
+
+    def _logs_if_wanted(self):
+        """Logging stays off until the Debug Logs window is shown (D / L / Ctrl+L / F3); then switch it on once."""
+        if self.logs_enabled or self._logs_requested:
+            return
+        if not (self.side_mode == "logs" and self.side_shown()):
+            return
+        self._logs_requested = True
+        hook = self.on_logs_wanted
+        if hook is None:
+            self.logs_enabled = True
+            return
+
+        def turn_on():
+            try:
+                hook()
+            finally:
+                self.logs_enabled = True
+                self.mark_dirty()
+        threading.Thread(target=turn_on, daemon=True, name="pk-tui-logs-on").start()   # key handling holds the UI lock
 
     def _toggle_side(self):
         """Ctrl+L: show the Debug/Live window when hidden, else switch it between Debug Logs and Live Results."""
@@ -1448,7 +1474,7 @@ class PKTui:
         if top_h is None and self.results_mode:
             # results get the screen: the banner window is just the banner (art, UPI id, NSE/BSE status,
             # version line) plus its two borders, never shorter than the QR code beside it
-            top_h = (self.banner_rows or 10) + 2 + (2 if self.monitor_mode else 0)   # monitor: 2 progress lines
+            top_h = (self.banner_rows or (10 if self.show_banner else 4)) + 2 + (2 if self.monitor_mode else 0)   # monitor: 2 progress lines
             if self.qr_fits() and body >= self.QR_MIN_BODY:
                 top_h = max(top_h, upiqr.size()[1] + 2)
         if top_h is None:
@@ -1531,7 +1557,11 @@ class PKTui:
                           Layout(name="final"), Layout(name="footer", size=1))
         header = Text()
         header.append(" PKScreener ", style="bold black on cyan")
-        header.append("  multi-window console", style="bold white")
+        from pkscreener.classes import VERSION
+        info = userinfo.one_line(self.userinfo.snapshot())
+        header.append(f"  v{VERSION}", style="bold white")
+        if info:
+            header.append(f" · {info}", style="bold green")
         header.append("   F5/? help", style="cyan")
         header.append(f"   {self.status}" if self.status else "", style="grey62")
         header.append("   ⏸ PAUSED" if self.paused else "", style="bold yellow")
@@ -1550,19 +1580,14 @@ class PKTui:
                                min_body=0 if (self.results_mode and not self.monitor_mode) else 2,
                                on_layout=lambda v, h: self._seen.__setitem__("main", (v, h)))
         qr_w, qr_h = upiqr.size()
-        from pkscreener.classes import VERSION
-        main_title = f"[b]PKScreener Progress v{escape(str(VERSION))}[/b] [grey62]F2[/]"
+        main_title = "[b]Progress[/b] [grey62]F2[/]"
         if self.qr_fits() and m["main_w"] - 4 >= qr_w + 1 + 24 and m["top_h"] - 2 >= qr_h:
             info, info_w = userinfo.render_rows(self.userinfo.snapshot())
             if m["main_w"] - 4 < qr_w + 1 + 12 + info_w + 1:          # too narrow for the text block: QR only
                 info, info_w = [], 0
             main_view = WithSideImage(main_view, upiqr.render_rows(), qr_w, info_rows=info, info_width=info_w)
         if not isinstance(main_view, WithSideImage):
-            # No QR code (config flag off, or no room): the login, plan and alerts balance still show, on one line in
-            # the window's border title - no extra row, so the results keep every row they can get.
-            line = userinfo.one_line(self.userinfo.snapshot())
-            if line:
-                main_title += f"  [green]{escape(line)}[/]"
+            pass    # version, login, plan and alerts balance are in the header line at the top
         top["main"].update(self._panel(main_view, main_title, "main", self.scroll["main"].describe()))
         side = self.side_name()
         side_title = ("Debug Logs" if side == "logs"

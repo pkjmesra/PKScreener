@@ -429,7 +429,7 @@ class ArgumentParser:
         parser.add_argument(
             "--tui",
             action="store_true",
-            help="Windows only: opt in to the multi-window UI (same as PKSCREENER_WINDOWS_TUI=1). Experimental there.",
+            help="Use the multi-window UI. This is already the default everywhere, Windows included; --classic opts out.",
             required=False,
         )
         parser.add_argument(
@@ -574,7 +574,7 @@ class LoggerSetup:
         return file_path
     
     @staticmethod
-    def setup(should_log=False, trace=False):
+    def setup(should_log=False, trace=False, quiet=False):
         """Setup logging based on configuration.
         
         This method configures the logging system for the application,
@@ -599,11 +599,12 @@ class LoggerSetup:
             except Exception:
                 pass
         
-        OutputControls().printOutput(colorText.FAIL + "\n  [+] Logs will be written to:" + colorText.END)
-        OutputControls().printOutput(colorText.GREEN + f"  [+] {log_file_path}" + colorText.END)
-        OutputControls().printOutput(
-            colorText.FAIL + "  [+] If you need to share, open this folder, copy and zip the log file to share.\n" + colorText.END
-        )
+        if not quiet:
+            OutputControls().printOutput(colorText.FAIL + "\n  [+] Logs will be written to:" + colorText.END)
+            OutputControls().printOutput(colorText.GREEN + f"  [+] {log_file_path}" + colorText.END)
+            OutputControls().printOutput(
+                colorText.FAIL + "  [+] If you need to share, open this folder, copy and zip the log file to share.\n" + colorText.END
+            )
         
         os.environ["PKDevTools_Default_Log_Level"] = str(log.logging.DEBUG)
         log.setup_custom_logger(
@@ -1023,6 +1024,10 @@ class ApplicationRunner:
         could not show); they queue the chain here. Its first scan runs now and the remaining scans
         of the chain follow through the usual ``pipe_results`` loop of ``_execute_scan``.
         """
+        if getattr(self.args, "pending_monitor", False):
+            self.args.pending_monitor = False
+            run_monitor_session()       # M menu of the multi-window UI: the monitor runs here, like -m
+            return
         pending = getattr(self.args, "pending_piped", None)
         if not pending:
             return
@@ -1384,17 +1389,106 @@ def _apply_console_background():
         default_logger().debug(e, exc_info=True)
 
 
+def _setup_market_monitor(a, reinitialize=False):
+    """Create the market monitor for ``a.monitor`` and route its output: into the windows of the multi-window UI
+    (live and final results merge into the Final window) or the classic console. Used by ``-m`` at start-up and
+    by the M menu of the multi-window UI, so both behave the same. ``reinitialize``: start a fresh dashboard
+    (the monitor is a singleton, so a second run in the same session must reset it explicitly)."""
+    from pkscreener.classes.MenuOptions import NA_NON_MARKET_HOURS
+    configured_options = (configManager.defaultMonitorOptions.split("~")
+                        if len(configManager.myMonitorOptions) < 1
+                        else configManager.myMonitorOptions.split("~"))
+
+    for option in NA_NON_MARKET_HOURS:
+        if option in configured_options and not PKDateUtilities.isTradingTime():
+            configured_options.remove(option)
+
+    monitors = a.monitor.split("~") if len(a.monitor) > 5 else configured_options
+    # Monitors beyond the dashboard grid would be silently dropped. When the options
+    # were passed explicitly (e.g. every scan users subscribed to), grow the grid.
+    gridRows = configManager.maxNumResultRowsInMonitor
+    if len(a.monitor) > 5:
+        gridRows = max(gridRows, -(-len(monitors) // max(1, configManager.maxDashboardWidgetsPerRow)))
+    MarketMonitor(
+        monitors=monitors,
+        maxNumResultsPerRow=configManager.maxDashboardWidgetsPerRow,
+        maxNumColsInEachResult=6,
+        maxNumRowsInEachResult=10,
+        maxNumResultRowsInMonitor=gridRows,
+        pinnedIntervalWaitSeconds=configManager.pinnedMonitorSleepIntervalSeconds,
+        alertOptions=configManager.soundAlertForMonitorOptions.split("~")
+    )
+    if reinitialize:       # a singleton: constructing it again returned the old one, with the old dashboard
+        MarketMonitor()._initializeMonitorState(monitors, configManager.maxDashboardWidgetsPerRow, 6, 10, gridRows,
+                                                configManager.pinnedMonitorSleepIntervalSeconds,
+                                                configManager.soundAlertForMonitorOptions.split("~"))
+    _mm = MarketMonitor()
+    _mm.focusLatest = bool(configManager.monitorAutoFocusLatestWidget)
+    _mm.alertNewArrivals = bool(configManager.monitorAlertOnNewArrivals)
+    _mm.newArrivalBeeps = int(configManager.monitorNewArrivalBeeps)
+    _mm.blinkSeconds = float(configManager.monitorNewArrivalBlinkSeconds)
+    from pkscreener.classes import tui as _tui_monitor
+    if _tui_monitor.is_active():
+        # multi-window UI: live and final results merge into the Final window (the dashboard)
+        _tui_monitor.set_monitor_mode(lambda rows: MarketMonitor().refreshLive(rows),
+                                      prompt_hook=lambda prompt: MarketMonitor().defaultAnswer(prompt),
+                                      stages_hook=lambda: MarketMonitor().activeStages())
+    else:
+        # classic console: nobody types in the middle of a monitor run either
+        import builtins as _builtins
+        _real_input = _builtins.input
+
+        def _monitor_input(prompt=""):
+            answer = MarketMonitor().defaultAnswer(prompt)
+            return _real_input(prompt) if answer is NotImplemented else answer
+        _builtins.input = _monitor_input
+
+
+def run_monitor_session():
+    """The M menu of the multi-window UI: run the market monitor in this process, exactly like ``-m`` does
+    (progress in the Progress window, live and final results in the Market Monitor window), until the user
+    stops it (Stop / Ctrl+C); then the menu is back. No child process is started."""
+    global args
+    from pkscreener.classes import tui
+    from pkscreener.globals import closeWorkersAndExit
+    saved_args, saved_argv = args, sys.argv
+    out = OutputControls()
+    saved_multiline = getattr(out, "enableMultipleLineOutput", None)
+    try:
+        sys.argv = [sys.argv[0], "--systemlaunched", "-a", "Y", "-m", "X"]
+        args = argParser.parse_known_args()[0]
+        args.monitor = args.monitor.replace("::", ":").replace('"', "").replace("'", "")
+        out.enableMultipleLineOutput = False     # as with -m: the dashboard is not redrawn with cursor moves
+        _setup_market_monitor(args, reinitialize=True)
+        while True:
+            runApplication()
+    except (SystemExit, KeyboardInterrupt):
+        pass        # Stop / Ctrl+C: leave the monitor, not the program
+    finally:
+        try:
+            closeWorkersAndExit()
+        except Exception as e:
+            default_logger().debug(e, exc_info=True)
+        args, sys.argv = saved_args, saved_argv
+        if saved_multiline is not None:
+            out.enableMultipleLineOutput = saved_multiline
+        tui.clear_monitor_mode()
+
+
 def _maybe_start_tui(a):
     _splash.close()     # everything is imported: the program is ready, take the splash window down
     if not _should_use_tui(a):
         _apply_console_background()
         return None
     from pkscreener.classes import tui
-    if tui.winconsole.is_windows() and getattr(a, "tui", False):
-        os.environ[tui.winconsole.ENV_SWITCH] = "1"
-    if tui.winconsole.is_windows() and not tui.winconsole.opted_in():
-        _report_ui(False, "windows_not_opted_in")
-        return None  # classic console is the Windows default; --tui / PKSCREENER_WINDOWS_TUI=1 opts in
+    if tui.winconsole.is_windows():
+        if getattr(a, "tui", False):
+            os.environ[tui.winconsole.ENV_SWITCH] = "1"
+        if tui.winconsole.opted_out():
+            _report_ui(False, "windows_opted_out")
+            _apply_console_background()
+            return None  # PKSCREENER_WINDOWS_TUI=0 asks for the classic console (the multi-window UI is the default)
+        os.environ.setdefault(tui.winconsole.ENV_SWITCH, "1")   # child processes / helpers see the same choice
     if not tui.PKTui.can_run():
         _report_ui(False, "not_a_tty_or_too_small")
         # Never fall back to the classic console silently: say why (usually the terminal is too small).
@@ -1407,9 +1501,13 @@ def _maybe_start_tui(a):
         except Exception:
             pass
         return None
-    ui = tui.start(logs_enabled=bool(a.log or configManager.logsEnabled),
+    # Logging is off unless the user asks for it: -l, or the Debug window / menu L later (see PKTui.on_logs_wanted).
+    ui = tui.start(logs_enabled=bool(a.log),
                    background=getattr(configManager, "consoleBackground", "black"),
-                   show_qr=bool(getattr(configManager, "showQrCode", False)))
+                   show_qr=bool(getattr(configManager, "showQrCode", False)),
+                   show_banner=bool(getattr(configManager, "showBanner", False)))
+    if ui is not None:
+        ui.on_logs_wanted = tui.activate_logging
     vt = (getattr(getattr(ui, "_key_reader", None), "_win_state", None) or {}).get("vt_in") if ui is not None else None
     _report_ui(ui is not None, None if ui is not None else "start_failed", vt)
     return ui
@@ -1499,53 +1597,10 @@ def pkscreenercli():
         
         # Setup monitor if requested
         if args.monitor is not None:
-            from pkscreener.classes.MenuOptions import NA_NON_MARKET_HOURS
-            configured_options = (configManager.defaultMonitorOptions.split("~")
-                                if len(configManager.myMonitorOptions) < 1
-                                else configManager.myMonitorOptions.split("~"))
-            
-            for option in NA_NON_MARKET_HOURS:
-                if option in configured_options and not PKDateUtilities.isTradingTime():
-                    configured_options.remove(option)
-            
-            monitors = args.monitor.split("~") if len(args.monitor) > 5 else configured_options
-            # Monitors beyond the dashboard grid would be silently dropped. When the options
-            # were passed explicitly (e.g. every scan users subscribed to), grow the grid.
-            gridRows = configManager.maxNumResultRowsInMonitor
-            if len(args.monitor) > 5:
-                gridRows = max(gridRows, -(-len(monitors) // max(1, configManager.maxDashboardWidgetsPerRow)))
-            MarketMonitor(
-                monitors=monitors,
-                maxNumResultsPerRow=configManager.maxDashboardWidgetsPerRow,
-                maxNumColsInEachResult=6,
-                maxNumRowsInEachResult=10,
-                maxNumResultRowsInMonitor=gridRows,
-                pinnedIntervalWaitSeconds=configManager.pinnedMonitorSleepIntervalSeconds,
-                alertOptions=configManager.soundAlertForMonitorOptions.split("~")
-            )
-            _mm = MarketMonitor()
-            _mm.focusLatest = bool(configManager.monitorAutoFocusLatestWidget)
-            _mm.alertNewArrivals = bool(configManager.monitorAlertOnNewArrivals)
-            _mm.newArrivalBeeps = int(configManager.monitorNewArrivalBeeps)
-            _mm.blinkSeconds = float(configManager.monitorNewArrivalBlinkSeconds)
-            from pkscreener.classes import tui as _tui_monitor
-            if _tui_monitor.is_active():
-                # multi-window UI: live and final results merge into the Final window (the dashboard)
-                _tui_monitor.set_monitor_mode(lambda rows: MarketMonitor().refreshLive(rows),
-                                              prompt_hook=lambda prompt: MarketMonitor().defaultAnswer(prompt),
-                                              stages_hook=lambda: MarketMonitor().activeStages())
-            else:
-                # classic console: nobody types in the middle of a monitor run either
-                import builtins as _builtins
-                _real_input = _builtins.input
-
-                def _monitor_input(prompt=""):
-                    answer = MarketMonitor().defaultAnswer(prompt)
-                    return _real_input(prompt) if answer is NotImplemented else answer
-                _builtins.input = _monitor_input
+            _setup_market_monitor(args)
         
         # Setup logging
-        if args.log or configManager.logsEnabled:
+        if args.log:    # logging is off by default; only -l (or the Debug window in the UI) turns it on
             LoggerSetup.setup(should_log=True, trace=args.testbuild)
             from pkscreener.classes import tui as _tui
             if _tui.is_active():

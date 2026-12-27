@@ -398,6 +398,7 @@ def test_log_handler_is_one_compact_line_without_stack():
     import logging
     ui = _ui()
     from pkscreener.classes.tui.app import _LogHandler
+    ui.logs_enabled = True
     h = _LogHandler(ui)
     try:
         raise ValueError("boom")
@@ -407,6 +408,43 @@ def test_log_handler_is_one_compact_line_without_stack():
     h.emit(rec)
     lines = [l for l in ui.logs.snapshot() if l]
     assert len(lines) == 1 and "ValueError: boom" in lines[0] and "Traceback" not in lines[0]
+
+
+def test_log_handler_is_silent_until_logging_is_on():
+    import logging
+    ui = _ui()
+    from pkscreener.classes.tui.app import _LogHandler
+    _LogHandler(ui).emit(logging.LogRecord("x", logging.DEBUG, __file__, 1, "hello", None, None))
+    assert not [l for l in ui.logs.snapshot() if l]
+
+
+def test_debug_window_request_switches_logging_on_once():
+    ui = _ui()
+    calls = []
+    ui.on_logs_wanted = lambda: calls.append(1)
+    ui.active = True
+    ui._logs_if_wanted()                       # Live Results window (default): nothing is logged
+    assert not ui.logs_enabled and not calls
+    ui.set_side_visible(True)
+    ui._logs_if_wanted()                       # Live Results shown: still nothing
+    assert not calls
+    ui.side_mode = "logs"                      # the user picks the Debug Logs window
+    ui._logs_if_wanted()
+    for _ in range(100):
+        if ui.logs_enabled:
+            break
+        time.sleep(0.02)
+    ui._logs_if_wanted()
+    assert ui.logs_enabled and calls == [1]
+
+
+def test_banner_rows_without_banner_are_small_in_results_mode():
+    ui = PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False,
+               persist_layout=False, show_banner=False)
+    ui.results_mode = True
+    assert ui.metrics(160, 50)["top_h"] == 6
+    ui.show_banner = True
+    assert ui.metrics(160, 50)["top_h"] == 12
 
 
 def test_std_stream_handlers_refused_while_ui_active(monkeypatch):
@@ -836,15 +874,23 @@ def test_banner_window_shows_the_qr_code_when_there_is_room_and_it_survives_scro
 
 
 # ------------------------------------------------------------------ Windows support (runs anywhere)
-def test_can_run_windows_guard_keeps_classic_by_default(monkeypatch):
+def test_can_run_windows_defaults_to_the_multi_window_ui(monkeypatch):
     from pkscreener.classes.tui import app as tui_app, winconsole
     tty = type("T", (), {"isatty": lambda s: True, "fileno": lambda s: 1})()
     monkeypatch.setattr(tui_app.winconsole, "is_windows", lambda: True)
     monkeypatch.delenv(winconsole.ENV_SWITCH, raising=False)
-    assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is False
+    assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is True          # default on Windows now
+    monkeypatch.setenv(winconsole.ENV_SWITCH, "0")
+    assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is False         # explicit opt-out: classic console
     monkeypatch.setenv(winconsole.ENV_SWITCH, "1")
     assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is True
     assert tui_app.PKTui.can_run(tty, tty, size=(60, 10)) is False
+
+
+def test_windows_opt_out_values():
+    from pkscreener.classes.tui import winconsole
+    assert winconsole.opted_out({winconsole.ENV_SWITCH: "0"}) and winconsole.opted_out({winconsole.ENV_SWITCH: "off"})
+    assert not winconsole.opted_out({}) and not winconsole.opted_out({winconsole.ENV_SWITCH: "1"})
 
 
 def test_windows_opt_in_values():

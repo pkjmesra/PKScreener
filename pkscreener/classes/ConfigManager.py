@@ -83,6 +83,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
         self.enablePortfolioCalculations = False
         self.logsEnabled = False
         self.showQrCode = False  # UPI QR code in the multi-window UI; hidden unless showQrCode = y
+        self.showBanner = False  # ASCII-art banner + market status (classic and multi-window UI); hidden unless showBanner = y
         self.tosAccepted = False
         self.generalTimeout = 2
         self.defaultIndex = 12
@@ -313,6 +314,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
             parser.set("config", "generalTimeout", str(self.generalTimeout))
             parser.set("config", "logsEnabled", "y" if (self.logsEnabled or "PKDevTools_Default_Log_Level" in os.environ.keys()) else "n")
             parser.set("config", "showQrCode", "y" if self.showQrCode else "n")
+            parser.set("config", "showBanner", "y" if self.showBanner else "n")
             parser.set("config", "longTimeout", str(self.longTimeout))
             parser.set("config", "marketOpen", str(self.marketOpen))
             parser.set("config", "marketClose", str(self.marketClose))
@@ -809,6 +811,7 @@ class tools(SingletonMixin, metaclass=SingletonType):
                     else True
                 )
                 self.showQrCode = "y" in str(parser.get("config", "showQrCode", fallback="n")).lower()
+                self.showBanner = "y" in str(parser.get("config", "showBanner", fallback="n")).lower()
                 self.enablePortfolioCalculations = (
                     False
                     if "y" not in str(parser.get("config", "enablePortfolioCalculations")).lower()

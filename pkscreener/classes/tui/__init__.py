@@ -70,6 +70,30 @@ def set_monitor_mode(live_hook=None, prompt_hook=None, stages_hook=None):
         ui.mark_dirty()
 
 
+def clear_monitor_mode():
+    """The market monitor ended (the user stopped it from the M menu): the normal windows are back."""
+    ui = get_ui()
+    if ui is not None and ui.active:
+        ui.monitor_mode = False
+        ui.monitor_live_hook = ui.monitor_prompt_hook = ui.monitor_stages_hook = None
+        ui.results_mode = False
+        ui.dashboard_text = ""
+        ui._interrupted = False
+        ui.paused = False
+        ui.fit_banner_to_mode()
+        ui._geom = None
+        ui.mark_dirty()
+
+
+def queue_monitor(user_args):
+    """With the multi-window UI active: have the CLI loop run the market monitor in this process (menu M),
+    like ``-m``, instead of a child process whose output no window could route. True when queued."""
+    if not is_active() or user_args is None:
+        return False
+    user_args.pending_monitor = True
+    return True
+
+
 def begin_scan(total=0):
     ui = get_ui()
     if ui is not None and ui.active:
@@ -259,6 +283,19 @@ def enable_logs(setup=None):
     ui.side_mode = "logs"
     ui.set_side_visible(True)       # the user asked for it from the menu: show the window and remember that
     ui.mark_dirty()
+    return True
+
+
+def activate_logging(setup=None):
+    """Switch debug logging on in this process without announcing it (the Debug Logs window shows it).
+    Called when the user first asks for that window; until then nothing is logged."""
+    import os
+    os.environ["PK_DEBUG_ALL"] = "1"
+    os.environ["PK_LOG_LEVEL"] = "10"
+    if setup is None:
+        from pkscreener.pkscreenercli import LoggerSetup
+        setup = LoggerSetup.setup
+    setup(should_log=True, trace=False, quiet=True)
     return True
 
 

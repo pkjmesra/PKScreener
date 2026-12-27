@@ -293,8 +293,10 @@ def test_login_plan_and_alerts_show_on_one_line_when_the_qr_code_is_off():
         ui._console.print(ui.render())
         text = out.getvalue()
         from pkscreener.classes import VERSION
-        assert f"PKScreener Progress v{VERSION}" in text
-        assert "123" in text and "Premium" in text and ("User 123" in text) == (not qr)   # QR off: in the title; QR on: beside the QR code
+        assert "Progress" in text and f"Progress v{VERSION}" not in text      # the Progress title is just "Progress"
+        assert "multi-window console" not in text
+        assert f"v{VERSION}" in text                                          # version moved to the header line
+        assert "User 123" in text and "Premium" in text                      # login, plan, alerts: header line (and beside the QR)
     ui.userinfo = SimpleNamespace(snapshot=lambda: None)
     out.truncate(0); out.seek(0); ui._console.print(ui.render())
     assert "User " not in out.getvalue()                           # guests: nothing added

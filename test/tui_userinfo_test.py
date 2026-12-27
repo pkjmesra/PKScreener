@@ -133,7 +133,8 @@ def test_text_block_is_dropped_before_the_qr_when_the_window_is_narrow(monkeypat
     ui.set_banner(BANNER)
     ui.main_w_user = None            # automatic width: half of what is left of a 170 column terminal
     text = _plain(ui, w=170, h=60)
-    assert text.count("\u2580") >= 27 * 14 - 10 and "All Scans 1 Month" not in text
+    assert text.count("\u2580") >= 27 * 14 - 10
+    assert text.count("All Scans 1 Month") == 1        # only in the header line: the block beside the QR is dropped
 
 
 # ------------------------------------------------------------------ results: minimum banner window
@@ -862,3 +863,83 @@ def test_hovering_a_short_code_or_header_shows_its_glossary_tooltip():
     assert ui.tooltip["lines"][0] == "Ch% / %Chng"
     ui.handle_key(f"MOUSE:35:{2 + line.index('Stock')}:{y + 2}:M")                   # a cell value: nothing
     assert ui.tooltip is None or ui.tooltip["lines"][0] != "BO / R"
+
+
+# ------------------------------------------------------------------ banner flag, logging, monitor from the menu
+def test_banner_is_off_by_default_and_follows_the_config_flag(monkeypatch):
+    from pkscreener.classes import ConfigManager
+    from pkscreener.classes.ConsoleUtility import PKConsoleTools
+    cfg = ConfigManager.tools()
+    monkeypatch.setattr(cfg, "showBanner", False, raising=False)
+    assert PKConsoleTools.bannerEnabled() is False
+    monkeypatch.setattr(cfg, "showBanner", True, raising=False)
+    assert PKConsoleTools.bannerEnabled() is True
+
+
+def test_classic_clear_screen_prints_no_banner_unless_enabled(monkeypatch):
+    from unittest import mock
+    from pkscreener.classes.ConsoleUtility import PKConsoleTools
+    printed = []
+    out = mock.MagicMock()
+    out.enableMultipleLineOutput = True
+    out.lines = 3
+    out.printOutput.side_effect = lambda *a, **k: printed.append(a)
+    monkeypatch.setattr("pkscreener.classes.ConsoleUtility.OutputControls", lambda *a, **k: out)
+    monkeypatch.setattr(PKConsoleTools, "_clearTerminal", staticmethod(lambda: None))
+    monkeypatch.setattr(PKConsoleTools, "_setTerminalColors", staticmethod(lambda: None))
+    monkeypatch.setattr("pkscreener.classes.ConsoleUtility.marketStatus", lambda *a, **k: "STATUS")
+    monkeypatch.setattr("pkscreener.classes.ConsoleUtility.getArtText", lambda *a, **k: "ART")
+    for env in ("timeit", "RUNNER"):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.delenv("PKDevTools_Default_Log_Level", raising=False)
+    monkeypatch.setattr(PKConsoleTools, "bannerEnabled", staticmethod(lambda: False))
+    PKConsoleTools.clearScreen(clearAlways=True)
+    assert not printed
+    monkeypatch.setattr(PKConsoleTools, "bannerEnabled", staticmethod(lambda: True))
+    PKConsoleTools.clearScreen(clearAlways=True)
+    assert printed and "ART" in printed[0][0]
+
+
+def test_menu_m_queues_the_monitor_in_process_instead_of_a_child_process(monkeypatch):
+    from types import SimpleNamespace
+    from unittest import mock
+    from pkscreener.classes import MainLogic, tui
+    args = SimpleNamespace(pending_monitor=False)
+    monkeypatch.setattr(tui, "is_active", lambda: True)
+    monkeypatch.setattr(MainLogic, "PKAnalyticsService", mock.MagicMock())
+    ran = mock.MagicMock()
+    monkeypatch.setattr(tui, "run_in_windows", ran)
+    monkeypatch.setattr(MainLogic.os, "system", ran)
+    MainLogic._handle_monitor_menu("pkscreener", args)
+    assert args.pending_monitor is True and not ran.called
+
+
+def test_queue_monitor_needs_the_ui_and_clear_monitor_mode_restores_the_windows(monkeypatch):
+    from types import SimpleNamespace
+    from pkscreener.classes import tui
+    args = SimpleNamespace(pending_monitor=False)
+    monkeypatch.setattr(tui, "is_active", lambda: False)
+    assert tui.queue_monitor(args) is False and args.pending_monitor is False
+    ui = PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50),
+               use_threads=False, persist_layout=False)
+    ui.active = True
+    tui.set_ui(ui)
+    try:
+        tui.set_monitor_mode(lambda rows: None)
+        assert ui.monitor_mode and ui.results_mode
+        tui.clear_monitor_mode()
+        assert not ui.monitor_mode and not ui.results_mode and ui.monitor_live_hook is None
+    finally:
+        tui.set_ui(None)
+
+
+def test_activate_logging_is_quiet_and_sets_debug_env(monkeypatch):
+    from pkscreener.classes import tui
+    seen = {}
+    monkeypatch.delenv("PK_DEBUG_ALL", raising=False)
+    monkeypatch.delenv("PK_LOG_LEVEL", raising=False)
+    tui.activate_logging(setup=lambda **kw: seen.update(kw))
+    assert seen == {"should_log": True, "trace": False, "quiet": True}
+    import os
+    assert os.environ["PK_DEBUG_ALL"] == "1" and os.environ["PK_LOG_LEVEL"] == "10"
+    monkeypatch.delenv("PK_DEBUG_ALL"); monkeypatch.delenv("PK_LOG_LEVEL")

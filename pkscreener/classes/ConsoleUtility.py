@@ -59,6 +59,16 @@ class PKConsoleTools:
     # ========================================================================
     
     @staticmethod
+    def bannerEnabled():
+        """The banner (ASCII art + market status) is shown only when the ``showBanner`` config flag is on.
+        Off by default, in the classic console and in the multi-window UI alike."""
+        try:
+            from pkscreener.classes import ConfigManager
+            return bool(getattr(ConfigManager.tools(), "showBanner", False))
+        except Exception:
+            return False
+
+    @staticmethod
     def _tui_banner_provider(art_text):
         """Banner source for the multi-window UI's periodic refresh: fresh market status, and every
         few refreshes a new random art. Runs in the UI's own thread; never prints."""
@@ -105,6 +115,10 @@ class PKConsoleTools:
                 tui.clear("cmd")
                 tui.clear("main")
                 try:
+                    if not PKConsoleTools.bannerEnabled():
+                        tui.get_ui().banner_provider = None
+                        tui.get_ui().set_banner("")
+                        return
                     art_text = getArtText()
                     art = colorText.GREEN + f"{art_text}\n" + colorText.END + f"{marketStatus()}"
                     tui.get_ui().set_banner(art.encode('utf-8').decode(STD_ENCODING))
@@ -149,7 +163,7 @@ class PKConsoleTools:
                 OutputControls().lines = 10
                 OutputControls().moveCursorToStartPosition()
                 
-            if clearAlways or OutputControls().enableMultipleLineOutput:
+            if (clearAlways or OutputControls().enableMultipleLineOutput) and PKConsoleTools.bannerEnabled():
                 art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
                 OutputControls().printOutput(
                     art.encode('utf-8').decode(STD_ENCODING),

@@ -31,7 +31,7 @@ def check_environment():
     _report("environment", "PASS",
             f"{platform.platform()}, Python {platform.python_version()}, terminal={term}, "
             f"size={size.columns}x{size.lines}, tty={sys.stdin.isatty() and sys.stdout.isatty()}, "
-            f"opt-in env {winconsole.ENV_SWITCH}={'set' if winconsole.opted_in() else 'not set'}")
+            f"env {winconsole.ENV_SWITCH}={'0 (classic console requested)' if winconsole.opted_out() else 'default (multi-window UI)'}")
     if size.columns < 80 or size.lines < 24:
         _report("terminal size >= 80x24", "FAIL", "enlarge the window; the UI needs at least 80x24")
     else:
