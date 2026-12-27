@@ -503,8 +503,11 @@ class PKScanRunner:
             stockDictSecondary (dict): Secondary stock data dictionary (intraday)
         """
         for worker in consumers:
-            worker.objectDictionaryPrimary = stockDictPrimary
-            worker.objectDictionarySecondary = stockDictSecondary
+            # DO NOT do: stockDictSecondary = manager.dict()
+            stockDictPrimary.clear()
+            stockDictPrimary.update(stockDictPrimary)
+            stockDictSecondary.clear()
+            stockDictSecondary.update(stockDictSecondary)
             worker.refreshDatabase = True
     
     @staticmethod
@@ -650,8 +653,10 @@ class PKScanRunner:
             
             # Update worker internal data (stock dictionaries, refresh flag)
             for worker in consumers:
-                worker.objectDictionaryPrimary = stockDictPrimary
-                worker.objectDictionarySecondary = stockDictSecondary
+                stockDictPrimary.clear()
+                stockDictPrimary.update(stockDictPrimary)
+                stockDictSecondary.clear()
+                stockDictSecondary.update(stockDictSecondary)
                 worker.refreshDatabase = True   # force refresh of internal data
                 worker.paused = False           # ensure they are not paused
             
