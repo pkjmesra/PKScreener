@@ -308,7 +308,7 @@ def getArtText(compact=False, force=False) -> str:
     if not force and not _bannerEnabled():
         return ""
 
-    if compact:
+    if compact and _bannerEnabled():
         # The shortest listed art (5 rows, UPI id and flag included as-is): used while results are on
         # screen so the Final Results window gets the height. Same version/system suffix.
         from PKDevTools.classes.System import PKSystem
@@ -348,4 +348,4 @@ def getArtText(compact=False, force=False) -> str:
     sysName, _, _, _, _ = PKSystem.get_platform()
     
     # Return a random art text with system info and version number
-    return f"{random.choice(artTexts)}{sysName} | v{VERSION}"
+    return f"{random.choice(artTexts)}{sysName} | v{VERSION}" if not force else f"{sysName} | v{VERSION}"
