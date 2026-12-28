@@ -1127,7 +1127,7 @@ class ApplicationRunner:
                     screen_df=self.results,
                     screenOptions=monitor_option_org,
                     chosenMenu=chosen_menu[:120],
-                    dbTimestamp=f"{self.db_timestamp} | CycleTime:{self.elapsed_time}s",
+                    dbTimestamp=f"{self.db_timestamp}" + "" if self.args.telegram else f" | CycleTime:{self.elapsed_time}s",
                     telegram=self.args.telegram
                 )
                 self.args.pipedtitle = ""
