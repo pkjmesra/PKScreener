@@ -64,7 +64,8 @@ class PKConsoleTools:
         Off by default, in the classic console and in the multi-window UI alike."""
         try:
             from pkscreener.classes import ConfigManager
-            return bool(getattr(ConfigManager.tools(), "showBanner", False))
+            from pkscreener.classes import tui
+            return bool(getattr(ConfigManager.tools(), "showBanner", False)) or not tui.is_active()
         except Exception:
             return False
 

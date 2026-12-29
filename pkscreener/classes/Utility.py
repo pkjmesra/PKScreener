@@ -71,7 +71,7 @@ configManager.getConfig(ConfigManager.parser)
 nseFetcher = nseStockDataFetcher()
 fetcher = Fetcher.screenerStockDataFetcher()
 
-artText = f"{getArtText()}\n"   # getArtText is drawn into shareable images: the brand terms must stay
+# artText = f"{getArtText()}\n"   # getArtText is drawn into shareable images: the brand terms must stay
 
 STD_ENCODING=sys.stdout.encoding if sys.stdout is not None else 'utf-8'
 
@@ -135,7 +135,7 @@ def marketStatus(instrument_id=256265, prefix="", forSharing=False):
     except Exception as e:
         return f"{prefix}{' | ' if len(prefix) > 0 else ''}"
 
-art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
+# art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
 
 lastScreened = os.path.join(
     Archiver.get_user_data_dir(), "last_screened_results.pkl"
