@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-29T13:50:55Z",
+ "updated_at": "2026-12-29T20:02:38Z",
  "users": {
   "1087013660": {
    "claim": "1",
@@ -220,6 +220,15 @@
    "plan_valid_until": "",
    "source": "db",
    "updated_at": "2026-12-26T12:20:08Z"
+  },
+  "8782392477": {
+   "model": "0",
+   "otp_issued_at": "2026-12-29T20:02:30Z",
+   "otp_valid_until": "2026-12-29T21:02:30Z",
+   "plan": "free",
+   "plan_valid_until": "",
+   "source": "db",
+   "updated_at": "2026-12-29T20:02:30Z"
   },
   "9162204601": {
    "model": "0",
