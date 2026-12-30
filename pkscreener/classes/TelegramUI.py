@@ -590,6 +590,51 @@ def renew_choice_card(plan_name: str, price) -> str:
                        "You can turn it off any time from the Subscriptions button."])
 
 
+def scan_alert_card(
+    option_name: str,
+    chosen_menu: str,
+    timestamp: str = "",
+    table_text: str = "",
+    stock_count: Optional[int] = None,
+    limit: int = MAX_HTML_LENGTH,
+) -> str:
+    """
+    UI card for live intraday scan-alert Telegram notifications (and Intraday Monitor output).
+    Trims trailing table rows if needed so the message always fits ``limit`` with valid HTML.
+    """
+    heading = f"Scan Alert · {option_name}" if option_name else "Scan Alert"
+    lines = []
+    if chosen_menu:
+        lines.append(kv("🎯", "Scan", chosen_menu))
+    meta_parts = []
+    if timestamp:
+        meta_parts.append(f"🕒 <b>Time</b>  {esc(timestamp)} IST")
+    if stock_count is not None:
+        n = int(stock_count)
+        meta_parts.append(f"🔎 <b>{n}</b> {'new stock' if n == 1 else 'new stocks'}")
+    if meta_parts:
+        lines.append(" · ".join(meta_parts))
+
+    footer = (
+        f"🤖 {link('@nse_pkscreener_bot', BOT_URL)} · "
+        f"📜 {link('Disclaimer', DISCLAIMER_URL)} · {link('TOS', TOS_URL)}"
+    )
+    table_lines = [ln for ln in str(table_text or "").splitlines() if ln.strip()]
+
+    def build(rows: int) -> str:
+        body = list(lines)
+        if rows > 0:
+            body.append(f"<pre>{esc(chr(10).join(table_lines[:rows]))}</pre>")
+        return card(heading, icon="🔔", lines=body, footer=footer, limit=limit)
+
+    if not table_lines or len(build(len(table_lines))) <= limit:
+        return build(len(table_lines))
+    for rows in range(len(table_lines) - 1, 1, -1):
+        candidate = build(rows)
+        if len(candidate) <= limit:
+            return candidate
+    return build(0)
+
 def plan_details_html(subscription_name: str, balance, scanner_jobs: str = "", plan_list_html: str = "") -> str:
     """The plan part of /otp. ``plan_list_html`` is trusted markup (a <pre> list plus payment steps)."""
     lines = [kv("💎", "Subscription", subscription_name), kv("💰", "Alerts balance", f"₹ {balance}")]

@@ -430,24 +430,25 @@ class NotificationService:
                 str(scan_id) not in alert_user.scannerJobs):
                 
                 price = '40' if str(scan_id).upper().startswith('P') else '31'
+                from pkscreener.classes import TelegramUI
                 reply_markup = {
                     "inline_keyboard": [
                         [{"text": "Yes! Subscribe", "callback_data": f"SUB_{scan_id}"}]
                     ],
                 }
                 send_message(
-                    message=(
-                        f"🔴 <b>Please check your current alerts, balance and subscriptions "
-                        f"using /OTP before subscribing for alerts</b>.🔴 "
-                        f"If you are not already subscribed to this alert, would you like to "
-                        f"subscribe to this ({scan_id}) automated scan alert for a day during "
-                        f"market hours (NSE - IST timezone)? You will need to pay ₹ {price} "
-                        f"(One time) for automated alerts to {scan_id} all day on the day of "
-                        f"subscription. 🔴 If you say <b>Yes</b>, the corresponding charges "
-                        f"will be deducted from your alerts balance!🔴"
+                    message=TelegramUI.card(
+                        "Subscribe to scan alerts?", icon="🔔",
+                        lines=[
+                            TelegramUI.kv("🎯", "Scan", scan_id, code=True),
+                            TelegramUI.kv("💸", "1-day charge", f"₹ {price} (one-time)"),
+                            "⏰ Alerts run during NSE market hours (IST) for the day of subscription.",
+                            "⚠️ Check your current alerts & balance with /OTP first.",
+                            "<i>Tapping Yes deducts the charge from your alerts balance.</i>",
+                        ],
                     ),
                     userID=user_id,
-                    reply_markup=reply_markup
+                    reply_markup=reply_markup,
                 )
             
             # Case 2: Already subscribed
@@ -705,38 +706,34 @@ def handle_alert_subscriptions_impl(user, message):
             str(scan_id) not in alert_user.scannerJobs):
             
             price = '40' if str(scan_id).upper().startswith('P') else '31'
+            from pkscreener.classes import TelegramUI
             reply_markup = {
                 "inline_keyboard": [
                     [{"text": "Yes! Subscribe", "callback_data": f"SUB_{scan_id}"}]
                 ],
             }
             send_message(
-                message=(
-                    f"🔴 <b>Please check your current alerts, balance and subscriptions "
-                    f"using /OTP before subscribing for alerts</b>.🔴 "
-                    f"If you are not already subscribed to this alert, would you like to "
-                    f"subscribe to this ({scan_id}) automated scan alert for a day during "
-                    f"market hours (NSE - IST timezone)? You will need to pay ₹ {price} "
-                    f"(One time) for automated alerts to {scan_id} all day on the day of "
-                    f"subscription. 🔴 If you say <b>Yes</b>, the corresponding charges "
-                    f"will be deducted from your alerts balance!🔴"
-                ),
+                    message=TelegramUI.card(
+                        "Subscribe to scan alerts?", icon="🔔",
+                        lines=[
+                            TelegramUI.kv("🎯", "Scan", scan_id, code=True),
+                            TelegramUI.kv("💸", "1-day charge", f"₹ {price} (one-time)"),
+                            "⏰ Alerts run during NSE market hours (IST) for the day of subscription.",
+                            "⚠️ Check your current alerts & balance with /OTP first.",
+                            "<i>Tapping Yes deducts the charge from your alerts balance.</i>",
+                        ],
+                    ),
                 userID=user_id,
-                reply_markup=reply_markup
+                reply_markup=reply_markup,
             )
         
         # Case 2: Already subscribed
         elif (alert_user is not None and 
               len(alert_user.scannerJobs) > 0 and 
               str(scan_id) in alert_user.scannerJobs):
-            
+            from pkscreener.classes import TelegramUI
             send_message(
-                message=(
-                    f"Thank you for subscribing to (<b>{scan_id}</b>) automated scan alert! "
-                    f"We truly hope you are enjoying the alerts! You will continue to receive "
-                    f"alerts for the duration of NSE Market hours for today. "
-                    f"For any feedback, drop a note to @ItsOnlyPK."
-                ),
+                message=TelegramUI.already_subscribed_card(str(scan_id)),
                 userID=user_id,
             )
             

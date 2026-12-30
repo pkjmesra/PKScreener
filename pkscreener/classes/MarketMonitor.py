@@ -1190,14 +1190,14 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
                 chosenMenu = f"{choiceSegments[-2]}>{choiceSegments[-1]}"
             else:
                 chosenMenu = f"{choiceSegments[-1]}"
-            
-            
-            result_output = (
-                                f"🔔 {dbTimestamp} IST <b>[{optionName}]\n"
-                                f"{chosenMenu}</b>\n"
-                                f"<pre>{telegram_df_tabulated}</pre>"
-                            )
-            
+            from pkscreener.classes import TelegramUI
+            result_output = TelegramUI.scan_alert_card(
+                option_name=optionName,
+                chosen_menu=chosenMenu,
+                timestamp=dbTimestamp,
+                table_text=telegram_df_tabulated,
+                stock_count=len(telegram_df) if hasattr(telegram_df, "__len__") else None,
+            )
             # Save to file if in Telegram mode
             if telegram:
                 self._saveTelegramOutput(result_output)

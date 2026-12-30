@@ -693,9 +693,12 @@ def updateSubscription(userid, subvalue, subtype="add"):
             + f"{subvalue}"
             + '"}}'
         )
-        ghp_token = PKEnvironment().allSecrets["PKG"]
+        secrets = PKEnvironment().allSecrets
+        ghp_token = secrets.get("CI_PAT") or secrets.get("PKG") or secrets.get("GITHUB_TOKEN")
+        if not ghp_token:
+            return "Uh oh! GitHub token (CI_PAT/PKG/GITHUB_TOKEN) is missing; could not trigger sub-data workflow."
         resp = run_workflow(workflowType="O", repo="PKScreener", owner="pkjmesra", branch=branch, ghp_token=ghp_token, workflow_name=workflow_name, workflow_postData=workflow_postData)
-        if resp is not None and resp.status_code != 204:
+        if resp is None or resp.status_code != 204:
             updatedResults = "Uh oh! We ran into a problem enabling your subscription. Please reach out to @ItsOnlyPK to resolve."
     except Exception as e:
         logger.error(e)
@@ -3633,20 +3636,82 @@ def help_command(update: Update, context: CallbackContext) -> None:
     # Get user that sent /start and log his name
     user = updateCarrier.from_user
     sendAnalytics("help",user.id)
-    if user.id in user_states and user.username.lower() == OWNER_USER.lower():
+    if user.id in user_states and str(user.username or "").lower() == OWNER_USER.lower():
+        raw_text = str(getattr(updateCarrier, "text", "") or "").strip()
         if "_awaiting_input_1" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]
-            user_states[user.id] = f"{hskCmd}_awaiting_input_2_{updateCarrier.text}"
-            update.message.reply_text(TelegramUI.card(f"Update {'balance' if hskCmd == 'UUB' else 'subscription'}", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", updateCarrier.text, code=True), f"✍️ Please enter the {'balance' if hskCmd == 'UUB' else 'subscription'} value:"]), parse_mode="HTML")
+            if not raw_text.isdigit():
+                user_states.pop(user.id, None)
+                update.message.reply_text(TelegramUI.status_card("error", "Invalid UserID", f"Expected a numeric Telegram UserID, got: {TelegramUI.esc(raw_text)}"), parse_mode="HTML")
+                return START_ROUTES
+            if hskCmd == "DUS":
+                uid = int(raw_text)
+                user_states.pop(user.id, None)
+                try:
+                    from PKDevTools.classes.DBManager import PKUserModel
+                    dbMgr = DBManager()
+                    ok_model = dbMgr.updateUserModel(uid, PKUserModel.subscriptionmodel, "0")
+                    dbMgr.updateUserModel(uid, PKUserModel.otpvaliduntil, "")
+                    wf_err = updateSubscription(uid, 0, subtype="remove")
+                    lines = [TelegramUI.kv("🆔", "UserID", uid, code=True), TelegramUI.kv("🗄️", "DB updated", "Yes" if ok_model else "User not found in DB")]
+                    if wf_err:
+                        lines.append(f"⚠️ PDF cleanup workflow warning: {TelegramUI.esc(wf_err)}")
+                    else:
+                        lines.append("⏳ OTP PDF cleanup triggered.")
+                    update.message.reply_text(TelegramUI.card("Subscription disabled", icon="✅", lines=lines), parse_mode="HTML")
+                except Exception as e:
+                    logger.error(e)
+                    update.message.reply_text(TelegramUI.status_card("error", "Disable failed", str(e)), parse_mode="HTML")
+                return START_ROUTES
+            user_states[user.id] = f"{hskCmd}_awaiting_input_2_{raw_text}"
+            update.message.reply_text(TelegramUI.card(f"Update {'balance' if hskCmd == 'UUB' else 'subscription'}", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), f"✍️ Please enter the {'balance delta (e.g. 500 or -100)' if hskCmd == 'UUB' else 'subscription plan value (e.g. 130, 600, 2000, 11000, 22000)'}:"]), parse_mode="HTML")
             return START_ROUTES
         elif "_awaiting_input_2_" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]
             userID = user_states[user.id].split("_")[-1]
-            results = updateSubscription(int(userID), float(updateCarrier.text), subtype="remove" if hskCmd == "DUS" else "add")
-            if results is None:
-                update.message.reply_text(TelegramUI.card(f"{'Balance' if hskCmd == 'UUB' else 'Subscription'} update triggered", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", userID, code=True), TelegramUI.kv("🔢", "Value", updateCarrier.text, code=True), "⏳ Please check with Get Paying users in a few minutes."]), parse_mode="HTML")
-            # Clear user state
-            del user_states[user.id]
+            user_states.pop(user.id, None)
+            try:
+                uid = int(userID)
+                val = float(raw_text)
+            except ValueError:
+                update.message.reply_text(TelegramUI.status_card("error", "Invalid value", f"Expected a numeric value, got: {TelegramUI.esc(raw_text)}"), parse_mode="HTML")
+                return START_ROUTES
+            try:
+                dbMgr = DBManager()
+                if hskCmd == "UUB":
+                    ok = dbMgr.topUpAlertSubscriptionBalance(userID=uid, topup=val)
+                    if ok:
+                        alertUser = dbMgr.alertsForUser(uid)
+                        new_bal = getattr(alertUser, "balance", "N/A") if alertUser else "N/A"
+                        update.message.reply_text(TelegramUI.card("Balance updated", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", uid, code=True), TelegramUI.kv("💰", "Delta", val, code=True), TelegramUI.kv("💳", "New balance", new_bal, code=True)]), parse_mode="HTML")
+                    else:
+                        update.message.reply_text(TelegramUI.status_card("error", "Balance update failed", f"Could not update balance for user {uid}."), parse_mode="HTML")
+                else:
+                    from PKDevTools.classes.DBManager import PKUserModel
+                    model = PKUserSusbscriptions.subscriptionModelFromValue(int(val))
+                    if model == PKSubscriptionModel.No_Subscription:
+                        update.message.reply_text(TelegramUI.status_card("error", "Invalid plan value", f"No paid subscription plan matches value {raw_text}."), parse_mode="HTML")
+                        return START_ROUTES
+                    validity_days = {
+                        PKSubscriptionModel.One_Reg_Scan_Alerts_1_Day: 1,
+                        PKSubscriptionModel.One_Piped_Scan_Alerts_1_Day: 1,
+                        PKSubscriptionModel.All_Scans_1_Day: 1,
+                        PKSubscriptionModel.All_Scans_1_Week: 6,
+                        PKSubscriptionModel.All_Scans_1_Month: 29,
+                        PKSubscriptionModel.All_Scans_6_Months: 179,
+                        PKSubscriptionModel.All_Scans_1_Year: 364,
+                    }.get(model, 1)
+                    valid_until = PKDateUtilities.YmdStringFromDate(PKDateUtilities.currentDateTime(), n=validity_days)
+                    ok_model = dbMgr.updateUserModel(uid, PKUserModel.subscriptionmodel, str(model.value))
+                    dbMgr.updateUserModel(uid, PKUserModel.otpvaliduntil, valid_until)
+                    refreshConsoleAccess(uid)
+                    if ok_model:
+                        update.message.reply_text(TelegramUI.card("Subscription enabled", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", uid, code=True), TelegramUI.kv("💎", "Plan", f"{model.name} ({model.value})", code=True), TelegramUI.kv("📅", "Valid until", valid_until, code=True), "⏳ Console PDF refresh triggered."]), parse_mode="HTML")
+                    else:
+                        update.message.reply_text(TelegramUI.status_card("error", "Subscription update failed", f"User {uid} was not found in the users table."), parse_mode="HTML")
+            except Exception as e:
+                logger.error(e)
+                update.message.reply_text(TelegramUI.status_card("error", "Housekeeping update failed", str(e)), parse_mode="HTML")
             return START_ROUTES
 
     cmds = m0.renderForMenu(
