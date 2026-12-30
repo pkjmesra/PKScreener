@@ -39,7 +39,7 @@ from PKDevTools.classes import Archiver
 from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher
 
 MORNING_ALERT_HOUR = 9
-MORNING_ALERT_MINUTE = 27
+MORNING_ALERT_MINUTE = 43
 argParser = argparse.ArgumentParser()
 required = False
 argParser.add_argument(
