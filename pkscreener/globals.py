@@ -122,6 +122,7 @@ from pkscreener.classes.PhaseTimer import phase_timer
 from concurrent.futures import Future, ThreadPoolExecutor
 from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
 from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+from pkscreener.classes.PKUserRegistration import PKUserRegistration
 from pkscreener.classes.AssetsManager import PKAssetsManager
 from pkscreener.classes.PKAnalytics import PKAnalyticsService
 

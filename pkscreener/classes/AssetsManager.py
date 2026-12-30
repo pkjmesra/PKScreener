@@ -2014,17 +2014,21 @@ class PKAssetsManager:
                     clean_df = pd.DataFrame(index=df_or_dict.index)
                     for col in ohlcv_cols:
                         lo, up = col, col.capitalize()
-                        if lo in df_or_dict.columns and up in df_or_dict.columns:
-                            clean_df[col] = df_or_dict[lo].fillna(df_or_dict[up])
-                        elif lo in df_or_dict.columns:
-                            clean_df[col] = df_or_dict[lo]
-                        elif up in df_or_dict.columns:
-                            clean_df[col] = df_or_dict[up]
+                        lo_s = (df_or_dict[lo].iloc[:, 0] if isinstance(df_or_dict[lo], pd.DataFrame) else df_or_dict[lo]) if lo in df_or_dict.columns else None
+                        up_s = (df_or_dict[up].iloc[:, 0] if isinstance(df_or_dict[up], pd.DataFrame) else df_or_dict[up]) if up in df_or_dict.columns else None
+                        if lo_s is not None and up_s is not None:
+                            clean_df[col] = lo_s.fillna(up_s)
+                        elif lo_s is not None:
+                            clean_df[col] = lo_s
+                        elif up_s is not None:
+                            clean_df[col] = up_s
                     for col in df_or_dict.columns:
                         if col.lower() not in ohlcv_cols and col not in clean_df.columns:
                             clean_df[col] = df_or_dict[col]
                     df_or_dict = clean_df.to_dict("split")
                 stockDict[stock] = df_or_dict
+            if isTrading and not isIntraday and paid_key and not is_trial and len(stockDict) > 0:
+                stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
             return stockDict, len(stockDict) > 0
         except Exception as exc:
             default_logger().debug(f"Encrypted market data load fallback: {exc}")
