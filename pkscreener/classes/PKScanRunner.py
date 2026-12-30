@@ -653,10 +653,6 @@ class PKScanRunner:
             
             # Update worker internal data (stock dictionaries, refresh flag)
             for worker in consumers:
-                stockDictPrimary.clear()
-                stockDictPrimary.update(stockDictPrimary)
-                stockDictSecondary.clear()
-                stockDictSecondary.update(stockDictSecondary)
                 worker.refreshDatabase = True   # force refresh of internal data
                 worker.paused = False           # ensure they are not paused
             
@@ -686,8 +682,8 @@ class PKScanRunner:
                         logging_queue,
                         screenCounter,
                         screenResultsCounter,
-                        (stockDictPrimary if menuOption not in ["C"] else None),
-                        (stockDictSecondary if menuOption not in ["C"] else None),
+                        (stockDictPrimary if (menuOption not in ["C"] or not exists) else None),
+                        (stockDictSecondary if (menuOption not in ["C"] or not exists) else None),
                         PKScanRunner.fetcher.proxyServer,
                         keyboardInterruptEvent,
                         default_logger(),
@@ -873,6 +869,10 @@ class PKScanRunner:
                             signal.signal(signal.SIGBREAK, PKScanRunner.shutdown)
                             sleep(1)
                     worker.terminate()
+                    try:
+                        worker.join(timeout=2)
+                    except Exception:
+                        pass
                     default_logger().debug("Worker terminated!")
                 except OSError as e:  # pragma: no cover
                     default_logger().debug(e, exc_info=True)
@@ -890,6 +890,10 @@ class PKScanRunner:
         PKScanRunner.results_queue = None
         PKScanRunner.scr = None
         PKScanRunner.consumers = None
+        PKScanRunner._cached_consumers = None
+        PKScanRunner._cached_tasks_queue = None
+        PKScanRunner._cached_results_queue = None
+        PKScanRunner._cached_logging_queue = None
 
     @staticmethod
     def shutdown(frame, signum):
