@@ -1801,10 +1801,30 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         if not keyboardInterruptEventFired:
             if not downloadOnly:
                 global tasks_queue, results_queue, consumers, logging_queue
+                if str(menuOption).upper() == "C" and consumers is not None:
+                    PKScanRunner.terminateAllWorkers(
+                        userPassedArgs=userPassedArgs,
+                        consumers=consumers,
+                        tasks_queue=tasks_queue,
+                        testing=testing,
+                    )
+                    tasks_queue = None
+                    results_queue = None
+                    consumers = None
                 scanDictPrimary, scanDictSecondary = _syncWorkersWithMonitorData(stockDictPrimary, stockDictSecondary)
                 with phase_timer("scan"):
                   screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,scanDictPrimary,scanDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
-                if userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
+                if str(menuOption).upper() == "C" and consumers is not None:
+                    PKScanRunner.terminateAllWorkers(
+                        userPassedArgs=userPassedArgs,
+                        consumers=consumers,
+                        tasks_queue=tasks_queue,
+                        testing=testing,
+                    )
+                    tasks_queue = None
+                    results_queue = None
+                    consumers = None
+                elif userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
                     tasks_queue = None
                     results_queue = None
                     consumers = None

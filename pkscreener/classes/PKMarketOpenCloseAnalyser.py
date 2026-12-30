@@ -170,6 +170,9 @@ class PKMarketOpenCloseAnalyser:
         """Write morning-simulated candles to the daily pkl, keeping a baseline of the real file."""
         path = PKMarketOpenCloseAnalyser._dailyCachePath()
         baseline = path + PKMarketOpenCloseAnalyser._BASELINE_SUFFIX
+        if not os.path.isfile(path) and not os.path.isfile(baseline):
+            # Encrypted in-memory mode: no plaintext daily pkl exists on disk; do not create one.
+            return
         if os.path.isfile(path) and not os.path.isfile(baseline):
             temp_path = baseline + ".tmp"
             shutil.copyfile(path, temp_path)
@@ -246,7 +249,7 @@ class PKMarketOpenCloseAnalyser:
             updatedCandleData = None
         if allDailyCandles is not None and len(allDailyCandles) < 1:
             allDailyCandles = None
-        if  ((int_exists or len(stockDictInt) > 0) and (daily_exists or len(stockDict) > 0)) and (updatedCandleData is None or allDailyCandles is None):
+        if  ((int_exists or (stockDictInt and len(stockDictInt) > 0)) and (daily_exists or (stockDict and len(stockDict) > 0))) and (updatedCandleData is None or allDailyCandles is None):
             allDailyCandles = PKMarketOpenCloseAnalyser.getLatestDailyCandleData(daily_cache_file,stockDict)
             morningIntradayCandle = PKMarketOpenCloseAnalyser.getIntradayCandleFromMorning(int_cache_file,sliceWindowDatetime=sliceWindowDatetime,stockDictInt=stockDictInt)
             updatedCandleData = PKMarketOpenCloseAnalyser.combineDailyStockDataWithMorningSimulation(allDailyCandles,morningIntradayCandle)
@@ -274,7 +277,7 @@ class PKMarketOpenCloseAnalyser:
         finally:
             # Always put the real daily candles back, even when the analysis fails.
             restored = PKMarketOpenCloseAnalyser.restoreRealDailyCache()
-        if not restored:
+        if not restored and os.path.isfile(PKMarketOpenCloseAnalyser._dailyCachePath()):
             AssetsManager.PKAssetsManager.saveStockData(allDailyCandles,PKMarketOpenCloseAnalyser.configManager,1,False,False, True)
         return save_df, screen_df
 
@@ -308,10 +311,11 @@ class PKMarketOpenCloseAnalyser:
             PKMarketOpenCloseAnalyser.configManager.period = savedPeriod
             PKMarketOpenCloseAnalyser.configManager.duration = savedDuration
             PKMarketOpenCloseAnalyser.configManager.setConfig(parser, default=True, showFileCreatedText=False)
-            if not exists and len(stockDict) <= 0:
+            if not exists and (not stockDict or len(stockDict) <= 0):
                 OutputControls().printOutput(f"  [+] {colorText.FAIL}{cache_file}{colorText.END} not found under {Archiver.get_user_data_dir()}/ !")
                 OutputControls().printOutput(f"  [+] Please run {colorText.FAIL}pkscreener{colorText.END}{colorText.GREEN} -a Y -e -d -i 1m{colorText.END} and then run this menu option again.")
-                OutputControls().takeUserInput("Press any key to continue...")
+                if not os.environ.get("PKSCREENER_ANALYSIS_SESSION_ID"):
+                    OutputControls().takeUserInput("Press any key to continue...")
         try:
             if (not PKMarketOpenCloseAnalyser._cacheFileIsUsable(copyFilePath)
                     and exists
@@ -353,15 +357,16 @@ class PKMarketOpenCloseAnalyser:
         # We should download a fresh copy anyways because we may have altered the existing copy in
         # the previous run. -- !!!! Not required if we saved at the end of last operation !!!!
             OutputControls().printOutput(f"  [+] {colorText.GREEN}Trying to download {cache_file}{colorText.END}. Please wait ...")
-            stockDict = AssetsManager.PKAssetsManager.loadStockData(stockDict={},configManager=PKMarketOpenCloseAnalyser.configManager,downloadOnly=False,defaultAnswer='Y',retrial=False,forceLoad=False,stockCodes=listStockCodes,isIntraday=False,forceRedownload=True)
+            stockDict = AssetsManager.PKAssetsManager.loadStockData(stockDict={},configManager=PKMarketOpenCloseAnalyser.configManager,downloadOnly=False,defaultAnswer='Y',retrial=False,forceLoad=False,stockCodes=listStockCodes,isIntraday=False,forceRedownload=False)
             exists, cache_file = AssetsManager.PKAssetsManager.afterMarketStockDataExists(intraday=False)
             PKMarketOpenCloseAnalyser.configManager.period = savedPeriod
             PKMarketOpenCloseAnalyser.configManager.duration = savedDuration
             PKMarketOpenCloseAnalyser.configManager.setConfig(parser, default=True, showFileCreatedText=False)
-            if not exists and len(stockDict) <= 0:
+            if not exists and (not stockDict or len(stockDict) <= 0):
                 OutputControls().printOutput(f"  [+] {colorText.FAIL}{cache_file}{colorText.END} not found under {Archiver.get_user_data_dir()}/ !")
                 OutputControls().printOutput(f"  [+] Please run {colorText.FAIL}pkscreener{colorText.END}{colorText.GREEN} -a Y -e -d{colorText.END} and then run this menu option again.")
-                OutputControls().takeUserInput("Press any key to continue...")
+                if not os.environ.get("PKSCREENER_ANALYSIS_SESSION_ID"):
+                    OutputControls().takeUserInput("Press any key to continue...")
         try:
             if (not PKMarketOpenCloseAnalyser._cacheFileIsUsable(copyFilePath)
                     and exists
@@ -577,8 +582,13 @@ class PKMarketOpenCloseAnalyser:
                     daily_candle = mutableAllDailyCandles[stock]
                     if not daily_candle.get("data") or not daily_candle.get("index"):
                         raise ValueError("daily candle is empty")
-                    morningPrice = round(morningIntradayCandle[stock]["data"][0][3],2)
-                    closePrice = round(daily_candle["data"][-1][3],2)
+                    morning_cols = [str(c).strip().lower() for c in morningIntradayCandle[stock].get("columns", [])]
+                    morning_row_raw = morningIntradayCandle[stock]["data"][0]
+                    morning_by_col = dict(zip(morning_cols, morning_row_raw))
+                    daily_cols = [str(c).strip().lower() for c in daily_candle.get("columns", [])]
+                    daily_close_idx = daily_cols.index("close") if "close" in daily_cols else 3
+                    morningPrice = round(float(morning_by_col.get("close", morning_row_raw[3])), 2)
+                    closePrice = round(float(daily_candle["data"][-1][daily_close_idx]), 2)
                     if not pd.notna(closePrice) or not pd.notna(morningPrice):
                         raise ValueError("daily or morning close is unavailable")
                     morning_index = morningIntradayCandle[stock].get("index")
@@ -604,7 +614,17 @@ class PKMarketOpenCloseAnalyser:
                             f"latest daily candle date {daily_index[-1].date() if len(daily_index) else 'missing'} "
                             f"does not match morning intraday date {morning_date}"
                         )
-                    daily_candle["data"] = daily_candle["data"][:-1] + [morningIntradayCandle[stock]["data"][0]]
+                    if daily_cols:
+                        aligned_morning_row = [
+                            morning_by_col.get(
+                                col,
+                                morning_by_col.get("close") if col == "adj close" else daily_candle["data"][-1][idx],
+                            )
+                            for idx, col in enumerate(daily_cols)
+                        ]
+                    else:
+                        aligned_morning_row = morning_row_raw
+                    daily_candle["data"] = daily_candle["data"][:-1] + [aligned_morning_row]
                     original_daily_indexes = daily_candle["index"]
                     original_morning_indexes = morningIntradayCandle[stock]["index"]
                     all_string_indexes = all(
@@ -749,7 +769,9 @@ class PKMarketOpenCloseAnalyser:
                         daily_eod_valid = True
                 eod_ltp = None
                 if daily_eod_valid:
-                    eod_ltp = float(daily["data"][-1][3])
+                    daily_cols = [str(c).strip().lower() for c in daily.get("columns", [])]
+                    daily_close_idx = daily_cols.index("close") if "close" in daily_cols else 3
+                    eod_ltp = float(daily["data"][-1][daily_close_idx])
                 elif intraday_key is not None:
                     intraday = intraday_candles[intraday_key]
                     intraday_df = pd.DataFrame(
@@ -771,8 +793,10 @@ class PKMarketOpenCloseAnalyser:
                 alert_time = default_alert_time
                 if updatedCandleData and updated_key is not None:
                     morning = updatedCandleData[updated_key]
-                    if morning.get("data") and len(morning["data"][-1]) > 3:
-                        morning_ltp = float(morning["data"][-1][3])
+                    morning_cols = [str(c).strip().lower() for c in morning.get("columns", [])]
+                    morning_close_idx = morning_cols.index("close") if "close" in morning_cols else 3
+                    if morning.get("data") and len(morning["data"][-1]) > morning_close_idx:
+                        morning_ltp = float(morning["data"][-1][morning_close_idx])
                     if morning.get("index") and morning["index"][-1] is not None:
                         alert_time = pd.to_datetime(morning["index"][-1])
                         if alert_time.tzinfo is None:
