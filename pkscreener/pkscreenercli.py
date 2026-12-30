@@ -1503,6 +1503,18 @@ def run_monitor_session():
         args = argParser.parse_known_args()[0]
         args.monitor = args.monitor.replace("::", ":").replace('"', "").replace("'", "")
         out.enableMultipleLineOutput = False     # as with -m: the dashboard is not redrawn with cursor moves
+        out.enableUserInput = False
+        # The P menu left its own sub-menus in m1..m4; a scan chain needs the X menus (e.g. the index
+        # menu that knows "12"), so let them be loaded afresh.
+        try:
+            from pkscreener import globals as pkglobals
+            pkglobals.keyboardInterruptEventFired = False
+            if pkglobals.keyboardInterruptEvent.is_set():
+                pkglobals.keyboardInterruptEvent.clear()
+            for sub_menu in (pkglobals.m1, pkglobals.m2, pkglobals.m3, pkglobals.m4):
+                sub_menu.menuDict = {}
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
         _setup_market_monitor(args, reinitialize=True)
         while True:
             runApplication()
@@ -1511,6 +1523,11 @@ def run_monitor_session():
     finally:
         try:
             closeWorkersAndExit()
+            out.enableUserInput = True
+            from pkscreener import globals as pkglobals
+            pkglobals.keyboardInterruptEventFired = False
+            if pkglobals.keyboardInterruptEvent.is_set():
+                pkglobals.keyboardInterruptEvent.clear()
         except Exception as e:
             default_logger().debug(e, exc_info=True)
         args, sys.argv = saved_args, saved_argv
