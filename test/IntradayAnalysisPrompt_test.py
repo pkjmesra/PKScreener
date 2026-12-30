@@ -125,14 +125,6 @@ def test_repeat_log_filter_drops_identical_records_but_never_errors():
     assert f.filter(rec("boom", logging.ERROR)) and f.filter(rec("boom", logging.ERROR))
 
 
-def test_talib_notice_helper_only_logs(capsys):
-    import pkscreener.classes.Pktalib as P
-    with patch("PKDevTools.classes.log.default_logger") as logger:
-        P._noTaLibNotice("x")
-    logger.return_value.warning.assert_called_once_with("x")
-    assert capsys.readouterr().out == ""
-
-
 def test_command_window_gets_inputs_only_status_goes_to_progress():
     from pkscreener.classes.tui.ansi_buffer import AnsiBuffer
     from pkscreener.classes.tui.router import OutputRouter

@@ -31,8 +31,6 @@ This is a temporary script file.
 python setup.py clean build sdist bdist_wheel
 
 """
-import platform
-import subprocess
 import sys
 import os
 import shutil
@@ -60,17 +58,6 @@ elif os.path.exists(os.path.join(__PACKAGENAME__,"requirements.txt")) and os.pat
     with open(os.path.join(__PACKAGENAME__,"requirements.txt"), "r", encoding="utf-8") as fh:
         install_requires = fh.read().splitlines()
         install_requires.append("advanced_ta")
-
-talibWindowsFile = ".github/dependencies/ta_lib-0.6.0-cp312-cp312-win_amd64.whl"
-talibLinuxFile = ".github/dependencies/build_tools/github/talib.sh"
-if "Windows" in platform.system() and os.path.isfile(talibWindowsFile) and os.path.isfile(talibWindowsFile):
-    install_requires = [talibWindowsFile].extend(install_requires)
-elif "Linux" in platform.system() and os.path.isfile(talibLinuxFile) and os.path.isfile(talibLinuxFile):
-    subprocess.Popen(["chmod", "+x", talibLinuxFile])
-    subprocess.Popen(talibLinuxFile, shell=True)
-elif "Darwin" in platform.system():
-    subprocess.Popen("brew install ta-lib && brew upgrade ta-lib", shell=True)
-# For Darwin, brew install ta-lib will work
 
 SYS_MAJOR_VERSION = str(sys.version_info.major)
 SYS_VERSION = SYS_MAJOR_VERSION + "." + str(sys.version_info.minor)

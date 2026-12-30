@@ -666,27 +666,14 @@ class DependencyChecker:
     def warn_about_dependencies():
         """Check for required dependencies and warn if missing.
         
-        This method checks for TA-Lib and pandas_ta_classic dependencies,
-        displaying appropriate warnings and fallback information to the user.
+        This method checks for TA-Lib, displaying a warning to the user if it is missing.
         """
         if not Imports["talib"]:
-            issue_link = "https://github.com/pkjmesra/PKScreener"
-            issue_link = f"\x1b[97m\x1b]8;;{issue_link}\x1b\\{issue_link}\x1b]8;;\x1b\\\x1b[0m"
-            if Imports["pandas_ta_classic"]:
-                # One short line, no pauses: this is a note, not a question.
-                OutputControls().printOutput(
-                    colorText.WARN +
-                    f"  [+] TA-Lib not installed: using pandas_ta_classic (fewer candle patterns). See {issue_link}" +
-                    colorText.END
-                )
-            else:
-                OutputControls().printOutput(
-                    colorText.FAIL +
-                    f"  [+] Neither ta-lib nor pandas_ta_classic found.\n"
-                    f"  [+] Please follow instructions from README: {issue_link}" +
-                    colorText.END
-                )
-                OutputControls().takeUserInput("Press any key to try anyway...")
+            OutputControls().printOutput(
+                colorText.FAIL +
+                "  [+] TA-Lib not found. Install it with: pip install TA-Lib" +
+                colorText.END
+            )
 
 
 # =============================================================================
