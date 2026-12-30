@@ -282,6 +282,17 @@ if __name__ == '__main__':
         except BaseException:
             return False
 
+    def pdfHasCurrentDataKeys(userid, otp, expectedBase, expectedPaid):
+        """True if <userid>.pdf already carries the current daily data keys."""
+        if not expectedBase and not expectedPaid:
+            return True
+        try:
+            from PKDevTools.classes.Pikey import PKPikey
+            base_k, paid_k = PKPikey.readDataKeys(str(userid), str(otp))
+            return base_k == expectedBase and paid_k == expectedPaid
+        except BaseException:
+            return False
+
     def dbUsersOrNone(dbManager):
         """The users, or None when the database cannot be read (an empty answer is treated as down)."""
         try:
@@ -313,6 +324,7 @@ if __name__ == '__main__':
         doc = otpMeta.load(metadataPath())
         dbManager = DBManager()
         users = dbUsersOrNone(dbManager)
+        dailyKeys = dbManager.getDataKeys() if users is not None else None
         rows = [userRow(u) for u in users] if users else []
         needClaim = otpMeta.claims_enforced()
         doc, actions = otpMeta.reconcile(rows, doc, db_up=users is not None, now=now, need_claim=needClaim)
@@ -337,18 +349,21 @@ if __name__ == '__main__':
                     print(f"No signed plan claim for user {uid} (is PK_PLAN_SIGNING_KEY set?); "
                           "leaving the PDF as it is and retrying on the next run")
                     continue
-                if pdfOpensWith(uid, user.lastotp) and (not needClaim or pdfHasClaim(uid, user.lastotp)):
+                expectedBase = (dailyKeys or {}).get("baseKey")
+                expectedPaid = (dailyKeys or {}).get("paidKey") if otpMeta.is_paid_model(model) else None
+                if (pdfOpensWith(uid, user.lastotp)
+                        and (not needClaim or pdfHasClaim(uid, user.lastotp))
+                        and pdfHasCurrentDataKeys(uid, user.lastotp, expectedBase, expectedPaid)):
                     print(f"Adopted the existing OTP/PDF of user {uid}")     # no rotation needed
                 elif pdfOpensWith(uid, user.lastotp):
-                    # opens with the OTP the user already has but carries no claim, so consoles reject
-                    # it: rebuild it with the SAME OTP (nothing for the user to do)
-                    if not PKPikey_create(uid, user.lastotp, claim):
+                    # Rebuild with the SAME OTP to attach/refresh claim and daily data keys
+                    if not PKPikey_create(uid, user.lastotp, claim, expectedBase, expectedPaid):
                         print(f"Could not republish the PDF of user {uid}; will retry on the next run")
                         continue
-                    print(f"Republished the PDF of user {uid} with a plan claim (same OTP)")
+                    print(f"Republished the PDF of user {uid} with updated claim/data keys (same OTP)")
                 else:
                     created, otp = dbManager.refreshOTPForUser(user)
-                    if not created or not PKPikey_create(uid, otp, claim):
+                    if not created or not PKPikey_create(uid, otp, claim, expectedBase, expectedPaid):
                         print(f"Could not issue OTP for user {uid}; will retry on the next run")
                         continue
                 doc = otpMeta.upsert(doc, uid, otpMeta.make_entry(model, planEnd, now, claim=bool(claim)))
@@ -356,11 +371,16 @@ if __name__ == '__main__':
         otpMeta.save(doc, metadataPath())
         commitOTPFiles("UpdateSubscriptions", delete=True)
 
-    def PKPikey_create(uid, otp, claim=None):
+    def PKPikey_create(uid, otp, claim=None, baseDataKey=None, paidDataKey=None):
         from PKDevTools.classes.Pikey import PKPikey
+        kwargs = {}
         if claim:
-            return PKPikey.createFile(str(uid), str(otp), "PKScreener", claim=claim)
-        return PKPikey.createFile(str(uid), str(otp), "PKScreener")
+            kwargs["claim"] = claim
+        if baseDataKey:
+            kwargs["baseDataKey"] = baseDataKey
+        if paidDataKey:
+            kwargs["paidDataKey"] = paidDataKey
+        return PKPikey.createFile(str(uid), str(otp), "PKScreener", **kwargs)
 
     def recordUserInMetadata(userid, remove=False):
         """Reflect an explicit add/remove of a subscription in otp_metadata.json."""

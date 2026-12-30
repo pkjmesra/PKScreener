@@ -90,13 +90,34 @@ def resolve_otp(userid, model, plan_valid_until, db_otp, db_available, deps, cac
 
 def _ok(otp):
     try:
+        from PKDevTools.classes.PKDataCrypto import PKDataCrypto
+        return PKDataCrypto.isValidOTPFormat(otp)
+    except Exception:
+        pass
+    try:
         return int(str(otp)) > 0
     except (TypeError, ValueError):
         return False
 
+def data_keys_for_model(model, db_manager=None):
+    """Return (baseKey, paidKey) for model; Free/Trial models get (baseKey, None)."""
+    try:
+        from PKDevTools.classes.DBManager import DBManager
+        db = db_manager or DBManager()
+        keys = db.getDataKeys()
+        if not keys:
+            return None, None
+        base_key = keys.get("baseKey")
+        paid_key = keys.get("paidKey") if meta.is_paid_model(model) else None
+        return base_key, paid_key
+    except Exception:
+        return None, None
+
+
 
 # --------------------------------------------------------------------------- real dependencies
-def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", branch="SubData", claim_for=None):
+def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", branch="SubData",
+                 claim_for=None, data_keys_for=None):
     """Wire ``resolve_otp`` to GitHub: metadata via the contents API, PDFs via the SafeGitHubCommitter.
 
     ``claim_for(userid, model, plan_valid_until)`` returns the signed plan claim to embed in the PDF
@@ -131,8 +152,20 @@ def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", bra
             print(f"[OTP] No signed plan claim for user {userid} (is PK_PLAN_SIGNING_KEY set?): "
                   "not publishing a PDF that consoles would reject.")
             return False
-        created = (PKPikey.createFile(str(userid), str(otp), str(userid), claim=claim) if claim
-                   else PKPikey.createFile(str(userid), str(otp), str(userid)))
+        base_key, paid_key = (None, None)
+        try:
+            resolver = data_keys_for or data_keys_for_model
+            base_key, paid_key = resolver(model)
+        except Exception:
+            base_key, paid_key = (None, None)
+        kwargs = {}
+        if claim:
+            kwargs["claim"] = claim
+        if base_key:
+            kwargs["baseDataKey"] = base_key
+        if paid_key:
+            kwargs["paidDataKey"] = paid_key
+        created = PKPikey.createFile(str(userid), str(otp), str(userid), **kwargs)
         if not created:
             return False
         path = PKPikey.savedFilePath(str(userid))

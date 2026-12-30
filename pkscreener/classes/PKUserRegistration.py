@@ -54,10 +54,18 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         self._otp = 0
         self.trialMode = False
         self.plan = None  # verified plan claim of the logged-in user: {"m": 600, "v": "2027-01-01", ...}
+        self._baseDataKey = None  # in-memory only; never persisted to disk
+        self._paidDataKey = None  # in-memory only; active paid plans only
 
     @classmethod
     def isTrialMode(cls) -> bool:
         return cls().trialMode or not cls.hasPaidPlan()
+
+    @classmethod
+    def getDataKeys(cls):
+        """Return in-memory (baseDataKey, paidDataKey) read from the user's OTP PDF."""
+        reg = cls()
+        return reg._baseDataKey, (reg._paidDataKey if cls.hasPaidPlan() and not reg.trialMode else None)
 
     @classmethod
     def populateSavedUserCreds(self):
@@ -72,6 +80,8 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         configManager.getConfig(parser)
         PKUserRegistration().userID = ""
         PKUserRegistration().otp = ""
+        PKUserRegistration()._baseDataKey = None
+        PKUserRegistration()._paidDataKey = None
         configManager.otp = ""
         configManager.userID = ""
         configManager.setConfig(parser,default=True,showFileCreatedText=False)
@@ -169,6 +179,15 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                 PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Plan claim {claimStatus} for user {PKUserRegistration().userID}", context="PKUserRegistration.validateToken:ValidationResult.PlanInvalid")
                 PKPikey.removeSavedFile(f"{PKUserRegistration().userID}")
                 return False, ValidationResult.PlanInvalid
+            try:
+                if hasattr(PKPikey, "readDataKeys"):
+                    base_k, paid_k = PKPikey.readDataKeys(f"{PKUserRegistration().userID}", str(PKUserRegistration().otp))
+                    PKUserRegistration()._baseDataKey = base_k
+                    PKUserRegistration()._paidDataKey = paid_k if PKUserRegistration.hasPaidPlan() else None
+            except Exception as key_err:
+                default_logger().debug(f"Could not read data keys from PDF: {key_err}")
+                PKUserRegistration()._baseDataKey = None
+                PKUserRegistration()._paidDataKey = None
             PKUserRegistration.savedUserCreds()
             PKUserRegistration.rememberSession()
             return True, ValidationResult.Success
@@ -289,21 +308,20 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         otp = OutputControls().takeUserInput(f"[+] {colorText.WARN}OTP received on telegram from {colorText.END}{colorText.GREEN}@nse_pkscreener_bot (Use command /otp to get OTP): {colorText.END}",enableUserInput=True) or configManager.otp
         otp = str(otp).strip() if otp is not None and otp is not False else otp
         username = username.strip() if isinstance(username, str) else username
-        invalidOTP = False
         try:
-            otpTest = int(otp)
+            from PKDevTools.classes.PKDataCrypto import PKDataCrypto
+            invalidOTP = not PKDataCrypto.isValidOTPFormat(otp)
         except KeyboardInterrupt: # pragma: no cover
             raise KeyboardInterrupt
         except Exception as e: # pragma: no cover
             default_logger().debug(e, exc_info=True)
-            invalidOTP = True
-            pass
+            invalidOTP = not (otp and len(str(otp).strip()) >= 6)
         if otp is None or len(str(otp)) <= 0:
             OutputControls().printOutput(f"{colorText.WARN}[+] We urge you to register on telegram (/OTP on @nse_pkscreener_bot) and then login to use PKScreener!{colorText.END}\n")
             OutputControls().printOutput(f"{colorText.FAIL}[+] Invalid userID/OTP!{colorText.END}\n{colorText.WARN}[+] Maybe try entering the {colorText.END}{colorText.GREEN}UserID{colorText.END}{colorText.WARN} instead of username?{colorText.END}\n[+] {colorText.WARN}If you have purchased a subscription and are still not able to login, please reach out to {colorText.END}{colorText.GREEN}@ItsOnlyPK{colorText.END} {colorText.WARN}on Telegram!{colorText.END}\n[+] {colorText.FAIL}Please try again or press Ctrl+C to exit!{colorText.END}")
             return PKUserRegistration.presentTrialOptions()
     
-        if len(str(otp)) <= 5 or invalidOTP:
+        if invalidOTP:
             OutputControls().printOutput(f"{colorText.WARN}[+] Please enter a valid OTP!{colorText.END}\n[+] {colorText.FAIL}Please try again or press Ctrl+C to exit!{colorText.END}")
             sleep(3)
             return PKUserRegistration.login()

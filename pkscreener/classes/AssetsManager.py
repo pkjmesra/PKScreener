@@ -840,6 +840,13 @@ class PKAssetsManager:
         
         if not stockDict:
             return stockDict
+        try:
+            from pkscreener.classes.PKUserRegistration import PKUserRegistration
+            if not PKUserRegistration.isTrustedRunner() and PKUserRegistration.isTrialMode():
+                default_logger().debug("Skipping live ticks.json merge in Free/Trial mode (T-1 data only).")
+                return stockDict
+        except Exception:
+            pass
         isTrading = PKDateUtilities.isTradingTime() and (PKDateUtilities.wasTradedOn() or not PKDateUtilities.isTodayHoliday()[0])
         if not isTrading:
             return stockDict
@@ -1894,6 +1901,136 @@ class PKAssetsManager:
         # default_logger().debug(f"Attempted fresh download of {len(stockCodes)} stocks and downloaded {len(processedStocks)} stocks. {len(leftOutStocks)} stocks remaining/ignored.")
         return stockDict, leftOutStocks
 
+    @staticmethod
+    def _resolve_session_data_keys():
+        """Return (baseKey, paidKey, is_trial) from in-memory user PDF or DBManager (CI runner)."""
+        from pkscreener.classes.PKUserRegistration import PKUserRegistration
+        if PKUserRegistration.isTrustedRunner():
+            try:
+                from PKDevTools.classes.DBManager import DBManager
+                keys = DBManager().getDataKeys() or {}
+                return keys.get("baseKey"), keys.get("paidKey"), False
+            except Exception:
+                return None, None, False
+        base_k, paid_k = PKUserRegistration.getDataKeys()
+        return base_k, paid_k, PKUserRegistration.isTrialMode()
+
+    @staticmethod
+    def _fetch_encrypted_blob(filename: str, forceRedownload: bool = False) -> bytes:
+        """Cache and return encrypted .pkl.enc bytes from actions-data-download (never plaintext)."""
+        data_dir = Archiver.get_user_data_dir()
+        local_enc = os.path.join(data_dir, filename)
+        if os.path.exists(local_enc) and not forceRedownload and os.path.getsize(local_enc) > 64:
+            with open(local_enc, "rb") as f:
+                return f.read()
+        url = f"https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/actions-data-download/{filename}"
+        resp = requests.get(url, timeout=60)
+        if resp.status_code != 200 or len(resp.content) <= 64:
+            return b""
+        tmp_path = local_enc + ".tmp"
+        with open(tmp_path, "wb") as f:
+            f.write(resp.content)
+        os.replace(tmp_path, local_enc)
+        return resp.content
+
+    @staticmethod
+    def _decrypt_day_payloads(base_blob: bytes, delta_blob: bytes, latest_date: str,
+                              base_key: str, paid_key: str, is_trial: bool) -> dict:
+        """Decrypt Base (T-1) and optionally Paid Delta (T) strictly in memory."""
+        from PKDevTools.classes.PKDataCrypto import PKDataCrypto
+        base_dict = PKDataCrypto.decryptPickle(
+            base_blob, base_key, aad=f"{latest_date}:base".encode("utf-8")
+        )
+        if paid_key and not is_trial and delta_blob:
+            delta_dict = PKDataCrypto.decryptPickle(
+                delta_blob, paid_key, aad=f"{latest_date}:delta".encode("utf-8")
+            )
+            return PKDataCrypto.mergeBaseAndDelta(base_dict, delta_dict)
+        return base_dict
+
+    @staticmethod
+    def _load_encrypted_market_data(stockDict, isIntraday=False, forceRedownload=False,
+                                    stockCodes=None, isTrading=False):
+        """Download and decrypt Base+Delta (daily) or Intraday .pkl.enc strictly in memory."""
+        try:
+            from PKDevTools.classes.PKDataCrypto import PKDataCrypto
+            base_key, paid_key, is_trial = PKAssetsManager._resolve_session_data_keys()
+            if not base_key and not paid_key:
+                return stockDict, False
+
+            manifest_url = "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/actions-data-download/data_manifest.json"
+            mr = requests.get(manifest_url, timeout=30)
+            if mr.status_code != 200:
+                return stockDict, False
+            manifest = mr.json()
+            latest_date = manifest.get("latest_date", "")
+            target_dmy = manifest.get("target_date_dmy", "")
+
+            if isIntraday:
+                if not paid_key or is_trial:
+                    OutputControls().printOutput(
+                        colorText.WARN
+                        + "\n  [!] Intraday data requires an active Paid subscription."
+                        + colorText.END
+                    )
+                    return stockDict, False
+                enc_name = f"intraday_stock_data_{target_dmy}.pkl.enc"
+                blob = PKAssetsManager._fetch_encrypted_blob(enc_name, forceRedownload=forceRedownload)
+                if not blob:
+                    blob = PKAssetsManager._fetch_encrypted_blob("intraday_1m_candles.pkl.enc", forceRedownload=forceRedownload)
+                if not blob:
+                    return stockDict, False
+                raw = PKDataCrypto.decryptBytes(blob, paid_key, aad=f"{latest_date}:intraday:minute".encode("utf-8"))
+                stockData = pickle.loads(raw)
+            else:
+                if not base_key:
+                    return stockDict, False
+                base_blob = PKAssetsManager._fetch_encrypted_blob(manifest["base_file"], forceRedownload=forceRedownload)
+                if not base_blob:
+                    return stockDict, False
+                delta_blob = b""
+                if paid_key and not is_trial and manifest.get("delta_file"):
+                    delta_blob = PKAssetsManager._fetch_encrypted_blob(manifest["delta_file"], forceRedownload=forceRedownload)
+                stockData = PKAssetsManager._decrypt_day_payloads(
+                    base_blob, delta_blob, latest_date, base_key, paid_key, is_trial
+                )
+                if is_trial or not paid_key:
+                    OutputControls().printOutput(
+                        colorText.WARN
+                        + f"\n  [!] Free/Trial Mode: Showing market data up to previous session (before {latest_date})."
+                        + colorText.END
+                    )
+
+            if not stockData:
+                return stockDict, False
+            requested = set(stockCodes) if stockCodes else None
+            ohlcv_cols = ["open", "high", "low", "close", "volume"]
+            for stock, df_or_dict in stockData.items():
+                if str(stock).isdigit():
+                    continue
+                if requested is not None and stock not in requested:
+                    continue
+                if isinstance(df_or_dict, pd.DataFrame):
+                    clean_df = pd.DataFrame(index=df_or_dict.index)
+                    for col in ohlcv_cols:
+                        lo, up = col, col.capitalize()
+                        if lo in df_or_dict.columns and up in df_or_dict.columns:
+                            clean_df[col] = df_or_dict[lo].fillna(df_or_dict[up])
+                        elif lo in df_or_dict.columns:
+                            clean_df[col] = df_or_dict[lo]
+                        elif up in df_or_dict.columns:
+                            clean_df[col] = df_or_dict[up]
+                    for col in df_or_dict.columns:
+                        if col.lower() not in ohlcv_cols and col not in clean_df.columns:
+                            clean_df[col] = df_or_dict[col]
+                    df_or_dict = clean_df.to_dict("split")
+                stockDict[stock] = df_or_dict
+            return stockDict, len(stockDict) > 0
+        except Exception as exc:
+            default_logger().debug(f"Encrypted market data load fallback: {exc}")
+            return stockDict, False
+
+
     @track_performance("PKAssetsManager_loadStockData")
     @PKHalo(text='  [+] Downloading fresh instruments and their data from Data Providers...', spinner='dots')
     def loadStockData(
@@ -2024,10 +2161,18 @@ class PKAssetsManager:
             f"Stock data cache file:{cache_file} exists ->{str(exists)}"
         )
         stockDataLoaded = False
+        # Prefer encrypted Base (T-1) + Paid Delta (T) payloads decrypted strictly in memory
+        stockDict, stockDataLoaded = PKAssetsManager._load_encrypted_market_data(
+            stockDict,
+            isIntraday=isIntraday,
+            forceRedownload=forceRedownload,
+            stockCodes=stockCodes,
+            isTrading=isTrading,
+        )
         # copyFilePath = os.path.join(Archiver.get_user_data_dir(), f"copy_{cache_file}")
         # if os.path.exists(copyFilePath):
         #     shutil.copy(copyFilePath,srcFilePath) # copy is the saved source of truth
-        if os.path.exists(srcFilePath) and not forceRedownload:
+        if not stockDataLoaded and os.path.exists(srcFilePath) and not forceRedownload:
             # Check if local cache is stale OR has insufficient data before loading
             is_local_stale = False
             has_insufficient_data = False
