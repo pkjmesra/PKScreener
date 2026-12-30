@@ -144,13 +144,14 @@ def describe(code):
 def _describe(code):
     from pkscreener.classes.MenuOptions import INDICES_MAP, PREDEFINED_SCAN_MENU_TEXTS, PREDEFINED_SCAN_MENU_VALUES
     code = str(code or "").strip().replace(":", "_")
-    m = re.fullmatch(r"P_1_(\d+)_(\d+)", code)
+    m = re.fullmatch(r"P_1_(\d+)(?:_(\d+))?", code)
     if m:
-        position, index = int(m.group(1)), m.group(2)
+        position, index = int(m.group(1)), m.group(2) or "12"
         if not 1 <= position <= len(PREDEFINED_SCAN_MENU_TEXTS):
             return None
         title = _clean(PREDEFINED_SCAN_MENU_TEXTS[position - 1])
-        text = f"Predefined scan #{position} on {INDICES_MAP.get(index, 'index ' + index)}\n{title}"
+        idx_label = INDICES_MAP.get(index, "index " + index) if m.group(2) else "default index"
+        text = f"Predefined scan #{position} on {idx_label}\n{title}"
         quoted = re.search(r"'([^']+)'", PREDEFINED_SCAN_MENU_VALUES[position - 1]) \
             if position <= len(PREDEFINED_SCAN_MENU_VALUES) else None
         if quoted:

@@ -113,6 +113,11 @@ class PKAssetsManager:
     _freshCacheVerdicts = set()  # see loadStockData: skips re-unpickling just to check freshness
     _stock_code_cache = {}
     _stock_code_cache_time = {}
+    _encrypted_manifest_cache = None
+    _encrypted_manifest_time = 0.0
+    _encrypted_data_cache = {} 
+    # (isIntraday, latest_date, is_trial, has_paid_key) -> {symbol: split_dict}
+     
     
     fetcher = Fetcher.screenerStockDataFetcher()
     configManager = ConfigManager.tools()
@@ -2001,15 +2006,33 @@ class PKAssetsManager:
             base_key, paid_key, is_trial = PKAssetsManager._resolve_session_data_keys()
             if not base_key and not paid_key:
                 return stockDict, False
-
-            manifest_url = "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/actions-data-download/data_manifest.json"
-            mr = requests.get(manifest_url, timeout=30)
-            if mr.status_code != 200:
-                return stockDict, False
-            manifest = mr.json()
+            now = time.time()
+            if (
+                not forceRedownload
+                and PKAssetsManager._encrypted_manifest_cache is not None
+                and (now - PKAssetsManager._encrypted_manifest_time) < 300
+            ):
+                manifest = PKAssetsManager._encrypted_manifest_cache
+            else:
+                manifest_url = "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/actions-data-download/data_manifest.json"
+                mr = requests.get(manifest_url, timeout=30)
+                if mr.status_code != 200:
+                    return stockDict, False
+                manifest = mr.json()
+                PKAssetsManager._encrypted_manifest_cache = manifest
+                PKAssetsManager._encrypted_manifest_time = now
             latest_date = manifest.get("latest_date", "")
             target_dmy = manifest.get("target_date_dmy", "")
-
+            cache_key = (bool(isIntraday), latest_date, bool(is_trial), bool(paid_key))
+            cached_normalized = None if forceRedownload else PKAssetsManager._encrypted_data_cache.get(cache_key)
+            if cached_normalized is not None:
+                requested = set(stockCodes) if stockCodes else None
+                for stock, split_dict in cached_normalized.items():
+                    if requested is None or stock in requested:
+                        stockDict[stock] = split_dict
+                if isTrading and not isIntraday and paid_key and not is_trial and len(stockDict) > 0:
+                    stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
+                return stockDict, len(stockDict) > 0
             if isIntraday:
                 if not paid_key or is_trial:
                     OutputControls().printOutput(
@@ -2056,12 +2079,10 @@ class PKAssetsManager:
 
             if not stockData:
                 return stockDict, False
-            requested = set(stockCodes) if stockCodes else None
+            normalized_all = {}
             ohlcv_cols = ["open", "high", "low", "close", "volume"]
             for stock, df_or_dict in stockData.items():
                 if str(stock).isdigit():
-                    continue
-                if requested is not None and stock not in requested:
                     continue
                 if isinstance(df_or_dict, pd.DataFrame):
                     clean_df = pd.DataFrame(index=df_or_dict.index)
@@ -2079,7 +2100,12 @@ class PKAssetsManager:
                         if col.lower() not in ohlcv_cols and col not in clean_df.columns:
                             clean_df[col] = df_or_dict[col]
                     df_or_dict = clean_df.to_dict("split")
-                stockDict[stock] = df_or_dict
+                normalized_all[stock] = df_or_dict
+            PKAssetsManager._encrypted_data_cache[cache_key] = normalized_all
+            requested = set(stockCodes) if stockCodes else None
+            for stock, split_dict in normalized_all.items():
+                if requested is None or stock in requested:
+                    stockDict[stock] = split_dict
             if isTrading and not isIntraday and paid_key and not is_trial and len(stockDict) > 0:
                 stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
             return stockDict, len(stockDict) > 0

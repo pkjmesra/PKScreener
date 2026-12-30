@@ -646,12 +646,13 @@ class PKScanRunner:
         Returns:
             tuple: (tasks_queue, results_queue, consumers, logging_queue)
         """
+        in_intraday_analysis = bool(getattr(userPassedArgs, "runintradayanalysis", False))
         current_signature = (
-            str(menuOption).upper(),
+            "INTRADAY_ANALYSIS" if in_intraday_analysis else str(menuOption).upper(),
             PKScanRunner.configManager.period,
             PKScanRunner.configManager.duration,
             bool(stockDictSecondary),
-            bool(getattr(userPassedArgs, "runintradayanalysis", False)),
+            in_intraday_analysis,
         )
         requested_keys = (
             frozenset(stockDictPrimary.keys())
@@ -661,6 +662,7 @@ class PKScanRunner:
         is_piped_or_monitor = userPassedArgs is not None and (
             userPassedArgs.monitor is not None
             or (userPassedArgs.options is not None and "|" in str(userPassedArgs.options))
+            or in_intraday_analysis
         )
 
         # Reuse living consumers only if their forked data/timeframe still covers this scan

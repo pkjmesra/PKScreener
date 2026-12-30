@@ -1324,6 +1324,23 @@ class PKTui:
         self.tooltip = tip
         self.mark_dirty()
 
+    @staticmethod
+    def _cell_to_char_index(text, target_cell):
+        """Map a 0-based terminal display cell column to a character index in ``text``."""
+        if target_cell < 0:
+            return -1
+        from rich.cells import cell_len
+        cell = 0
+        for idx, ch in enumerate(text):
+            w = cell_len(ch)
+            if w == 0:
+                continue
+            if cell <= target_cell < cell + w:
+                return idx
+            cell += w
+        return len(text)
+
+
     def _hover(self, x, y):
         """Rest the pointer on a scan code (P_1_1_12, X_12_9 ...) or a notation (Sideways, (B)(1M), Ⓑ, BO: ...) in the
         Progress, Debug/Live or Final window: say what it means."""
@@ -1338,7 +1355,8 @@ class PKTui:
                 row = y - top - 1                             # inside the border
                 if 0 <= row < len(visible):
                     plain = strip_ansi(visible[row])
-                    col = x - left - 2 + hscroll
+                    cell_col = x - left - 2 + hscroll
+                    col = self._cell_to_char_index(plain, cell_col)
                     code = scandesc.code_at(plain, col)
                     text = scandesc.describe(code) if code else None
                     if text:

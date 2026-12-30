@@ -91,6 +91,7 @@ def entry_at(plain_line, col):
 
 # ------------------------------------------------------------------------------------------------ colours
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
+_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _SEP = re.compile(_D)
 _FAMILY = {1: "red", 2: "green", 3: "yellow", 4: "blue", 5: "magenta", 6: "cyan", 7: "white", 0: "black"}
 _STOCK_COLOURS = {
@@ -110,6 +111,7 @@ _GENERIC = {
 
 def style_at(raw, col):
     """(foreground family, background family) of the character at plain-text column ``col`` of a raw ANSI line; None = default."""
+    raw = _OSC.sub("", raw)
     fg = bg = None
     pos = 0
     last = 0
@@ -147,7 +149,7 @@ def color_entry(raw_lines, row, col):
     """(title, text) explaining the colour of the table cell under (row, plain column) - or None. Only cells of a column
     whose header is known: ``Stock`` gets the stage-two meaning, others the general red/green/yellow/white reading."""
     try:
-        plain = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l) for l in raw_lines]
+        plain = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", _OSC.sub("", l)) for l in raw_lines]
         line = plain[row]
         if col < 0 or col >= len(line) or not line[col].strip() or _SEP.fullmatch(line[col]):
             return None

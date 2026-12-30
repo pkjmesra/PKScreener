@@ -1804,7 +1804,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         if not keyboardInterruptEventFired:
             if not downloadOnly:
                 global tasks_queue, results_queue, consumers, logging_queue
-                if str(menuOption).upper() == "C" and consumers is not None:
+                if str(menuOption).upper() == "C" and not (userPassedArgs is not None and userPassedArgs.runintradayanalysis) and consumers is not None:
                     PKScanRunner.terminateAllWorkers(
                         userPassedArgs=userPassedArgs,
                         consumers=consumers,
@@ -1817,7 +1817,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 scanDictPrimary, scanDictSecondary = _syncWorkersWithMonitorData(stockDictPrimary, stockDictSecondary)
                 with phase_timer("scan"):
                   screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,scanDictPrimary,scanDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
-                if str(menuOption).upper() == "C" and consumers is not None:
+                if str(menuOption).upper() == "C" and not (userPassedArgs is not None and userPassedArgs.runintradayanalysis) and consumers is not None:
                     PKScanRunner.terminateAllWorkers(
                         userPassedArgs=userPassedArgs,
                         consumers=consumers,
