@@ -1161,13 +1161,14 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
         Returns:
             str: Formatted output string
         """
-        maxcolwidths = maxcolwidths if maxcolwidths is not None else [None, None, 4, 3]
         result_output = ""
         telegram_df_tabulated = ""
         
         if telegram_df is not None:
             STD_ENCODING = sys.stdout.encoding if sys.stdout is not None else 'utf-8'
-            
+            if maxcolwidths is None:
+                from pkscreener.classes import TelegramUI
+                maxcolwidths = TelegramUI.telegram_table_widths(telegram_df, showindex=False)
             try:
                 telegram_df_tabulated = colorText.miniTabulator().tabulate(
                     telegram_df,
@@ -1206,20 +1207,7 @@ class MarketMonitor(SingletonMixin, metaclass=SingletonType):
     
     def _cleanTelegramOutput(self, text):
         """Clean up formatting in Telegram output."""
-        replacements = [
-            ("-K-----S-----C-----R", "-K-----S----C---R"),
-            ("%  ", "% "),
-            ("=K=====S=====C=====R", "=K=====S====C===R"),
-            ("Vol  |", "Vol|"),
-            ("x  ", "x"),
-            ("-E-----N-----E-----R", "-E-----N----E---R"),
-            ("=E=====N=====E=====R", "=E=====N====E===R"),
-        ]
-        
-        result = text
-        for old, new in replacements:
-            result = result.replace(old, new)
-        return result
+        return str(text or "").strip()
     
     def _saveTelegramOutput(self, result_output):
         """Save Telegram output to file."""

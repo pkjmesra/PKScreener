@@ -635,6 +635,37 @@ def scan_alert_card(
             return candidate
     return build(0)
 
+def telegram_table_widths(df, max_total_width: int = 34, showindex: bool = True, min_stock_width: int = 8):
+    """
+    Compute ``maxcolwidths`` for a compact Telegram ``<pre>`` table.
+
+    All numeric columns (LTP, Ch%, Vol, Hgh, EoD) stay uncapped (``None``) so 2–3 digit %
+    changes and 4–5 char volumes never wrap; only the Stock column is capped if needed so
+    the total table width fits within ``max_total_width`` on standard smartphones.
+    """
+    if df is None or len(df) == 0 or len(df.columns) == 0:
+        return None
+    cols = list(df.columns)
+    if showindex:
+        total_cols = 1 + len(cols)
+        stock_vals = [str(df.index.name or "")] + [str(v) for v in df.index]
+        other_cols = cols
+    else:
+        total_cols = len(cols)
+        stock_vals = [str(cols[0])] + [str(v) for v in df[cols[0]]]
+        other_cols = cols[1:]
+    borders = total_cols + 1
+    other_width = sum(
+        max([len(str(c))] + [len(str(v)) for v in df[c]])
+        for c in other_cols
+    )
+    budget = max(min_stock_width, max_total_width - other_width - borders)
+    stock_width = max((len(s) for s in stock_vals), default=0)
+    if stock_width <= budget:
+        return None
+    return [budget] + [None] * (total_cols - 1)
+
+
 def plan_details_html(subscription_name: str, balance, scanner_jobs: str = "", plan_list_html: str = "") -> str:
     """The plan part of /otp. ``plan_list_html`` is trusted markup (a <pre> list plus payment steps)."""
     lines = [kv("💎", "Subscription", subscription_name), kv("💰", "Alerts balance", f"₹ {balance}")]

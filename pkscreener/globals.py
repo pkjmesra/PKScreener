@@ -3462,20 +3462,9 @@ def _formatTelegramScanCaption(saveResultsTrimmed, caption, elapsed_text):
         caption_df,
         headers="keys",
         tablefmt=colorText.No_Pad_GridFormat,
-        maxcolwidths=[None, None, 4, 3],
+        maxcolwidths=TelegramUI.telegram_table_widths(caption_df, showindex=True),
     ).encode("utf-8").decode(STD_ENCODING)
-    caption_results = caption_results.replace(
-        "-K-----S-----C-----R", "-K-----S----C---R"
-    ).replace("%  ", "% ").replace(
-        "=K=====S=====C=====R", "=K=====S====C===R"
-    ).replace("Vol  |", "Vol|").replace("Hgh  |", "Hgh|").replace(
-        "EoD  |", "EoD|"
-    ).replace("x  ", "x")
-    caption_results = ImageUtility.PKImageTools.removeAllColorStyles(
-        caption_results.replace("-E-----N-----E-----R", "-E-----N----E---R").replace(
-            "=E=====N=====E=====R", "=E=====N====E===R"
-        )
-    )
+    caption_results = ImageUtility.PKImageTools.removeAllColorStyles(caption_results).strip()
     final_caption = TelegramUI.scan_caption(caption, elapsed_text, caption_results)
     return caption, final_caption
 
