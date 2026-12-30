@@ -432,25 +432,18 @@ def monitorOptionForScanId(scanId):
 
 def activeScanOptions(dbManager):
     """
-    {scanId: monitor option} for every scan the alert monitor must run right now: each scan with an
-    individual subscriber, plus the whole all-scans catalog while anyone holds an all-scans package.
+    {scanId: monitor option} for every scan the alert monitor must run right now:
+    ONLY scans that at least one user has explicitly subscribed to.
     """
     options = {}
-    allScansWanted = False
     for job in dbManager.scannerJobsWithActiveUsers() or []:
         subscribers = [u for u in job.userIds if str(u).strip()]
         scanId = canonicalScanId(job.scannerId)
         if scanId == ALL_SCANS_ID:
-            allScansWanted = allScansWanted or bool(subscribers)
             continue
         option = monitorOptionForScanId(scanId) if subscribers else None
         if option is not None:
             options[scanId] = option
-    if allScansWanted:
-        for scanId in allScansCatalog():
-            option = monitorOptionForScanId(scanId)
-            if option is not None:
-                options.setdefault(scanId, option)
     return options
 
 
@@ -549,7 +542,8 @@ def _subscribeDailyLegacy(dbManager, userId, scanId, price):
 
 def notifySubscribers(dbManager, scanId, message, sender=None):
     """
-    Send an alert to every subscriber of a scan and record it in the alerts summary.
+    Send an alert ONLY to users who explicitly subscribed to ``scanId``
+    (holding an All_Scans plan does not auto-broadcast unsubscribed scans).
     Returns the list of user ids it was sent to.
     """
     scanId = canonicalScanId(scanId)
@@ -557,7 +551,6 @@ def notifySubscribers(dbManager, scanId, message, sender=None):
         from PKDevTools.classes.Telegram import send_message as sender
     sent = []
     recipients = {str(u).strip() for u in (dbManager.usersForScannerJobId(scanId) or [])}
-    recipients |= {str(u).strip() for u in (dbManager.usersForScannerJobId(ALL_SCANS_ID) or [])}  # all-scans packages
     for userId in sorted(recipients):
         if not userId.lstrip("-").isdigit():
             continue  # blank / malformed entries left by the ';' separated column
@@ -572,15 +565,14 @@ def notifySubscribers(dbManager, scanId, message, sender=None):
 
 def isUserSubscribedToScan(dbManager, userId, scanId):
     """
-    True if this user already gets alerts for the scan today: subscribed to it directly, or holding
-    an all-scans package. A DB failure answers False (the user is then simply offered the plans).
+    True if this user explicitly subscribed to alerts for ``scanId`` today.
+    A DB failure answers False (the user is then simply offered the plans).
     """
     try:
         uid = str(int(userId))
         scanId = canonicalScanId(scanId)
-        for candidate in (scanId, ALL_SCANS_ID):
-            if uid in {str(u).strip() for u in (dbManager.usersForScannerJobId(candidate) or [])}:
-                return True
+        if uid in {str(u).strip() for u in (dbManager.usersForScannerJobId(scanId) or [])}:
+            return True
     except Exception as e:  # pragma: no cover
         default_logger().debug(e, exc_info=True)
     return False
