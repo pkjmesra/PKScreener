@@ -3906,11 +3906,6 @@ def runpkscreenerbot(availability=True) -> None:
     conv_handler = ConversationHandler(
         entry_points=[CommandHandler("start", start),
                       CommandHandler("otp", otp),
-                      CommandHandler("setplan", ownerSetPlan),
-                      CommandHandler("extendplan", ownerExtendPlan),
-                      CommandHandler("giveaway", ownerGiveawayPlan),
-                      CommandHandler("trigger_scans", manual_trigger),
-                      CommandHandler("stop_trigger_scans", stop_trigger),
                       CommandHandler("check", matchUTR)],
         states={
             START_ROUTES: [
@@ -3941,8 +3936,12 @@ def runpkscreenerbot(availability=True) -> None:
         dispatcher.add_handler(handler)
     for handler in conv_handler.states[START_ROUTES]:
         dispatcher.add_handler(handler)
-    # dispatcher.add_handler(CommandHandler("otp", otp))
-    # dispatcher.add_handler(CommandHandler("check", matchUTR))
+    # Register commands and ConversationHandler
+    dispatcher.add_handler(CommandHandler("setplan", ownerSetPlan))
+    dispatcher.add_handler(CommandHandler("extendplan", ownerExtendPlan))
+    dispatcher.add_handler(CommandHandler("giveaway", ownerGiveawayPlan))
+    dispatcher.add_handler(CommandHandler("trigger_scans", manual_trigger))
+    dispatcher.add_handler(CommandHandler("stop_trigger_scans", stop_trigger))
     dispatcher.add_handler(CommandHandler("help", help_command))
     dispatcher.add_handler(
         MessageHandler(Filters.text & ~Filters.command, natural_language_handler)

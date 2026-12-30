@@ -1953,7 +1953,6 @@ class PKAssetsManager:
                 if keys.get("baseKey") or keys.get("paidKey"):
                     return keys.get("baseKey"), keys.get("paidKey"), False
             except Exception:
-                return None, None, False
                 pass
             base_k, paid_k = PKAssetsManager._fetch_datakeys_turso_http()
             return base_k, paid_k, False
