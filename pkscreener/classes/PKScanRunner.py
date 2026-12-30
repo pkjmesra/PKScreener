@@ -69,6 +69,8 @@ class PKScanRunner:
     _cached_results_queue = None
     _cached_logging_queue = None
     _cached_log_queue_reader = None
+    _cached_worker_signature = None
+    _cached_stock_keys = frozenset()
 
     @staticmethod
     def cleanup():
@@ -85,6 +87,8 @@ class PKScanRunner:
             PKScanRunner._cached_consumers = None
             PKScanRunner._cached_tasks_queue = None
             PKScanRunner._cached_results_queue = None
+            PKScanRunner._cached_worker_signature = None
+            PKScanRunner._cached_stock_keys = frozenset()
             
     @staticmethod
     def initDataframes():
@@ -642,28 +646,51 @@ class PKScanRunner:
         Returns:
             tuple: (tasks_queue, results_queue, consumers, logging_queue)
         """
-        # If we already have living consumers, reuse them
-        if (PKScanRunner._cached_consumers is not None and 
-            all(worker.is_alive() for worker in PKScanRunner._cached_consumers if hasattr(worker, 'is_alive'))):
-            
-            tasks_queue = PKScanRunner._cached_tasks_queue
-            results_queue = PKScanRunner._cached_results_queue
-            consumers = PKScanRunner._cached_consumers
-            logging_queue = PKScanRunner._cached_logging_queue
-            
-            # Update worker internal data (stock dictionaries, refresh flag)
-            for worker in consumers:
-                worker.refreshDatabase = True   # force refresh of internal data
-                worker.paused = False           # ensure they are not paused
-            
-            # Clear any leftover results from previous scan
-            while not results_queue.empty():
-                try:
-                    results_queue.get_nowait()
-                except:
-                    break
-            
-            return tasks_queue, results_queue, consumers, logging_queue
+        current_signature = (
+            str(menuOption).upper(),
+            PKScanRunner.configManager.period,
+            PKScanRunner.configManager.duration,
+            bool(stockDictSecondary),
+            bool(getattr(userPassedArgs, "runintradayanalysis", False)),
+        )
+        requested_keys = (
+            frozenset(stockDictPrimary.keys())
+            if hasattr(stockDictPrimary, "keys")
+            else frozenset()
+        )
+        is_piped_or_monitor = userPassedArgs is not None and (
+            userPassedArgs.monitor is not None
+            or (userPassedArgs.options is not None and "|" in str(userPassedArgs.options))
+        )
+
+        # Reuse living consumers only if their forked data/timeframe still covers this scan
+        if PKScanRunner._cached_consumers is not None:
+            can_reuse = (
+                all(worker.is_alive() for worker in PKScanRunner._cached_consumers if hasattr(worker, "is_alive"))
+                and PKScanRunner._cached_worker_signature == current_signature
+                and requested_keys.issubset(PKScanRunner._cached_stock_keys)
+                and (is_piped_or_monitor or not PKDateUtilities.isTradingTime())
+            )
+            if can_reuse:
+                tasks_queue = PKScanRunner._cached_tasks_queue
+                results_queue = PKScanRunner._cached_results_queue
+                consumers = PKScanRunner._cached_consumers
+                logging_queue = PKScanRunner._cached_logging_queue
+                for worker in consumers:
+                    worker.paused = False
+                while not results_queue.empty():
+                    try:
+                        results_queue.get_nowait()
+                    except Exception:
+                        break
+                return tasks_queue, results_queue, consumers, logging_queue
+            # Different menu/universe/timeframe or stale live-market data: cleanly tear down old workers
+            PKScanRunner.terminateAllWorkers(
+                userPassedArgs=userPassedArgs,
+                consumers=PKScanRunner._cached_consumers,
+                tasks_queue=PKScanRunner._cached_tasks_queue,
+                testing=False,
+            )
         
         # Otherwise, create new workers (first time only)
         tasks_queue, results_queue, totalConsumers, logging_queue = PKScanRunner.initQueues(len(items), userPassedArgs)
@@ -713,7 +740,8 @@ class PKScanRunner:
         PKScanRunner._cached_tasks_queue = tasks_queue
         PKScanRunner._cached_results_queue = results_queue
         PKScanRunner._cached_logging_queue = logging_queue
-        
+        PKScanRunner._cached_worker_signature = current_signature
+        PKScanRunner._cached_stock_keys = requested_keys
         # Start the log reader once
         if logging_queue is not None and PKScanRunner._cached_log_queue_reader is None:
             PKScanRunner._cached_log_queue_reader = LogQueueReader(logging_queue)
@@ -894,6 +922,8 @@ class PKScanRunner:
         PKScanRunner._cached_tasks_queue = None
         PKScanRunner._cached_results_queue = None
         PKScanRunner._cached_logging_queue = None
+        PKScanRunner._cached_worker_signature = None
+        PKScanRunner._cached_stock_keys = frozenset()
 
     @staticmethod
     def shutdown(frame, signum):
