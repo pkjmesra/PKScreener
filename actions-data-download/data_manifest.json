@@ -1,0 +1,11 @@
+{
+  "base_file": "stock_data_base_30122026.pkl.enc",
+  "base_symbols": 2524,
+  "delta_file": "stock_data_delta_30122026.pkl.enc",
+  "delta_symbols": 2513,
+  "generic_base_file": "daily_candles_base.pkl.enc",
+  "generic_delta_file": "daily_candles_delta.pkl.enc",
+  "latest_date": "2026-12-30",
+  "target_date_dmy": "30122026",
+  "version": 1
+}
