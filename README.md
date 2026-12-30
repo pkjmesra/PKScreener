@@ -29,6 +29,18 @@
 
 🆓 **Free & open source** · 🇮🇳 **Made in India** · 💻 **Windows · macOS · Linux · Docker** · 🔧 **Fully configurable**
 
+Funding
+=======
+
+PKScreener is an independent open source project, but we rely on patronage and funded development in order to maintain that independence.  The easiest way
+to ensure that PKScreener remains community-focused and free of any one organization's agenda is to
+[sponsor our project through GitHub](https://github.com/sponsors/pkjmesra).
+All sponsorship money goes directly toward funding the labor necessary to maintain PKScreener, support the user community, and implement bug fixes and
+strategically important features.
+
+[![Sponsor PKScreener](https://img.shields.io/github/sponsors/pkjmesra?label=Sponsors&logo=GitHub)](https://github.com/sponsors/pkjmesra)
+
+
 ## ⚡ Quick start
 
 ```bash
