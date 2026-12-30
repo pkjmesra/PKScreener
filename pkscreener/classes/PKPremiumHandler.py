@@ -32,42 +32,72 @@ from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.Environment import PKEnvironment
 from PKDevTools.classes.UserSubscriptions import PKUserSusbscriptions, PKSubscriptionModel
-from pkscreener.classes.FreeScanOfTheDay import P_DEFAULT_INDEX, SUBMENU_SCANS, FREE_X_INDICES
+from pkscreener.classes import FreeScanOfTheDay
+from pkscreener.classes.ScanEntitlements import isBasicScan
+
+
 class PKPremiumHandler:
 
     @classmethod
-    def hasPremium(self,mnu:menu):
-        findingPremium = True
-        consideredMenu = mnu
-        if consideredMenu is None:
-            return False
-        isPremium = consideredMenu.isPremium #False
-        if (PKUserRegistration.isTrialMode() or PKUserRegistration.hasPaidPlan()) and PKUserRegistration.sessionValidated() and (mnu.menuKey in FREE_X_INDICES or mnu.menuKey in SUBMENU_SCANS or mnu.menuKey in P_DEFAULT_INDEX):
-            return True
-        # while findingPremium:
-        #     findingPremium = not consideredMenu.isPremium
-        #     if findingPremium:
-        #         if consideredMenu.parent is not None:
-        #             consideredMenu = consideredMenu.parent
-        #         else:
-        #             findingPremium = False
-        #     else:
-        #         isPremium = True
-        return (PKPremiumHandler.showPremiumDemoOptions(mnu) == ValidationResult.Success) or PKUserRegistration.isTrustedRunner() if isPremium else (not isPremium)
-    
+    def _printFreeScansOfTheDay(cls):
+        regular, piped = FreeScanOfTheDay.todays()
+        OutputControls().printOutput(
+            f"\n[+] {colorText.WARN}Trial / Limited Mode only permits basic scans (X:0, X:1) "
+            f"and today's Free Scans of the Day:{colorText.END}\n"
+            f"    • {colorText.GREEN}{regular}{colorText.END} - {FreeScanOfTheDay.label(regular)}\n"
+            f"    • {colorText.GREEN}{piped}{colorText.END} - {FreeScanOfTheDay.label(piped)}\n"
+        )
+
     @classmethod
-    def showPremiumDemoOptions(self,mnu):
-        from pkscreener.classes import Utility, ConsoleUtility
+    def hasPremium(cls, mnu: menu, scanId: str = None):
+        if mnu is None:
+            return False
+        if PKUserRegistration.isTrustedRunner():
+            return True
+        if not mnu.isPremium:
+            return True
+
+        # Paid subscriber (not in explicit trialMode) with a verified OTP session
+        if (
+            PKUserRegistration.sessionValidated()
+            and not PKUserRegistration.isTrialMode()
+            and PKUserRegistration.hasPaidPlan()
+        ):
+            return True
+
+        # Trial / Limited Mode (or free-plan user): must be OTP-validated and match a free scan
+        if PKUserRegistration.isTrialMode():
+            if not PKUserRegistration.sessionValidated():
+                res = PKUserRegistration.login()
+                if res not in (ValidationResult.Success, ValidationResult.Trial) or not PKUserRegistration.sessionValidated():
+                    return False
+            if scanId and (isBasicScan(scanId) or FreeScanOfTheDay.isFreeScan(scanId)):
+                return True
+            cls._printFreeScansOfTheDay()
+            return cls.showPremiumDemoOptions(mnu) == ValidationResult.Success
+
+        return cls.showPremiumDemoOptions(mnu) == ValidationResult.Success
+
+    @classmethod
+    def showPremiumDemoOptions(cls, mnu):
+        from pkscreener.classes import ConsoleUtility
         result, reason = PKUserRegistration.validateToken()
         ConsoleUtility.PKConsoleTools.clearScreen(forceTop=True)
-        if result and reason == ValidationResult.Success and PKUserRegistration.hasPaidPlan():
+        if (
+            result
+            and reason == ValidationResult.Success
+            and not PKUserRegistration.isTrialMode()
+            and PKUserRegistration.hasPaidPlan()
+        ):
             return reason
         elif not result and reason == ValidationResult.BadOTP:
             return PKUserRegistration.login(trialCount=1)
         else:
             is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
-            if not is_subscription_enabled:
+            if not is_subscription_enabled and not PKUserRegistration.isTrialMode():
                 return PKUserRegistration.login()
+            if PKUserRegistration.isTrialMode():
+                cls._printFreeScansOfTheDay()
             OutputControls().printOutput(f"[+] {colorText.GREEN}{mnu.menuText}{colorText.END}\n[+] {colorText.WARN}This is a premium/paid feature.{colorText.END}\n[+] {colorText.WARN}You do not seem to have a paid subscription to PKScreener or you are not logged-in. Please login!!{colorText.END}\n[+] {colorText.GREEN}If you would like to subscribe, please pay UPI: PKScreener@APL{colorText.END}\n[+] {colorText.GREEN}Or, Use GitHub sponsor link to sponsor: https://github.com/sponsors/pkjmesra?frequency=recurring&sponsor=pkjmesra{colorText.END}\n[+] {colorText.WARN}Or, Drop a message to {colorText.END}{colorText.GREEN}@ItsOnlyPK{colorText.END}{colorText.WARN} on telegram{colorText.END}\n[+] {colorText.WARN}Follow instructions in the response message to{colorText.END} {colorText.GREEN}/OTP on @nse_pkscreener_bot on telegram{colorText.END} {colorText.WARN}for subscription details!{colorText.END}")
             m = menus()
             m.renderUserDemoMenu()

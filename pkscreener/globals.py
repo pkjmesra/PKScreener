@@ -892,7 +892,7 @@ def initPostLevel0Execution(menuOption=None, indexOption=None, executeOption=Non
         if (str(indexOption).isnumeric() and int(indexOption) > 1 and str(executeOption).isnumeric() and int(str(executeOption)) <= MAX_SUPPORTED_MENU_OPTION) or \
             str(indexOption).upper() in ["S", "E", "W"]:
             ensureMenusLoaded(menuOption,indexOption,executeOption)
-            if not PKPremiumHandler.hasPremium(m1.find(str(indexOption).upper())):
+            if not PKPremiumHandler.hasPremium(m1.find(str(indexOption).upper()), scanId=_resolveEntitlementScanId(menuOption, indexOption, executeOption)):
                 PKAnalyticsService().send_event(f"non_premium_user_{menuOption}_{indexOption}_{executeOption}")
                 return None, None
         if indexOption == "" or indexOption is None:
@@ -997,7 +997,7 @@ def initPostLevel1Execution(indexOption, executeOption=None, skip=[], retrial=Fa
                 ) or "9"
                 OutputControls().printOutput(colorText.END, end="")
             ensureMenusLoaded("X",indexOption,executeOption)
-            if not PKPremiumHandler.hasPremium(m2.find(str(executeOption))):
+            if not PKPremiumHandler.hasPremium(m2.find(str(executeOption)), scanId=_resolveEntitlementScanId(selectedChoice.get("0", "X"), indexOption, executeOption)):
                 PKAnalyticsService().send_event(f"non_premium_user_X_{indexOption}_{executeOption}")
                 return None, None
             if executeOption == "":
@@ -1236,8 +1236,10 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     # Print Level 1 menu options
     selectedMenu = initExecution(menuOption=menuOption)
     menuOption = selectedMenu.menuKey
-    if menuOption in ["F", "M", "S", "B", "G", "C", "P", "D"] or selectedMenu.isPremium:
-        ensureMenusLoaded(menuOption,indexOption,executeOption)
+    if menuOption in ["F", "M", "S", "B", "G", "C", "D"] or (
+        menuOption == "P" and not PKUserRegistration.isTrialMode()
+    ) or (selectedMenu.isPremium and menuOption != "P"):
+        ensureMenusLoaded(menuOption, indexOption, executeOption)
         if not PKPremiumHandler.hasPremium(selectedMenu):
             PKAnalyticsService().send_event(f"non_premium_user_{menuOption}_{indexOption}_{executeOption}")
             PKAnalyticsService().send_event("app_exit")
@@ -1541,7 +1543,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     
     if str(indexOption).isnumeric() and int(indexOption) > 1 and executeOption <= MAX_SUPPORTED_MENU_OPTION:
         ensureMenusLoaded(menuOption,indexOption,executeOption)
-        if not PKPremiumHandler.hasPremium(m2.find(str(executeOption).upper())):
+        if not PKPremiumHandler.hasPremium(m2.find(str(executeOption).upper()), scanId=_resolveEntitlementScanId(menuOption, indexOption, executeOption)):
             PKAnalyticsService().send_event(f"non_premium_user_{menuOption}_{indexOption}_{executeOption}")
             PKAnalyticsService().send_event("app_exit")
             sys.exit(0)
@@ -5031,6 +5033,17 @@ def userReportName(userMenuOptions):
     choices = f"{choices}{'_i' if userPassedArgs.intraday else ''}"
     return choices
 
+def _resolveEntitlementScanId(menuOption, indexOption, executeOption):
+    import re
+    progress = getattr(userPassedArgs, "progressstatus", None) if userPassedArgs is not None else None
+    if progress:
+        m = re.search(r"(P_1_\d+_\d+)", str(progress))
+        if m:
+            return m.group(1)
+    if menuOption and indexOption is not None and executeOption is not None:
+        return f"{str(menuOption).upper()}_{indexOption}_{executeOption}"
+    return None
+    
 def cleanupLocalResults():
     """
     Clean up local non-essential system generated data files.

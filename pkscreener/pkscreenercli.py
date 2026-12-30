@@ -1792,7 +1792,10 @@ def pkscreenercli():
         auth_not_required = LoggedIn or args.telegram or args.bot or args.systemlaunched or args.testbuild
         if not auth_not_required:
             result = PKUserRegistration.login()
-            if (result == ValidationResult.Success and PKUserRegistration.sessionValidated()) or PKUserRegistration.isTrustedRunner():
+            if (
+                result in (ValidationResult.Success, ValidationResult.Trial)
+                and PKUserRegistration.sessionValidated()
+            ) or PKUserRegistration.isTrustedRunner():
                 LoggedIn = True
             else:
                 sys.exit(0)

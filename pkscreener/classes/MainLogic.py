@@ -803,7 +803,12 @@ def handle_predefined_menu(
     
     if predefinedOption not in ["1", "2", "3", "4", "5"]:
         return (True, None, listStockCodes)
-    
+    from pkscreener.classes.PKUserRegistration import PKUserRegistration
+    from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+
+    if PKUserRegistration.isTrialMode() and predefinedOption != "1":
+        if not PKPremiumHandler.hasPremium(m0.find("P"), scanId=f"P_{predefinedOption}"):
+            return (True, None, listStockCodes)
     selectedChoice["1"] = predefinedOption
     update_hierarchy_cb()
     
@@ -863,6 +868,13 @@ def _handle_predefined_option_1_4(
     selectedChoice["2"] = selPredefinedOption
     update_hierarchy_cb()
     
+    from pkscreener.classes.PKUserRegistration import PKUserRegistration
+    from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+    if PKUserRegistration.isTrialMode():
+        idx = str(selIndexOption or configManager.defaultIndex)
+        if not PKPremiumHandler.hasPremium(m0.find("P"), scanId=f"P_1_{selPredefinedOption}_{idx}"):
+            return (True, None, listStockCodes)
+            
     if userPassedArgs.pipedmenus is not None:
         chosenOptions = scannerOption.split("-o ")[1]
         userPassedArgs.options = chosenOptions.replace("'", "")
@@ -914,7 +926,6 @@ def _handle_predefined_option_1_4(
     
     if userPassedArgs.monitor and "-e -o" in scannerOptionQuoted:
         scannerOptionQuoted = scannerOptionQuoted.replace("-e -o", "-m")
-    
     from pkscreener.classes import tui
     if tui.queue_piped_scan(userPassedArgs, f"{launcher} {scannerOptionQuoted}"):
         # Multi-window UI: the CLI loop runs this chain in this process, so progress, live results and

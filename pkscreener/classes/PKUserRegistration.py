@@ -267,7 +267,8 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         if configManager.userID is not None and len(configManager.userID) > 0:
             PKUserRegistration.populateSavedUserCreds()
             if PKUserRegistration.validateToken()[0]:
-                return ValidationResult.Success
+                if PKUserRegistration.sessionValidated():
+                    return ValidationResult.Trial if PKUserRegistration().trialMode else ValidationResult.Success
             else:
                 PKUserRegistration.resetSavedUserCreds()
         if trialCount >= 1:
@@ -348,9 +349,9 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                     configManager.setConfig(parser,default=True,showFileCreatedText=False)
                     ConsoleUtility.PKConsoleTools.clearScreen(userArgs=None, clearAlways=True, forceTop=True)
                     if PKUserRegistration.sessionValidated():
-                        return ValidationResult.Trial if self.trialMode else ValidationResult.Success
+                        return ValidationResult.Trial if PKUserRegistration().trialMode else ValidationResult.Success
                     else:
-                        PKUserRegistration.login(trialCount=0)
+                        return PKUserRegistration.login(trialCount=0)
         except KeyboardInterrupt: # pragma: no cover
             raise KeyboardInterrupt
         except Exception as e: # pragma: n`o cover
@@ -362,15 +363,19 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         return PKUserRegistration.login(trialCount=trialCount+1)
 
     @classmethod
-    def presentTrialOptions(self):
+    def presentTrialOptions(cls):
         m = menus()
         multilineOutputEnabled = OutputControls().enableMultipleLineOutput
         OutputControls().enableMultipleLineOutput = True
         m.renderUserType()
-        userTypeOption = OutputControls().takeUserInput(colorText.FAIL + "  [+] Select option: ",enableUserInput=True,defaultInput="1")
+        userTypeOption = OutputControls().takeUserInput(
+            colorText.FAIL + "  [+] Select option: ", enableUserInput=True, defaultInput="1"
+        )
         OutputControls().enableMultipleLineOutput = multilineOutputEnabled
+        is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
         if str(userTypeOption).upper() in ["1"]:
-            PKUserRegistration().trialMode = False
+            # When SUBSCRIPTION_ENABLED is unset/0, option "1" is "Enjoy the Premium trial in Limited Mode!"
+            PKUserRegistration().trialMode = not is_subscription_enabled
             PKUserRegistration.resetSavedUserCreds()
             return PKUserRegistration.login(trialCount=0)
         elif str(userTypeOption).upper() in ["2"]:
