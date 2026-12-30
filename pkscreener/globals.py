@@ -1676,14 +1676,17 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                             return None, None
                         listStockCodes = stockDictPrimary.keys()
                     loadedStockData = True
-                    show_saved_diff_results = True
-                    
-                if str(menuOption).upper() == "C":
+                    show_saved_diff_results = True                    
+                isIntradayAnalysisRun = (
+                    str(menuOption).upper() == "C"
+                    or (userPassedArgs is not None and userPassedArgs.runintradayanalysis and str(menuOption).upper() == "X")
+                )
+                if isIntradayAnalysisRun:
                     stockDictPrimary,endOfdayCandles = PKMarketOpenCloseAnalyser.getStockDataForSimulation()
                     if stockDictPrimary is None or endOfdayCandles is None or len(stockDictPrimary) < 1 or len(endOfdayCandles) < 1:
                         OutputControls().printOutput(f"Cannot proceed! Stock data is unavailable. Please check the error logs/messages !")
                         return None, None
-                    if indexOption > 0:
+                    if str(menuOption).upper() == "C" and indexOption > 0:
                         listStockCodes = sorted(list(filter(None,list(set(stockDictPrimary.keys())))))
                 if str(indexOption) not in ["S"]:
                     listStockCodes = prepareStocksForScreening(testing, downloadOnly, listStockCodes, indexOption)
@@ -2434,7 +2437,7 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
         tuple: (stockDictPrimary, stockDictSecondary)
     """
     global stockDictPrimary,stockDictSecondary, configManager, defaultAnswer, userPassedArgs, loadedStockData, loadedDataSignature
-    if menuOption not in ["C"]:
+    if menuOption not in ["C"] and not (userPassedArgs is not None and userPassedArgs.runintradayanalysis):
         with phase_timer("loadStockData"):
             stockDictPrimary = AssetsManager.PKAssetsManager.loadStockData(
                     stockDictPrimary,
