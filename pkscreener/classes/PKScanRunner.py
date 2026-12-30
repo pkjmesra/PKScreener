@@ -709,8 +709,8 @@ class PKScanRunner:
                         logging_queue,
                         screenCounter,
                         screenResultsCounter,
-                        (stockDictPrimary if (menuOption not in ["C"] or not exists) else None),
-                        (stockDictSecondary if (menuOption not in ["C"] or not exists) else None),
+                        (stockDictPrimary if (menuOption not in ["C"] or stockDictPrimary) else None),
+                        (stockDictSecondary if (menuOption not in ["C"] or stockDictSecondary) else None),
                         PKScanRunner.fetcher.proxyServer,
                         keyboardInterruptEvent,
                         default_logger(),
@@ -718,8 +718,8 @@ class PKScanRunner:
                         PKScanRunner.configManager,
                         PKScanRunner.candlePatterns,
                         scr,
-                        (cache_file if (exists and menuOption in ["C"]) else None),
-                        (sec_cache_file if (exists and menuOption in ["C"]) else None),
+                        (cache_file if (exists and menuOption in ["C"] and not stockDictPrimary) else None),
+                        (sec_cache_file if (exists and menuOption in ["C"] and not stockDictSecondary) else None),
                         rs_strange_index=rs_score_index
                     )
                     for _ in range(totalConsumers)
