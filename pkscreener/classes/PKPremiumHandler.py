@@ -32,7 +32,7 @@ from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.Environment import PKEnvironment
 from PKDevTools.classes.UserSubscriptions import PKUserSusbscriptions, PKSubscriptionModel
-
+from pkscreener.classes.FreeScanOfTheDay import P_DEFAULT_INDEX, SUBMENU_SCANS, FREE_X_INDICES
 class PKPremiumHandler:
 
     @classmethod
@@ -42,6 +42,8 @@ class PKPremiumHandler:
         if consideredMenu is None:
             return False
         isPremium = consideredMenu.isPremium #False
+        if (PKUserRegistration.isTrialMode() or PKUserRegistration.hasPaidPlan()) and PKUserRegistration.sessionValidated() and (mnu.menuKey in FREE_X_INDICES or mnu.menuKey in SUBMENU_SCANS or mnu.menuKey in P_DEFAULT_INDEX):
+            return True
         # while findingPremium:
         #     findingPremium = not consideredMenu.isPremium
         #     if findingPremium:

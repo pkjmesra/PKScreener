@@ -52,7 +52,12 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         super(PKUserRegistration, self).__init__()
         self._userID = 0
         self._otp = 0
+        self.trialMode = False
         self.plan = None  # verified plan claim of the logged-in user: {"m": 600, "v": "2027-01-01", ...}
+
+    @classmethod
+    def isTrialMode(cls) -> bool:
+        return cls().trialMode or not cls.hasPaidPlan()
 
     @classmethod
     def populateSavedUserCreds(self):
@@ -63,7 +68,6 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
 
     @classmethod
     def resetSavedUserCreds(self):
-        return
         configManager = tools()
         configManager.getConfig(parser)
         PKUserRegistration().userID = ""
@@ -343,7 +347,10 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                     configManager.otp = str(PKUserRegistration().otp)
                     configManager.setConfig(parser,default=True,showFileCreatedText=False)
                     ConsoleUtility.PKConsoleTools.clearScreen(userArgs=None, clearAlways=True, forceTop=True)
-                    return validationReason
+                    if PKUserRegistration.sessionValidated():
+                        return ValidationResult.Trial if self.trialMode else ValidationResult.Success
+                    else:
+                        PKUserRegistration.login(trialCount=0)
         except KeyboardInterrupt: # pragma: no cover
             raise KeyboardInterrupt
         except Exception as e: # pragma: n`o cover
@@ -363,9 +370,12 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         userTypeOption = OutputControls().takeUserInput(colorText.FAIL + "  [+] Select option: ",enableUserInput=True,defaultInput="1")
         OutputControls().enableMultipleLineOutput = multilineOutputEnabled
         if str(userTypeOption).upper() in ["1"]:
+            PKUserRegistration().trialMode = False
             PKUserRegistration.resetSavedUserCreds()
             return PKUserRegistration.login(trialCount=0)
         elif str(userTypeOption).upper() in ["2"]:
-            return ValidationResult.Trial
+            PKUserRegistration().trialMode = True
+            PKUserRegistration.resetSavedUserCreds()
+            return PKUserRegistration.login(trialCount=0)
         sys.exit(0)
     
