@@ -1664,6 +1664,70 @@ def ownerGiveawayPlan(update: Update, context: CallbackContext):
     else:
         update.message.reply_text(f"❌ Could not grant {plan} to {uid}.")
 
+def _grantUserAlertScans(uid: int, raw_scans_text: str, owner_user, bot=None) -> str:
+    """Subscribe ``uid`` to one or more comma/space-separated scan IDs at ₹ 0 for market-hours alerts."""
+    tokens = [t.strip() for t in re.split(r"[\s,]", str(raw_scans_text or "")) if t.strip()]
+    scan_ids = list(dict.fromkeys(AlertSubs.canonicalScanId(t) for t in tokens if AlertSubs.canonicalScanId(t)))
+    if not scan_ids:
+        return TelegramUI.status_card("error", "No scan IDs provided", "Provide one or more scan IDs (e.g. X_12_9_2.5, P_1_1_12).")
+
+    dbMgr = DBManager()
+    added, already, invalid, failed = [], [], [], []
+    for sid in scan_ids:
+        if AlertSubs.monitorOptionForScanId(sid) is None:
+            invalid.append(sid)
+            continue
+        status, _ = AlertSubs.subscribeUser(dbMgr, uid, sid, price=0, plan=AlertSubs.DAILY)
+        if status == AlertSubs.SUBSCRIBED:
+            added.append(sid)
+        elif status == AlertSubs.ALREADY_SUBSCRIBED:
+            already.append(sid)
+        else:
+            failed.append(sid)
+
+    active = added + already
+    if active:
+        markNotifiedIfMarketOpen(uid)
+        ensureSubscriptionMonitor(active[0], owner_user)
+        refreshConsoleAccess(uid)
+    if added and bot is not None:
+        try:
+            user_card = TelegramUI.card(
+                "Scan alerts enabled", icon="🔔",
+                lines=["You have been subscribed to receive live market-hours alerts (NSE, IST) for:"]
+                      + [f"▸ <b>{TelegramUI.esc(s)}</b>" for s in added],
+                footer="⏰ New matching stocks will be sent here as they appear during market hours.",
+            )
+            bot.send_message(chat_id=uid, text=user_card, parse_mode="HTML")
+        except Exception as e:
+            logger.debug(f"Could not notify user {uid} of added alert scans: {e}")
+
+    lines = [TelegramUI.kv("🆔", "UserID", uid, code=True)]
+    if added:
+        lines.append(TelegramUI.kv("✅", "Subscribed", ", ".join(added), code=True))
+    if already:
+        lines.append(TelegramUI.kv("ℹ️", "Already active", ", ".join(already), code=True))
+    if invalid:
+        lines.append(TelegramUI.kv("⚠️", "Invalid scan IDs", ", ".join(invalid), code=True))
+    if failed:
+        lines.append(TelegramUI.kv("❌", "Failed", ", ".join(failed), code=True))
+    icon = "✅" if (added or already) and not (invalid or failed) else ("⚠️" if (added or already) else "❌")
+    return TelegramUI.card("Alert scans updated", icon=icon, lines=lines)
+
+
+def ownerAddAlertScans(update: Update, context: CallbackContext):
+    """Owner-only: /addalerts <USERID> <SCAN_ID1>[,SCAN_ID2 ...]"""
+    user = update.effective_user
+    if not user or str(user.username or "").lower() != OWNER_USER.lower():
+        return
+    parts = (update.message.text or "").split(None, 2)
+    if len(parts) < 3 or not parts[1].strip().isdigit():
+        update.message.reply_text("Usage: /addalerts <USERID> <SCAN_ID1>[,SCAN_ID2 ...]\nExample: /addalerts 12345678 X_12_9_2.5, P_1_1_12")
+        return
+    card_html = _grantUserAlertScans(int(parts[1].strip()), parts[2], user, bot=context.bot)
+    update.message.reply_text(card_html, parse_mode="HTML")
+
+
 refunds_settled_on = None
 settle_timer = None
 
@@ -2732,6 +2796,9 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     elif selection in ["EUS", "DUS"]:
         user_states[user.id] = f"{selection}_awaiting_input_1"  # Set user state
         menuText = TelegramUI.card("Update subscription", icon="💎", lines=["✍️ Please enter the userID for whom to update the subscription:"])
+    elif selection == "AAS":
+        user_states[user.id] = f"{selection}_awaiting_input_1"  # Set user state
+        menuText = TelegramUI.card("Add alert scans", icon="🔔", lines=["✍️ Please enter the userID to subscribe to scan alerts:"])
     elif selection == "GAS":
         scanners = dbMgr.scannerJobsWithActiveUsers()
         if scanners is not None:
@@ -2793,6 +2860,7 @@ def default_markup(user=None, monitorIndex=0):
         hskMenus.append(menu().create(f"HSK_EUS", "Enable User Subs", 2))
         hskMenus.append(menu().create(f"HSK_DUS", "Disable User Subs", 2))
         hskMenus.append(menu().create(f"HSK_UUB", "Update User Balance", 2))
+        hskMenus.append(menu().create(f"HSK_AAS", "Add Alert Scans", 2))
 
     keyboard = []
     inlineMenus = []
@@ -3664,12 +3732,19 @@ def help_command(update: Update, context: CallbackContext) -> None:
                     update.message.reply_text(TelegramUI.status_card("error", "Disable failed", str(e)), parse_mode="HTML")
                 return START_ROUTES
             user_states[user.id] = f"{hskCmd}_awaiting_input_2_{raw_text}"
-            update.message.reply_text(TelegramUI.card(f"Update {'balance' if hskCmd == 'UUB' else 'subscription'}", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), f"✍️ Please enter the {'balance delta (e.g. 500 or -100)' if hskCmd == 'UUB' else 'subscription plan value (e.g. 130, 600, 2000, 11000, 22000)'}:"]), parse_mode="HTML")
+            if hskCmd == "AAS":
+                update.message.reply_text(TelegramUI.card("Add alert scans", icon="🔔", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), "✍️ Please enter one or more scan IDs (comma or space separated, e.g. <code>X_12_9_2.5, P_1_1_12</code>):"]), parse_mode="HTML")
+            else:
+                update.message.reply_text(TelegramUI.card(f"Update {'balance' if hskCmd == 'UUB' else 'subscription'}", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), f"✍️ Please enter the {'balance delta (e.g. 500 or -100)' if hskCmd == 'UUB' else 'subscription plan value (e.g. 130, 600, 2000, 11000, 22000)'}:"]), parse_mode="HTML")
             return START_ROUTES
         elif "_awaiting_input_2_" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]
             userID = user_states[user.id].split("_")[-1]
             user_states.pop(user.id, None)
+            if hskCmd == "AAS":
+                card_html = _grantUserAlertScans(int(userID), raw_text, user, bot=context.bot)
+                update.message.reply_text(card_html, parse_mode="HTML")
+                return START_ROUTES
             try:
                 uid = int(userID)
                 val = float(raw_text)
@@ -4005,6 +4080,7 @@ def runpkscreenerbot(availability=True) -> None:
     dispatcher.add_handler(CommandHandler("setplan", ownerSetPlan))
     dispatcher.add_handler(CommandHandler("extendplan", ownerExtendPlan))
     dispatcher.add_handler(CommandHandler("giveaway", ownerGiveawayPlan))
+    dispatcher.add_handler(CommandHandler("addalerts", ownerAddAlertScans))
     dispatcher.add_handler(CommandHandler("trigger_scans", manual_trigger))
     dispatcher.add_handler(CommandHandler("stop_trigger_scans", stop_trigger))
     dispatcher.add_handler(CommandHandler("help", help_command))
