@@ -263,7 +263,7 @@ class KeyReader:
                             if k32.GetNumberOfConsoleInputEvents(hin, ctypes.byref(avail)) and avail.value > 0:
                                 if k32.ReadConsoleInputW(hin, ctypes.byref(rec), 1, ctypes.byref(count)) and count.value > 0:
                                     if rec.EventType == 0x0001 and rec.Event.KeyEvent.bKeyDown and rec.Event.KeyEvent.uChar.UnicodeChar not in ("", "\x00"):
-                                        seq = rec.Event.KeyEvent.uChar.UnicodeChar
+                                        seq += rec.Event.KeyEvent.uChar.UnicodeChar
                                         deadline = time.time() + 0.08
                             elif time.time() >= deadline:
                                 break
