@@ -1902,16 +1902,61 @@ class PKAssetsManager:
         return stockDict, leftOutStocks
 
     @staticmethod
+    def _fetch_datakeys_turso_http():
+        """Query latest (baseKey, paidKey) from Turso over HTTPS (works in frozen binaries without libsql)."""
+        try:
+            from PKDevTools.classes.Environment import PKEnvironment
+            secrets = PKEnvironment().allSecrets or {}
+            tdu = (os.environ.get("TDU") or secrets.get("TDU") or "").strip().strip("'\"")
+            tat = (os.environ.get("TAT") or secrets.get("TAT") or "").strip().strip("'\"")
+            if not tdu or not tat:
+                return None, None
+            http_url = tdu.replace("libsql://", "https://").rstrip("/") + "/v2/pipeline"
+            payload = {
+                "requests": [
+                    {
+                        "type": "execute",
+                        "stmt": {
+                            "sql": "SELECT baseKey, paidKey FROM datakeys ORDER BY keyDate DESC LIMIT 1"
+                        },
+                    },
+                    {"type": "close"},
+                ]
+            }
+            resp = requests.post(
+                http_url,
+                json=payload,
+                headers={"Authorization": f"Bearer {tat}", "Content-Type": "application/json"},
+                timeout=15,
+            )
+            if resp.status_code != 200:
+                return None, None
+            rows = resp.json().get("results", [{}])[0].get("response", {}).get("result", {}).get("rows", [])
+            if rows and len(rows[0]) >= 2:
+                return rows[0][0].get("value"), rows[0][1].get("value")
+        except Exception as exc:
+            default_logger().debug(f"Turso HTTP datakeys lookup failed: {exc}")
+        return None, None
+
+    @staticmethod
     def _resolve_session_data_keys():
         """Return (baseKey, paidKey, is_trial) from in-memory user PDF or DBManager (CI runner)."""
         from pkscreener.classes.PKUserRegistration import PKUserRegistration
         if PKUserRegistration.isTrustedRunner():
+            env_base = os.environ.get("PK_DATA_BASE_KEY")
+            env_paid = os.environ.get("PK_DATA_PAID_KEY")
+            if env_base or env_paid:
+                return env_base, env_paid, False
             try:
                 from PKDevTools.classes.DBManager import DBManager
                 keys = DBManager().getDataKeys() or {}
-                return keys.get("baseKey"), keys.get("paidKey"), False
+                if keys.get("baseKey") or keys.get("paidKey"):
+                    return keys.get("baseKey"), keys.get("paidKey"), False
             except Exception:
                 return None, None, False
+                pass
+            base_k, paid_k = PKAssetsManager._fetch_datakeys_turso_http()
+            return base_k, paid_k, False
         base_k, paid_k = PKUserRegistration.getDataKeys()
         return base_k, paid_k, PKUserRegistration.isTrialMode()
 
@@ -1995,9 +2040,18 @@ class PKAssetsManager:
                     base_blob, delta_blob, latest_date, base_key, paid_key, is_trial
                 )
                 if is_trial or not paid_key:
+                    prev_session_str = f"before {latest_date}"
+                    try:
+                        for _df in stockData.values():
+                            if isinstance(_df, pd.DataFrame) and not _df.empty:
+                                prev_session_str = pd.to_datetime(_df.index).max().strftime("%d %b %Y (%Y-%m-%d)")
+                                break
+                    except Exception:
+                        pass
                     OutputControls().printOutput(
                         colorText.WARN
-                        + f"\n  [!] Free/Trial Mode: Showing market data up to previous session (before {latest_date})."
+                        + f"\n  [!] Free Plan: Showing scan results up to previous trading session ({prev_session_str})."
+                        + f"\n      Today's ({latest_date}) scan results are available only for Premium/Paid users."
                         + colorText.END
                     )
 

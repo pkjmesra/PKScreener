@@ -398,8 +398,39 @@ if __name__ == '__main__':
         otpMeta.save(doc, metadataPath())
 
     def triggerAddSubscription():
-        PKUserSusbscriptions.updateSubscription(userID=args.userid,subscription=PKUserSusbscriptions.subscriptionModelFromValue(int(float(args.subscriptionvalue))),subValue=int(float(args.subscriptionvalue)))
-        recordUserInMetadata(args.userid)
+        sub_val = int(float(args.subscriptionvalue))
+        PKUserSusbscriptions.updateSubscription(
+            userID=args.userid,
+            subscription=PKUserSusbscriptions.subscriptionModelFromValue(sub_val),
+            subValue=sub_val,
+        )
+        # Immediately rebuild the user's PDF with signed PlanClaim + today's Base & Paid DEKs
+        # so local console upgrades take effect without waiting for the hourly workflow.
+        dbManager = DBManager()
+        users = dbManager.getUserByID(userID=int(args.userid))
+        dailyKeys = dbManager.getDataKeys() or {}
+        if users:
+            user = users[0]
+            claim = PKUserSusbscriptions.claimFor(user, dbManager)
+            if user.lastotp:
+                PKPikey_create(
+                    str(user.userid),
+                    user.lastotp,
+                    claim=claim,
+                    baseDataKey=dailyKeys.get("baseKey"),
+                    paidDataKey=dailyKeys.get("paidKey"),
+                )
+            now = otpMeta.now_utc()
+            doc = otpMeta.load(metadataPath())
+            row = userRow(user)
+            doc = otpMeta.upsert(
+                doc,
+                str(user.userid),
+                otpMeta.make_entry(row["model"], row["plan_valid_until"], now, claim=bool(claim)),
+            )
+            otpMeta.save(doc, metadataPath())
+        else:
+            recordUserInMetadata(args.userid)
         commitOTPFiles(f"AddSubscriptionFor-{args.userid}", delete=False)
         print("Added Sub Data")
 

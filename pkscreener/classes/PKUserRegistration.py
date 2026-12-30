@@ -75,6 +75,16 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         PKUserRegistration().otp = configManager.otp
 
     @classmethod
+    def clearSession(cls):
+        """Clear in-process session state so a mid-day plan upgrade re-downloads and unlocks the new PDF."""
+        reg = cls()
+        reg.trialMode = False
+        reg.plan = None
+        reg._baseDataKey = None
+        reg._paidDataKey = None
+        cls._session = {"userID": None, "until": None}
+
+    @classmethod
     def resetSavedUserCreds(self):
         configManager = tools()
         configManager.getConfig(parser)

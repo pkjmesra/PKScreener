@@ -1797,6 +1797,9 @@ def pkscreenercli():
                 and PKUserRegistration.sessionValidated()
             ) or PKUserRegistration.isTrustedRunner():
                 LoggedIn = True
+                if not PKUserRegistration.isTrustedRunner() and PKUserRegistration.isTrialMode():
+                    from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+                    PKPremiumHandler.showFreePlanWelcomeNotice(pause=(args.answerdefault is None))
             else:
                 sys.exit(0)
         

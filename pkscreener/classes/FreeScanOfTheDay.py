@@ -129,6 +129,22 @@ def message_html(today=None):
     """The announcement shown to free-plan users (Telegram HTML)."""
     regular, piped = todays(today)
     day = _as_date(today)
-    return (f"🎁 <b>Free scans of the day</b> ({day.strftime('%d %b %Y')}) - new every day, no plan needed:\n"
-            f"• /{regular} - {html.escape(label(regular))}\n"
-            f"• /{piped} - {html.escape(label(piped))}")
+    prev_str = "the previous trading session"
+    latest_str = day.strftime("%d %b %Y")
+    try:
+        from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+        latest = PKDateUtilities.tradingDate()
+        latest_str = latest.strftime("%d %b %Y") if hasattr(latest, "strftime") else str(latest)
+        if hasattr(PKDateUtilities, "previousTradingDate"):
+            prev = PKDateUtilities.previousTradingDate(latest)
+            if hasattr(prev, "strftime"):
+                prev_str = prev.strftime("%d %b %Y")
+    except Exception:
+        pass
+    return (
+        f"🎁 <b>Free scans of the day</b> ({day.strftime('%d %b %Y')}) - new every day, no plan needed:\n"
+        f"• /{regular} - {html.escape(label(regular))}\n"
+        f"• /{piped} - {html.escape(label(piped))}\n"
+        f"ℹ️ <i>Free plan console users see results only up to the previous trading session "
+        f"(<b>{prev_str}</b>). Today's (<b>{latest_str}</b>) scan results &amp; intraday data are for Premium/Paid users only.</i>"
+    )

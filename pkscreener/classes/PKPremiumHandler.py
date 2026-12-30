@@ -47,6 +47,39 @@ class PKPremiumHandler:
             f"    • {colorText.GREEN}{regular}{colorText.END} - {FreeScanOfTheDay.label(regular)}\n"
             f"    • {colorText.GREEN}{piped}{colorText.END} - {FreeScanOfTheDay.label(piped)}\n"
         )
+    @classmethod
+    def _previousTradingDateStr(cls):
+        from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+        latest = PKDateUtilities.tradingDate()
+        prev = PKDateUtilities.previousTradingDate(latest) if hasattr(PKDateUtilities, "previousTradingDate") else None
+        latest_str = latest.strftime("%d %b %Y") if hasattr(latest, "strftime") else str(latest)
+        prev_str = prev.strftime("%d %b %Y") if hasattr(prev, "strftime") else "the previous trading session"
+        return prev_str, latest_str
+
+    @classmethod
+    def showFreePlanWelcomeNotice(cls, pause: bool = True):
+        """Display Free/Unpaid plan limits (allowed scans of the day + T-1 data cutoff) at launch."""
+        regular, piped = FreeScanOfTheDay.todays()
+        prev_date_str, latest_date_str = cls._previousTradingDateStr()
+        OutputControls().printOutput(
+            f"\n{colorText.WARN}========================================================================{colorText.END}\n"
+            f"{colorText.WARN}  FREE / UNPAID PLAN NOTICE{colorText.END}\n"
+            f"{colorText.WARN}========================================================================{colorText.END}\n"
+            f"  [+] Under the Free plan, you can run Basic Scans (X:0, X:1) and today's\n"
+            f"      Allowed Free Scans of the Day:\n"
+            f"        • {colorText.GREEN}{regular.replace('_', ':')}{colorText.END} — {FreeScanOfTheDay.label(regular)}\n"
+            f"        • {colorText.GREEN}{piped.replace('_', ':')}{colorText.END} — {FreeScanOfTheDay.label(piped)}\n\n"
+            f"  [+] {colorText.FAIL}Data Cutoff:{colorText.END} Free plan scan results are shown ONLY up to the\n"
+            f"      previous trading session ({colorText.GREEN}{prev_date_str}{colorText.END}).\n"
+            f"  [+] Today's ({colorText.WARN}{latest_date_str}{colorText.END}) scan results and intraday data are\n"
+            f"      available exclusively for {colorText.GREEN}Premium / Paid{colorText.END} subscribers.\n"
+            f"{colorText.WARN}========================================================================{colorText.END}\n"
+        )
+        if pause:
+            try:
+                OutputControls().takeUserInput(f"{colorText.GREEN}  [+] Press <Enter> to continue to the menu...{colorText.END}")
+            except (EOFError, Exception):
+                pass
 
     @classmethod
     def hasPremium(cls, mnu: menu, scanId: str = None):
@@ -106,6 +139,8 @@ class PKPremiumHandler:
                 PKDemoHandler.demoForMenu(mnu)
                 input("\n\nPress any key to exit ...")
             elif str(userDemoOption).upper() in ["3"]:
+                PKUserRegistration.clearSession()
+                PKUserRegistration.resetSavedUserCreds()
                 return PKUserRegistration.login()
             elif str(userDemoOption).upper() in ["2"]:
                 # Show instructions to subscribe
