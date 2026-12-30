@@ -271,21 +271,27 @@ class PKConsoleTools:
 
     @staticmethod
     def _extract_best_match_downloads(html_content):
+        import json
+        import re
         from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html_content, 'html.parser')
-        # Find the span with exact text "Best match"
-        best_match_span = soup.find('span', string='Best match')
-        if not best_match_span:
+        if not html_content:
             return None
-        # Navigate up to the card container (div with class 'rounded-lg border')
-        card = best_match_span.find_parent('div', class_='rounded-lg')
-        if not card:
-            # fallback: go up multiple levels
-            card = best_match_span.find_parent('div', class_=lambda c: c and 'rounded-lg' in c)
-        if card:
-            download_div = card.find('div', class_='text-2xl font-bold text-primary')
-            if download_div:
-                return download_div.get_text(strip=True)
+        soup = BeautifulSoup(html_content, 'html.parser')
+        for script in soup.find_all('script', type='application/ld+json'):
+            try:
+                data = json.loads(script.string or '')
+                graph = data.get('@graph', [data]) if isinstance(data, dict) else []
+                for node in graph:
+                    if not isinstance(node, dict):
+                        continue
+                    count = (node.get('interactionStatistic') or {}).get('userInteractionCount')
+                    if isinstance(count, int) and count > 0:
+                        return f"{count:,}"
+            except Exception:
+                continue
+        m = re.search(r'"(?:userInteractionCount|totalDownloads)"\s*:\s*(\d+)', html_content)
+        if m:
+            return f"{int(m.group(1)):,}"
         return None
 
     @staticmethod
@@ -294,17 +300,19 @@ class PKConsoleTools:
         Fetch total download statistics from PyPI.
         
         Returns:
-            str: Total download count (e.g., "200k+") or actual count if available
+            str: Total download count (e.g., "2,137,693") or fallback if unreachable
         """
-        totalDownloads = "200k+"
+        totalDownloads = "2.1M+"
         try:
             resp = PKConsoleTools.fetcher.fetchURL(
-                url="https://pepy.tech/search?q=pkscreener",
+                url="https://pepy.tech/projects/pkscreener",
                 headers={'user-agent': f'{random_user_agent()}'},
-                timeout=2
+                timeout=5
             )
             if resp is not None and resp.status_code == 200:
-                totalDownloads = PKConsoleTools._extract_best_match_downloads(resp.text)
+                extracted = PKConsoleTools._extract_best_match_downloads(resp.text)
+                if extracted:
+                    totalDownloads = extracted
         except Exception:
             pass
         return totalDownloads
