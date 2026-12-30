@@ -461,6 +461,12 @@ class PKMarketOpenCloseAnalyser:
                     "columns": frame.columns.tolist(),
                     "index": frame.index.tolist(),
                 }
+            elif isinstance(candles, dict) and "columns" in candles:
+                normalized_entry = dict(candles)
+                normalized_entry["columns"] = [
+                    str(column).strip().lower() for column in candles["columns"]
+                ]
+                normalizedIntradayCandles[symbol] = normalized_entry
             else:
                 normalizedIntradayCandles[symbol] = candles
         allDailyIntradayCandles = normalizedIntradayCandles
@@ -779,6 +785,9 @@ class PKMarketOpenCloseAnalyser:
                         columns=intraday["columns"],
                         index=intraday["index"],
                     )
+                    intraday_df.columns = [
+                        str(column).strip().lower() for column in intraday_df.columns
+                    ]
                     intraday_df.index = pd.to_datetime(intraday_df.index)
                     if intraday_df.index.tz is None:
                         intraday_df.index = intraday_df.index.tz_localize("Asia/Kolkata")
@@ -819,6 +828,9 @@ class PKMarketOpenCloseAnalyser:
                         columns=intraday["columns"],
                         index=intraday["index"],
                     )
+                    df.columns = [
+                        str(column).strip().lower() for column in df.columns
+                    ]
                     df.index = pd.to_datetime(df.index)
                     if df.index.tz is None:
                         df.index = df.index.tz_localize("Asia/Kolkata")
