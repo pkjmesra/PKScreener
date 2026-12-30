@@ -73,6 +73,20 @@ class PKScanRunner:
     _cached_stock_keys = frozenset()
 
     @staticmethod
+    def _ensure_fd_limit(min_soft=4096):
+        """Raise the POSIX soft open-file limit (macOS defaults to 256) to avoid EMFILE."""
+        if sys.platform.startswith("win"):
+            return
+        try:
+            import resource
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            target = min(min_soft, hard) if hard != resource.RLIM_INFINITY else min_soft
+            if soft < target:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        except Exception:
+            pass
+
+    @staticmethod
     def cleanup():
         """Terminate all workers if they exist. Safe to call multiple times."""
         if PKScanRunner._cached_consumers is not None:
@@ -153,9 +167,12 @@ class PKScanRunner:
         Returns:
             tuple: (tasks_queue, results_queue, totalConsumers, logging_queue)
         """
+        PKScanRunner._ensure_fd_limit()
         tasks_queue = multiprocessing.JoinableQueue()
         results_queue = multiprocessing.Queue()
-        logging_queue = multiprocessing.Queue()
+        if PKScanRunner._cached_logging_queue is None:
+            PKScanRunner._cached_logging_queue = multiprocessing.Queue()
+        logging_queue = PKScanRunner._cached_logging_queue
         cpu_count = multiprocessing.cpu_count()
         # OPTIMIZATION: For specific stock scans with known stockCodes, use fewer consumers
         # Process creation overhead is significant; fewer consumers = faster startup
@@ -556,19 +573,11 @@ class PKScanRunner:
                 menuOption, keyboardInterruptEvent, screenCounter, screenResultsCounter,
                 stockDictPrimary, stockDictSecondary, items, executeOption, userPassedArgs)
             try:
-                if logging_queue is None:
-                    logging_queue = multiprocessing.Queue()
-                    default_logger().warning("logging_queue was None, created new one")
-                try:
-                    if logging_queue is not None:
-                        log_queue_reader = LogQueueReader(logging_queue)
-                        log_queue_reader.daemon = True
-                        log_queue_reader.start()
-                        default_logger().debug("LogQueueReader started successfully")
-                    else:
-                        default_logger().warning("logging_queue is None, log reader not started")
-                except Exception as e:
-                    default_logger().error(f"Failed to start LogQueueReader: {e}", exc_info=True)
+                if logging_queue is not None and PKScanRunner._cached_log_queue_reader is None:
+                    PKScanRunner._cached_log_queue_reader = LogQueueReader(logging_queue)
+                    PKScanRunner._cached_log_queue_reader.daemon = True
+                    PKScanRunner._cached_log_queue_reader.start()
+                    default_logger().debug("LogQueueReader started successfully")
             except:  # pragma: no cover
                 pass
 
@@ -903,6 +912,10 @@ class PKScanRunner:
                         worker.join(timeout=2)
                     except Exception:
                         pass
+                    try:
+                        worker.close()
+                    except Exception:
+                        pass
                     default_logger().debug("Worker terminated!")
                 except OSError as e:  # pragma: no cover
                     default_logger().debug(e, exc_info=True)
@@ -916,6 +929,24 @@ class PKScanRunner:
                     raise KeyboardInterrupt
                 except Exception as e:  # pragma: no cover
                     break
+        closed_ids = set()
+        for q in (
+            tasks_queue,
+            PKScanRunner.tasks_queue,
+            PKScanRunner._cached_tasks_queue,
+            PKScanRunner.results_queue,
+            PKScanRunner._cached_results_queue,
+        ):
+            if q is not None and id(q) not in closed_ids:
+                closed_ids.add(id(q))
+                try:
+                    q.cancel_join_thread()
+                except Exception:
+                    pass
+                try:
+                    q.close()
+                except Exception:
+                    pass
         PKScanRunner.tasks_queue = None
         PKScanRunner.results_queue = None
         PKScanRunner.scr = None
