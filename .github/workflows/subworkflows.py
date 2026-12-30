@@ -323,6 +323,12 @@ if __name__ == '__main__':
         now = otpMeta.now_utc()
         doc = otpMeta.load(metadataPath())
         dbManager = DBManager()
+        # Renew any due auto-renewing plans BEFORE checking expirations
+        try:
+            if hasattr(dbManager, "restoreStandingSubscriptions"):
+                dbManager.restoreStandingSubscriptions(charge=True)
+        except Exception as renew_err:
+            print(f"Auto-renewal check skipped: {renew_err}")
         users = dbUsersOrNone(dbManager)
         dailyKeys = dbManager.getDataKeys() if users is not None else None
         rows = [userRow(u) for u in users] if users else []

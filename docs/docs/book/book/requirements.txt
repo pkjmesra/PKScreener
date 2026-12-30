@@ -65,7 +65,7 @@ pikepdf>=8.0.0     # opens the encrypted login PDF (the OTP is its password)
 yfinance>=0.2.40
 
 # PKScreener ecosystem packages
-PKDevTools>=0.13.20261230.373
+PKDevTools>=0.13.20261230.374
 PKNSETools>=0.1.20260505.153
 PKBrokers>=0.1.20261230.75
 

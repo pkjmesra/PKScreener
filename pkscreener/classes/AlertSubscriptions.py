@@ -180,15 +180,40 @@ def normalizePlan(plan):
     plan = str(plan or DAILY).strip().upper()
     return plan if plan in PLANS else DAILY
 
+_PLAN_CONFIG_TTL = 60
+_planConfigCache = {"at": 0.0, "cfg": {}}
+
+
+def getDynamicPlanConfig(force_refresh=False):
+    """Read owner plan overrides from DBManager.planconfig (60s cache)."""
+    import time as _time
+    now = _time.time()
+    if force_refresh or (now - _planConfigCache["at"] >= _PLAN_CONFIG_TTL):
+        try:
+            from PKDevTools.classes.DBManager import DBManager
+            db = DBManager()
+            if hasattr(db, "getPlanConfig"):
+                _planConfigCache["cfg"] = db.getPlanConfig() or {}
+                _planConfigCache["at"] = now
+        except Exception:
+            pass
+    return _planConfigCache["cfg"]
+
 
 def priceForScan(scanId, plan=DAILY):
     """
     What a plan costs up front. One scan (DAILY, and the first day of CREDITS, which renews at the
-    same price per day): 31, or 40 for a piped scan. All-scans packages: a fixed price.
+    same price per day): 31, or 40 for a piped scan (or owner festive override in planconfig).
     """
     plan = normalizePlan(plan)
+    cfg = getDynamicPlanConfig()
     if plan in PRICE_ALL_SCANS:
-        return PRICE_ALL_SCANS[plan]
+        ov = (cfg.get(plan) or {}).get("price")
+        return int(ov) if ov is not None else PRICE_ALL_SCANS[plan]
+    key = "PIPED" if isPipedScan(scanId) else "DAILY"
+    ov = (cfg.get(key) or {}).get("price")
+    if ov is not None:
+        return int(ov)
     return PRICE_PIPED_SCAN if isPipedScan(scanId) else PRICE_SINGLE_SCAN
 
 

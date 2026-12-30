@@ -1586,7 +1586,11 @@ def activateStandingPlansOncePerDay(dbManager):
     today = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
     if standing_plans_activated_on == today:
         return
-    outcome = AlertSubs.activateStandingSubscriptions(dbManager)
+    try:
+        outcome = dbManager.restoreStandingSubscriptions(charge=True)
+    except Exception as e:  # pragma: no cover
+        logger.error(f"activateStandingPlansOncePerDay failed (will retry): {e}")
+        return
     standing_plans_activated_on = today
     from PKDevTools.classes.Telegram import send_message
     for userId, text in AlertSubs.endOfSubscriptionNotices(outcome):
@@ -1594,7 +1598,68 @@ def activateStandingPlansOncePerDay(dbManager):
             send_message(message=text, userID=int(userId), parse_type="HTML")
         except Exception as e: # pragma: no cover
             logger.error(e)
+    for userId, _, _ in outcome.get("renewed", []):
+        refreshConsoleAccess(userId)
 
+
+def ownerSetPlan(update: Update, context: CallbackContext):
+    """Owner-only: /setplan <PLAN|DAILY|PIPED|RESET> [PRICE] [DAYS]"""
+    user = update.effective_user
+    if not user or str(user.username or "").lower() != OWNER_USER.lower():
+        return
+    parts = (update.message.text or "").split()[1:]
+    db = DBManager()
+    if not parts:
+        update.message.reply_text("Usage: /setplan <DAILY|PIPED|ALL_1D|ALL_1W|ALL_1M|ALL_6M|ALL_1Y|RESET> [price] [days]")
+        return
+    plan = parts[0].upper()
+    if plan == "RESET":
+        db.resetPlanConfig(parts[1].upper() if len(parts) > 1 else None)
+        AlertSubs.getDynamicPlanConfig(force_refresh=True)
+        update.message.reply_text("✅ Plan config reset to defaults.")
+        return
+    price = float(parts[1]) if len(parts) > 1 else None
+    days = int(parts[2]) if len(parts) > 2 else None
+    ok = db.setPlanConfig(plan, price=price, validityDays=days)
+    AlertSubs.getDynamicPlanConfig(force_refresh=True)
+    update.message.reply_text(f"{'✅ Updated' if ok else '❌ Failed'} {plan}: price={price}, days={days}")
+
+
+def ownerExtendPlan(update: Update, context: CallbackContext):
+    """Owner-only: /extendplan <ALL_1W|ALL_1M|...|USERID> <EXTRA_DAYS>"""
+    user = update.effective_user
+    if not user or str(user.username or "").lower() != OWNER_USER.lower():
+        return
+    parts = (update.message.text or "").split()[1:]
+    if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
+        update.message.reply_text("Usage: /extendplan <PLAN_NAME|USERID> <EXTRA_DAYS>")
+        return
+    target, extra_days = parts[0].upper(), int(parts[1])
+    db = DBManager()
+    affected = (db.extendStandingPlan(extraDays=extra_days, userID=int(target))
+                if target.isdigit() else db.extendStandingPlan(extraDays=extra_days, plan=target))
+    for uid in affected:
+        refreshConsoleAccess(uid)
+    update.message.reply_text(f"✅ Extended {target} by {extra_days} day(s) for {len(affected)} user(s).")
+
+
+def ownerGiveawayPlan(update: Update, context: CallbackContext):
+    """Owner-only: /giveaway <USERID> <ALL_1D|ALL_1W|ALL_1M|ALL_6M|ALL_1Y> [DAYS]"""
+    user = update.effective_user
+    if not user or str(user.username or "").lower() != OWNER_USER.lower():
+        return
+    parts = (update.message.text or "").split()[1:]
+    if len(parts) < 2 or not parts[0].isdigit():
+        update.message.reply_text("Usage: /giveaway <USERID> <ALL_1D|ALL_1W|ALL_1M|ALL_6M|ALL_1Y> [DAYS]")
+        return
+    uid, plan = int(parts[0]), parts[1].upper()
+    days = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+    ok, valid_until = DBManager().grantComplimentaryPlan(uid, plan, validityDays=days)
+    if ok:
+        refreshConsoleAccess(uid)
+        update.message.reply_text(f"🎁 Granted {plan} to {uid} until {valid_until} (₹ 0). Console PDF refresh triggered.")
+    else:
+        update.message.reply_text(f"❌ Could not grant {plan} to {uid}.")
 
 refunds_settled_on = None
 settle_timer = None
@@ -3841,6 +3906,11 @@ def runpkscreenerbot(availability=True) -> None:
     conv_handler = ConversationHandler(
         entry_points=[CommandHandler("start", start),
                       CommandHandler("otp", otp),
+                      CommandHandler("setplan", ownerSetPlan),
+                      CommandHandler("extendplan", ownerExtendPlan),
+                      CommandHandler("giveaway", ownerGiveawayPlan),
+                      CommandHandler("trigger_scans", manual_trigger),
+                      CommandHandler("stop_trigger_scans", stop_trigger),
                       CommandHandler("check", matchUTR)],
         states={
             START_ROUTES: [
@@ -3877,8 +3947,6 @@ def runpkscreenerbot(availability=True) -> None:
     dispatcher.add_handler(
         MessageHandler(Filters.text & ~Filters.command, natural_language_handler)
     )
-    dispatcher.add_handler(CommandHandler("trigger_scans", manual_trigger))
-    dispatcher.add_handler(CommandHandler("stop_trigger_scans", stop_trigger))
     # application.add_handler(MessageHandler(filters.TEXT & filters.COMMAND, command_handler))
     # application.add_handler(MessageHandler(filters.COMMAND, command_handler))
     # Add ConversationHandler to application that will be used for handling updates
