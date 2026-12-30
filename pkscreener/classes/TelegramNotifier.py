@@ -305,7 +305,7 @@ class TelegramNotifier:
                                     TelegramUI.kv("🎯", "Scan", scan_id, code=True),
                                     TelegramUI.kv("💸", "1-day charge", f"₹ {price} (one-time)"),
                                     "⏰ Alerts run during NSE market hours (IST) for the day of subscription.",
-                                    "⚠️ Check your current alerts & balance with /OTP first.",
+                                    "⚠️ Check your current alerts &amp; balance with /OTP first.",
                                     "<i>Tapping Yes deducts the charge from your alerts balance.</i>",
                                 ],
                             ),

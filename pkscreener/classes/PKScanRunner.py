@@ -954,7 +954,6 @@ class PKScanRunner:
         PKScanRunner._cached_consumers = None
         PKScanRunner._cached_tasks_queue = None
         PKScanRunner._cached_results_queue = None
-        PKScanRunner._cached_logging_queue = None
         PKScanRunner._cached_worker_signature = None
         PKScanRunner._cached_stock_keys = frozenset()
 
