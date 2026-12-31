@@ -1,26 +1,32 @@
 {
   "binaries": {
     "linux_arm64_onedir": [
+      "2f79469f706962f93fee4522fcc6ed2e19ae60bdf6bdcee783f164607d4768ef",
       "fd103b835d7173995f80a875a89a1f85f2e78ee506ba16db3ebdb342d304af83"
     ],
     "linux_arm64_onefile": [
+      "8532aa26e0d88ce64d8603ce632aaec96130a24e82aabebabce269bf3a01669d",
       "bf8b42320fffd50d0cd03732a32f322767dc747834c448777498d4ccdd8b782b"
     ],
     "linux_x64_onedir": [
+      "b039d9172589c1f0a56967c3c72043f06838067071009fc83f4ac192de4ebe8a",
       "eb323455270b5c70e4ef889fca896402cf32a3bf74443a3734de3ba0bba04c19"
     ],
     "linux_x64_onefile": [
+      "bdd5a1fd674b1cc266260dc8f76029f4b1e8e985323e44d38ba677068e214881",
       "11e7eb22489ab22021635149d6c08a323a8633f684f24271e26f6d6ee9a09c06"
     ],
     "windows_x64_onedir": [
+      "b1a30ac66274aa17aa5711a028035a391d6e58e7ff6329c0df49c7f970afa066",
       "f9ff46c0fdd58d2b9a77c9819993644855a78655dc31a0d3d0538955a0a13a86"
     ],
     "windows_x64_onefile": [
+      "6947b4f1c296e61b1097b79a689bd8bebf345dca91ce2454e795d59e9658d553",
       "cf1f9aa20f1795dc1f051968fd7a4e6ec30c105883ce91c5849b7fcc2eae6802"
     ]
   },
   "enforce": "warn",
-  "generated_utc": "2026-12-31T15:16:09Z",
+  "generated_utc": "2026-12-31T15:54:52Z",
   "min_app_version": "",
   "min_versions": {
     "PKDevTools": "0.13.20261231.376",
@@ -36,6 +42,6 @@
       "007de1b694829c9a1228b4608b739f973e2a62840bd454c6532280705514ede8"
     ]
   },
-  "signature": "sB4UeQqx1aKN2-UWnQixJOvofJzVpQziebt8IDM-Q_XhsgIv33b5jag1NyJLITqjL7Eycyv7MRGMT08rHRl2Cw",
+  "signature": "2qYC1zHh-4h2s79NLYVFeAr0NXzN3mux5P7zMoOFz6OmckBH_LKgcx8mLixLZACMOqW9wkmNyRdICO1LUwv2Cw",
   "version": 1
 }
