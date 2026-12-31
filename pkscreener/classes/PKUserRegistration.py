@@ -57,7 +57,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         self._baseDataKey = None  # in-memory only; never persisted to disk
         self._paidDataKey = None  # in-memory only; active paid plans only
 
-    SESSION_RECHECK_SECONDS = 120          # Re-verify SubData PDF every 15 minutes
+    SESSION_RECHECK_SECONDS = 120          # Re-verify every 15 minutes
     SESSION_OFFLINE_GRACE_SECONDS = 3600   # Fail closed to Free plan after 1 hour offline
 
     @classmethod
@@ -66,7 +66,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
 
     @classmethod
     def getDataKeys(cls):
-        """Return in-memory (baseDataKey, paidDataKey) read from the user's OTP PDF."""
+        """Return in-memory (baseDataKey, paidDataKey) read from the user's OTP"""
         cls.revalidateSessionIfStale()
         reg = cls()
         return reg._baseDataKey, (reg._paidDataKey if cls.hasPaidPlan() and not reg.trialMode else None)
@@ -80,7 +80,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
 
     @classmethod
     def clearSession(cls):
-        """Clear in-process session state so a mid-day plan upgrade re-downloads and unlocks the new PDF."""
+        """Clear in-process session state so a mid-day plan upgrade re-downloads and unlocks the new plan data."""
         reg = cls()
         reg.trialMode = False
         reg.plan = None
@@ -178,7 +178,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                     resp = Utility.tools.tryFetchFromServer(cache_file=f"{PKUserRegistration().userID}.pdf",directory="results/Data",hideOutput=False, branchName="refs/heads/SubData", no_cache=True)
                 except Exception as e:
                     # e.g. SSL/proxy/connection errors: retry instead of reporting a wrong "Invalid OTP"
-                    default_logger().warning(f"Login PDF download attempt {retry + 1}/{max_retries} failed: {e}")
+                    default_logger().warning(f"Login Plan data download attempt {retry + 1}/{max_retries} failed: {e}")
                     resp = None
                 if resp is not None and resp.status_code == 200:
                     # success
@@ -189,7 +189,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                 # all retries failed
                 if resp is None:
                     # No response at all: this is a network problem, not a bad OTP or bad user.
-                    PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"No response while downloading PDF for user {PKUserRegistration().userID}", context="PKUserRegistration.validateToken:ValidationResult.BadUserID")
+                    PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"No response while downloading plan data for user {PKUserRegistration().userID}", context="PKUserRegistration.validateToken:ValidationResult.BadUserID")
                     if retrialCount <= 3:
                         sleep(2)
                         return PKUserRegistration.validateToken(retrialCount=retrialCount+1)
@@ -207,13 +207,15 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
             with open(os.path.join(Archiver.get_user_data_dir(),f"{PKUserRegistration().userID}.pdf"),"wb",) as f:
                 f.write(resp.content)
             if not PKPikey.openFile(f"{PKUserRegistration().userID}.pdf",PKUserRegistration().otp):
-                # The OTP is the PDF's password: if it does not open the PDF, this is not the user.
                 PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Invalid OTP for user {PKUserRegistration().userID}", context=f"PKUserRegistration.validateToken:ValidationResult.BadOTP:{PKUserRegistration().userID}")
                 return False, ValidationResult.BadOTP
 
             PKUserRegistration().plan = None
             claimStatus = PKUserRegistration.verifyPlanClaim()
             if claimStatus is not None:
+                default_logger().warning(
+                    f"Plan claim validation failed for user {PKUserRegistration().userID}: {claimStatus}"
+                )
                 PKAnalyticsService().track_error(error_type="validateTokenError", error_message=f"Plan claim {claimStatus} for user {PKUserRegistration().userID}", context="PKUserRegistration.validateToken:ValidationResult.PlanInvalid")
                 PKPikey.removeSavedFile(f"{PKUserRegistration().userID}")
                 return False, ValidationResult.PlanInvalid
@@ -223,7 +225,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                     PKUserRegistration()._baseDataKey = base_k
                     PKUserRegistration()._paidDataKey = paid_k if PKUserRegistration.hasPaidPlan() else None
             except Exception as key_err:
-                default_logger().debug(f"Could not read data keys from PDF: {key_err}")
+                default_logger().debug(f"Could not read data keys from plan data: {key_err}")
                 PKUserRegistration()._baseDataKey = None
                 PKUserRegistration()._paidDataKey = None
             PKUserRegistration.savedUserCreds()
@@ -285,7 +287,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
 
     @classmethod
     def revalidateSessionIfStale(cls, force: bool = False) -> bool:
-        """Periodically re-check the user's SubData PDF on GitHub to enforce mid-session revocations.
+        """Periodically re-check the user's plan data to enforce mid-session revocations.
 
         Returns True if the session remains a valid paid session, False if downgraded / not paid.
         """
@@ -332,7 +334,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
 
         if resp.status_code == 404:
             PKPikey.removeSavedFile(user_id)
-            cls.downgradeToFreePlan("Subscription PDF removed")
+            cls.downgradeToFreePlan("Subscription data removed")
             return False
 
         if resp.status_code == 200 and resp.content:
@@ -379,9 +381,9 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
     @classmethod
     def verifyPlanClaim(self):
         """
-        Check the signed plan claim inside the (already opened) user PDF. Returns None when the
+        Check the signed plan claim inside the (already opened) user plan data. Returns None when the
         claim is fine, or when this install does not enforce claims (no public key configured, or an
-        older PKDevTools without PlanClaim: legacy "a PDF that opens is enough"); otherwise the
+        older PKDevTools without PlanClaim: legacy "a plan data that opens is enough"); otherwise the
         failure name (MISSING, BAD_SIGNATURE, WRONG_USER, EXPIRED). The plan is kept in ``plan``.
         """
         try:
@@ -486,6 +488,11 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                 if not validationResult and validationReason == ValidationResult.BadOTP:
                     PKUserRegistration.resetSavedUserCreds()
                     OutputControls().printOutput(f"{colorText.FAIL}[+] Invalid OTP!{colorText.END}\n[+] {colorText.GREEN}If you have purchased a subscription and are still not able to login, please reach out to @ItsOnlyPK on Telegram!{colorText.END}\n[+] {colorText.FAIL}Please try again or press Ctrl+C to exit!{colorText.END}")
+                    sleep(5)
+                    return PKUserRegistration.login(trialCount=trialCount+1)
+                if not validationResult and validationReason == ValidationResult.PlanInvalid:
+                    PKUserRegistration.resetSavedUserCreds()
+                    OutputControls().printOutput(f"{colorText.FAIL}[+] Your login has expired or has invalid plan signature.{colorText.END}\n[+] {colorText.WARN}Please run {colorText.GREEN}/OTP{colorText.WARN} again on @nse_pkscreener_bot (or contact @ItsOnlyPK if it persists).{colorText.END}")
                     sleep(5)
                     return PKUserRegistration.login(trialCount=trialCount+1)
                 if validationResult and validationReason == ValidationResult.Success:
