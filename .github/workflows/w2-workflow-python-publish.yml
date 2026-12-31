@@ -170,27 +170,6 @@ jobs:
           python-version: "3.12" # update once build dependencies are available
 
       # ============================================================================
-      # TA-LIB INSTALLATION FOR MACOS (using brew)
-      # ============================================================================
-      - name: Install TA-Lib for macOS x86_64
-        if: ${{ matrix.platform_id == 'macosx_x86_64' }}
-        run: |
-          brew install ta-lib
-          brew upgrade ta-lib
-          arch -x86_64 brew install ta-lib
-          echo "TA_INCLUDE_PATH=$(brew --prefix ta-lib)/include" >> $GITHUB_ENV
-          echo "TA_LIBRARY_PATH=$(brew --prefix ta-lib)/lib" >> $GITHUB_ENV
-
-      - name: Install TA-Lib for macOS arm64
-        if: ${{ matrix.platform_id == 'macosx_arm64' }}
-        run: |
-          brew install ta-lib
-          brew upgrade ta-lib
-          arch -arm64 brew install ta-lib
-          echo "TA_INCLUDE_PATH=$(brew --prefix ta-lib)/include" >> $GITHUB_ENV
-          echo "TA_LIBRARY_PATH=$(brew --prefix ta-lib)/lib" >> $GITHUB_ENV
-
-      # ============================================================================
       # PYTHON DEPENDENCY INSTALLATION (pip only - no conda)
       # ============================================================================
       - name: Install Python Dependencies - Windows
@@ -203,9 +182,6 @@ jobs:
       - name: Install Python Dependencies - Linux
         if: ${{ matrix.platform_id == 'manylinux_x86_64' }}
         run: |
-          cd .github/dependencies/
-          sudo dpkg -i ta-lib_0.6.4_amd64.deb
-          cd /home/runner/work/PKScreener/PKScreener/
           pip3 install -r requirements.txt
           pip3 install -r requirements-dev.txt
           pip3 install libsql
@@ -224,14 +200,7 @@ jobs:
           pip3 install llvmlite==0.44.0
           pip3 install numba==0.61.2
           pip3 install coverage==7.13.0
-          
-          # Install TA-Lib via pip (brew already installed the library)
-          if [[ "${{ matrix.platform_id }}" == "macosx_x86_64" ]]; then
-            pip3 install --no-cache-dir ta-lib --no-binary=ta-lib
-          else
-            pip3 install --no-cache-dir ta-lib --no-binary=ta-lib
-          fi
-          
+                    
           # Install the rest of the requirements
           pip3 install -r requirements.txt
           pip3 install -r requirements-dev.txt

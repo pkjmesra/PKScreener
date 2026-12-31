@@ -87,6 +87,7 @@ urllib3>=1.26.20
 
 # Backtesting and trading
 vectorbt==0.28.1
+plotly>=5.0.0,<7.0.0  # vectorbt 0.28.1 bundled themes fail to import with plotly 7+
 
 # ============================================================================
 # VECTORBT DEPENDENCIES - Pin to compatible versions to avoid coverage/numba issues

@@ -32,11 +32,9 @@ PKScreener is a comprehensive stock screening and analysis tool for the Indian (
 # Python 3.11+ recommended
 python --version
 
-# Install dependencies
+# Install dependencies (includes TA-Lib>=0.8.4 with bundled C library)
 pip install -r requirements.txt
 
-# Optional: TA-Lib for advanced indicators
-# Follow instructions at: https://github.com/ta-lib/ta-lib-python
 ```
 
 ### Running the Application

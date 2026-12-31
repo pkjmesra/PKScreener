@@ -39,11 +39,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install TA-Lib
-        run: |
-          cd .github/dependencies/
-          sudo dpkg -i ta-lib_0.6.4_amd64.deb
-          pip3 install ta-lib==0.6.4
       - name: Install dependencies
         run: |
           pip3 install -r requirements.txt

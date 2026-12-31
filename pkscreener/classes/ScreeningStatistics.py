@@ -1156,6 +1156,10 @@ class ScreeningStatistics:
                 except Exception as ex:
                     if self.default_logger:
                         self.default_logger.debug(f"Error recovering from missing dependencies: {ex}", exc_info=True)
+            except Exception as e:
+                vectorbt_available = False
+                if self.default_logger:
+                    self.default_logger.debug(f"VectorBT import failed, falling back to pandas: {e}")
             
             if vectorbt_available:
                 # if self.default_logger:
@@ -1891,7 +1895,10 @@ class ScreeningStatistics:
                 except Exception as ex:
                     if self.default_logger:
                         self.default_logger.debug(f"Error recovering from missing dependencies: {ex}", exc_info=True)
-            
+            except Exception as e:
+                vectorbt_available = False
+                if self.default_logger:
+                    self.default_logger.debug(f"VectorBT import failed, falling back to pandas: {e}")
             if vectorbt_available:
                 # if self.default_logger:
                 #     self.default_logger.debug(f"Processing {len(df)} rows with VectorBT")

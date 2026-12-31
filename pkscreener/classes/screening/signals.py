@@ -253,6 +253,7 @@ class TradingSignals:
         'ma_crossover': 15, # Moving average crossover weight (0-100 scale)
         'price_action': 10, # Price action weight (0-100 scale)
         'momentum': 10,     # Momentum indicators weight (0-100 scale)
+        'death_cross': 10,  # Long-term 50/200 SMA death cross weight
     }
     
     def __init__(self, configManager=None):
@@ -385,15 +386,15 @@ class TradingSignals:
             reasons.append(dc_reason)
             
         # Calculate weighted score
-        total_weight = sum(self.WEIGHTS.values())
+        total_weight = 0
         weighted_score = 0
         
         for indicator, signal in signals:
-            weight = self.WEIGHTS.get(indicator, 10)
+            total_weight += weight
             weighted_score += (signal * weight)
         
         # Normalize to 0-100 scale
-        normalized_score = (weighted_score / total_weight) * 100
+        normalized_score = (weighted_score / total_weight) * 100 if total_weight > 0 else 50.0
         
         # Determine signal strength based on normalized score
         overall_signal = self._score_to_signal(normalized_score)
@@ -508,7 +509,7 @@ class TradingSignals:
                 return 0.85, "MACD bullish crossover"
             elif current_hist < 0 and prev_hist >= 0:
                 # Bearish crossover (strong sell signal)
-                return 0.15, "MACD bearish crossover"
+                return 0.1, "MACD bearish crossover"
             elif current_hist > 0 and current_hist > prev_hist:
                 # Bullish histogram trend
                 return 0.7, "MACD histogram increasing"
@@ -554,7 +555,7 @@ class TradingSignals:
             if close > trailing_stop * 1.02:  # Price 2% above trailing stop
                 return 0.75, "Price above ATR trailing stop"
             elif close < trailing_stop * 0.98:  # Price 2% below trailing stop
-                return 0.25, "Price below ATR trailing stop"
+                return 0.1, "Price below ATR trailing stop"
             else:
                 return 0.5, None
         except Exception as e:
@@ -738,7 +739,7 @@ class TradingSignals:
             if higher_highs and higher_lows:
                 return 0.8, "Higher highs and higher lows (uptrend)"
             elif lower_highs and lower_lows:
-                return 0.2, "Lower highs and lower lows (downtrend)"
+                return 0.1, "Lower highs and lower lows (downtrend)"
             elif higher_lows:
                 return 0.65, "Higher lows (potential reversal)"
             elif lower_highs:
@@ -837,9 +838,9 @@ class TradingSignals:
             return SignalStrength.WEAK_BUY
         elif score >= 45:
             return SignalStrength.NEUTRAL
-        elif score >= 30:
+        elif score >= 35:
             return SignalStrength.WEAK_SELL
-        elif score >= 15:
+        elif score >= 20:
             return SignalStrength.SELL
         else:
             return SignalStrength.STRONG_SELL

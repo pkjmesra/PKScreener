@@ -72,7 +72,10 @@ class CandlePatterns:
     # Arrange if statements with max priority from top to bottom
     def findPattern(self, processedData, dict, saveDict,filterPattern=None, fullData=None):
         # TA-Lib measures a candle against the ones before it (up to 14 for these patterns): the lookback period can be too short.
-        data = (processedData if fullData is None else fullData)[::-1] # Reverse the dataframe so that its the oldest date first
+        source = processedData if fullData is None else fullData
+        if source is None or len(source) == 0:
+            return False
+        data = source[::-1] # Reverse the dataframe so that its the oldest date first
         hasCandleStickPattern = False
         if "Pattern" not in saveDict.keys():
             saveDict["Pattern"] = ""

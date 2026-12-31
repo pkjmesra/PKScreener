@@ -82,8 +82,9 @@ class pktalib:
 
     @classmethod
     def VWAP(self, high, low, close, volume, anchor=None):
-        if not isinstance(high.index, pd.DatetimeIndex):
-            return talib.VWAP(high, low, close, volume).replace(0, np.nan)  # 0: no volume yet
+        if not (isinstance(high, pd.Series) and isinstance(high.index, pd.DatetimeIndex)):
+            result = talib.VWAP(high, low, close, volume)
+            return pd.Series(result, name="VWAP").replace(0, np.nan)  # 0: no volume yet
         # TA-Lib accumulates from the first bar it is given: one call per session restarts it.
         sessions = high.index.tz_localize(None).to_period(anchor or "D").asi8
         starts = np.flatnonzero(np.r_[True, sessions[1:] != sessions[:-1]])
@@ -133,7 +134,10 @@ class pktalib:
     @classmethod
     def TriMA(self, close,length=10):
         # Resampled intraday prices are NaN outside market hours.
-        return talib.TRIMA(close.dropna(), length).reindex(close.index)
+        valid = close.dropna()
+        if len(valid) < length:
+            return pd.Series(np.nan, index=close.index)
+        return talib.TRIMA(valid, length).reindex(close.index)
 
     @classmethod
     def MACD(self, close, fast, slow, signal):

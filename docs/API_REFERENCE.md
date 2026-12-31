@@ -384,8 +384,7 @@ Technical indicator calculations wrapper.
 ```python
 class pktalib:
     """
-    Static class wrapping TA-Lib or pandas-ta for technical indicators.
-    Falls back to pandas-ta if TA-Lib not available.
+    Static class wrapping TA-Lib (>=0.8.4) for technical indicators.
     """
     
     @staticmethod
