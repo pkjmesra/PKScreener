@@ -160,9 +160,8 @@ def welcome_card(
         head_lines.append(command_line("/check UPI_UTR_HERE", "share your UPI transaction reference after paying", "💳"))
     items = [command_line(cmd, label) for cmd, label in commands]
     footer = _assemble([
-        "📜 By using this software you agree to the "
+        "📜 By using this, you agreed to the "
         f"{link('Disclaimer', DISCLAIMER_URL)} and {link('Terms of Service', TOS_URL)}. "
-        "If not, please stop using PKScreener and exit now.",
         "🔄 /start restarts the session.",
     ])
     return card(f"PKScreener{ver}", icon="📈", lines=head_lines, items=items, footer=footer)
@@ -422,8 +421,8 @@ def compliance_footer() -> str:
     """Bot link, Disclaimer and TOS hyperlinks, plus the agreement and exit notice."""
     return (
         f"🤖 {link('@nse_pkscreener_bot', BOT_URL)} for more scans · "
-        f"📜 You agree you have read the {link('Disclaimer', DISCLAIMER_URL)} and accept the "
-        f"{link('TOS', TOS_URL)}; otherwise please STOP and EXIT this channel/group."
+        f"By using this, you agreed to 📜 {link('Disclaimer', DISCLAIMER_URL)} | "
+        f"{link('TOS', TOS_URL)}."
     )
 
 
@@ -616,7 +615,7 @@ def scan_alert_card(
         lines.append(" · ".join(meta_parts))
 
     footer = (
-        f"🤖 {link('@nse_pkscreener_bot', BOT_URL)} · "
+        # f"🤖 {link('@nse_pkscreener_bot', BOT_URL)} · "
         f"📜 {link('Disclaimer', DISCLAIMER_URL)} · {link('TOS', TOS_URL)}"
     )
     table_lines = [ln for ln in str(table_text or "").splitlines() if ln.strip()]

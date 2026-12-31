@@ -550,7 +550,7 @@ def _issueOtpForUser(user, dbOtp, subsModel, subsValidity, otpInterval, subscrip
     # Let's try and download the PDF ourselves for upto 30 seconds
     if action in ("free", "issued") and query is not None:
         trial_attempt, max_trial = 0, 3
-        while trial_attempt <= max_trial and int(str(otpValue)) > 0:
+        while trial_attempt <= max_trial and bool(otpValue) and str(otpValue).strip() not in ("", "0"):
             try:
                 query.answer(text="Still working. Please wait...", show_alert=False)
             except Exception:
@@ -1363,6 +1363,8 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
     if bot_available:
         try:
             otpValue = 0
+            subsModel = 0
+            subsValidity = None
             alertUser = None
             dbManager = DBManager()
             otpValue, subsModel, subsValidity, alertUser = registerUser(user, forceFetch=True, query=query)
@@ -1412,7 +1414,7 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
                       and not (alertUser is not None and len(alertUser.scannerJobs) > 0))
         freeScans = freeScanNotice(onFreePlan)
         if sendOTP:
-            if otpValue == 0:
+            if not otpValue or str(otpValue).strip() in ("", "0"):
                 updatedResults = TelegramUI.otp_unavailable_card(user.id)
             else:
                 updatedResults = TelegramUI.otp_card(user.id, otpValue, planDetails, free_scan_html=freeScans)
@@ -1660,7 +1662,7 @@ def ownerGiveawayPlan(update: Update, context: CallbackContext):
     ok, valid_until = DBManager().grantComplimentaryPlan(uid, plan, validityDays=days)
     if ok:
         refreshConsoleAccess(uid)
-        update.message.reply_text(f"🎁 Granted {plan} to {uid} until {valid_until} (₹ 0). Console PDF refresh triggered.")
+        update.message.reply_text(f"🎁 Granted {plan} to {uid} until {valid_until} (₹ 0). Wait for 15 minutes to take effect.")
     else:
         update.message.reply_text(f"❌ Could not grant {plan} to {uid}.")
 
@@ -3781,7 +3783,7 @@ def help_command(update: Update, context: CallbackContext) -> None:
                     dbMgr.updateUserModel(uid, PKUserModel.otpvaliduntil, valid_until)
                     refreshConsoleAccess(uid)
                     if ok_model:
-                        update.message.reply_text(TelegramUI.card("Subscription enabled", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", uid, code=True), TelegramUI.kv("💎", "Plan", f"{model.name} ({model.value})", code=True), TelegramUI.kv("📅", "Valid until", valid_until, code=True), "⏳ Console PDF refresh triggered."]), parse_mode="HTML")
+                        update.message.reply_text(TelegramUI.card("Subscription enabled", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", uid, code=True), TelegramUI.kv("💎", "Plan", f"{model.name} ({model.value})", code=True), TelegramUI.kv("📅", "Valid until", valid_until, code=True), "⏳ Wait for 15 minutes to take effect."]), parse_mode="HTML")
                     else:
                         update.message.reply_text(TelegramUI.status_card("error", "Subscription update failed", f"User {uid} was not found in the users table."), parse_mode="HTML")
             except Exception as e:
