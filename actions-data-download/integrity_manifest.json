@@ -1,0 +1,41 @@
+{
+  "binaries": {
+    "linux_arm64_onedir": [
+      "fd103b835d7173995f80a875a89a1f85f2e78ee506ba16db3ebdb342d304af83"
+    ],
+    "linux_arm64_onefile": [
+      "bf8b42320fffd50d0cd03732a32f322767dc747834c448777498d4ccdd8b782b"
+    ],
+    "linux_x64_onedir": [
+      "eb323455270b5c70e4ef889fca896402cf32a3bf74443a3734de3ba0bba04c19"
+    ],
+    "linux_x64_onefile": [
+      "11e7eb22489ab22021635149d6c08a323a8633f684f24271e26f6d6ee9a09c06"
+    ],
+    "windows_x64_onedir": [
+      "f9ff46c0fdd58d2b9a77c9819993644855a78655dc31a0d3d0538955a0a13a86"
+    ],
+    "windows_x64_onefile": [
+      "cf1f9aa20f1795dc1f051968fd7a4e6ec30c105883ce91c5849b7fcc2eae6802"
+    ]
+  },
+  "enforce": "warn",
+  "generated_utc": "2026-12-31T15:16:09Z",
+  "min_app_version": "",
+  "min_versions": {
+    "PKDevTools": "0.13.20261231.376",
+    "PKNSETools": "0.1.20261231.155"
+  },
+  "packages": {
+    "PKDevTools": [
+      "c9cdcb98ad4b9d0cc731d408fa05f654c323e968dd08d042acb077ade0669b2b",
+      "7d767ebbcd312643e09277cfc108cca89d4b0f4298819b142bfc9d207ee503cc"
+    ],
+    "PKNSETools": [
+      "b8b1fd4a8659514c9fcb928d2fb9862a6cafa055f604b13265ecfb36a05ce037",
+      "007de1b694829c9a1228b4608b739f973e2a62840bd454c6532280705514ede8"
+    ]
+  },
+  "signature": "sB4UeQqx1aKN2-UWnQixJOvofJzVpQziebt8IDM-Q_XhsgIv33b5jag1NyJLITqjL7Eycyv7MRGMT08rHRl2Cw",
+  "version": 1
+}
