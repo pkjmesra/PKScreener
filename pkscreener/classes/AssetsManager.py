@@ -1985,9 +1985,7 @@ class PKAssetsManager:
                 stmt = {
                     "sql": (
                         "SELECT baseKey, paidKey FROM datakeys "
-                        "WHERE keyDate = ? "
-                        "UNION ALL "
-                        "SELECT baseKey, paidKey FROM datakeys ORDER BY keyDate DESC LIMIT 1"
+                        "ORDER BY CASE WHEN keyDate = ? THEN 0 ELSE 1 END, keyDate DESC LIMIT 1"
                     ),
                     "args": [{"type": "text", "value": str(key_date)}],
                 }
@@ -2135,7 +2133,7 @@ class PKAssetsManager:
                 try:
                     _, expected_cache = PKAssetsManager.afterMarketStockDataExists(intraday=True)
                     expected_dmy = expected_cache.replace("intraday_stock_data_", "").replace(".pkl", "")
-                    expected_ymd = datetime.datetime.strptime(expected_dmy, "%d%m%Y").strftime("%Y-%m-%d")
+                    expected_ymd = datetime.strptime(expected_dmy, "%d%m%Y").strftime("%Y-%m-%d")
                     if expected_dmy and expected_dmy != target_dmy:
                         candidates.append((f"intraday_stock_data_{expected_dmy}.pkl.enc", expected_ymd))
                 except Exception:
