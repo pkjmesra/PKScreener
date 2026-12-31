@@ -376,7 +376,7 @@ def subscribe_prompt_card(scan_id) -> str:
             "💳 Pick a package below:",
             "▸ this one scan for a day",
             "▸ auto-renew daily from your alerts balance, for as long as it lasts",
-            "▸ an All_Scans package: every alert for a day, week, month, 6 months or a year",
+            "▸ an All_Scans package: every alert you subscibe to for a day, week, month, 6 months or a year",
             "",
             "<i>The charge is deducted from your alerts balance when you pick a plan.</i>",
         ],
