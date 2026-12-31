@@ -304,8 +304,11 @@ class PKMarketOpenCloseAnalyser:
             PKMarketOpenCloseAnalyser.configManager.period = "1d"
             PKMarketOpenCloseAnalyser.configManager.duration = "1m"
             PKMarketOpenCloseAnalyser.configManager.setConfig(parser, default=True, showFileCreatedText=False)
-            OutputControls().printOutput(f"  [+] {colorText.FAIL}{cache_file}{colorText.END} not found under {Archiver.get_user_data_dir()} !")
-            OutputControls().printOutput(f"  [+] {colorText.GREEN}Trying to download {cache_file}{colorText.END}. Please wait ...")
+            enc_path = os.path.join(Archiver.get_user_data_dir(), f"{cache_file}.enc")
+            if os.path.exists(enc_path):
+                OutputControls().printOutput(f"  [+] {colorText.GREEN}Loading encrypted intraday data ({cache_file}.enc){colorText.END}. Please wait ...")
+            else:
+                OutputControls().printOutput(f"  [+] {colorText.GREEN}Downloading intraday data ({cache_file}.enc / {cache_file}){colorText.END}. Please wait ...")
             stockDict = AssetsManager.PKAssetsManager.loadStockData(stockDict={},configManager=PKMarketOpenCloseAnalyser.configManager,downloadOnly=False,defaultAnswer='Y',retrial=False,forceLoad=False,stockCodes=listStockCodes,isIntraday=True)
             exists, cache_file = AssetsManager.PKAssetsManager.afterMarketStockDataExists(intraday=True)
             PKMarketOpenCloseAnalyser.configManager.period = savedPeriod
@@ -353,10 +356,12 @@ class PKMarketOpenCloseAnalyser:
             PKMarketOpenCloseAnalyser.configManager.period = "1y"
             PKMarketOpenCloseAnalyser.configManager.duration = "1d"
             PKMarketOpenCloseAnalyser.configManager.setConfig(parser, default=True, showFileCreatedText=False)
-            OutputControls().printOutput(f"  [+] {colorText.FAIL}{cache_file}{colorText.END} not found under {Archiver.get_user_data_dir()} !")
         # We should download a fresh copy anyways because we may have altered the existing copy in
         # the previous run. -- !!!! Not required if we saved at the end of last operation !!!!
-            OutputControls().printOutput(f"  [+] {colorText.GREEN}Trying to download {cache_file}{colorText.END}. Please wait ...")
+            if os.path.exists(os.path.join(Archiver.get_user_data_dir(), "daily_candles_base.pkl.enc")):
+                OutputControls().printOutput(f"  [+] {colorText.GREEN}Loading encrypted daily data{colorText.END}. Please wait ...")
+            else:
+                OutputControls().printOutput(f"  [+] {colorText.GREEN}Downloading daily data ({cache_file}){colorText.END}. Please wait ...")
             stockDict = AssetsManager.PKAssetsManager.loadStockData(stockDict={},configManager=PKMarketOpenCloseAnalyser.configManager,downloadOnly=False,defaultAnswer='Y',retrial=False,forceLoad=False,stockCodes=listStockCodes,isIntraday=False,forceRedownload=False)
             exists, cache_file = AssetsManager.PKAssetsManager.afterMarketStockDataExists(intraday=False)
             PKMarketOpenCloseAnalyser.configManager.period = savedPeriod

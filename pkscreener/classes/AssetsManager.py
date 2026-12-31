@@ -1971,8 +1971,8 @@ class PKAssetsManager:
         return stockDict, leftOutStocks
 
     @staticmethod
-    def _fetch_datakeys_turso_http():
-        """Query latest (baseKey, paidKey) from Turso over HTTPS (works in frozen binaries without libsql)."""
+    def _fetch_datakeys_turso_http(key_date: str = None):
+        """Query (baseKey, paidKey) for key_date (or latest) from Turso over HTTPS."""
         try:
             from PKDevTools.classes.Environment import PKEnvironment
             secrets = PKEnvironment().allSecrets or {}
@@ -1981,14 +1981,23 @@ class PKAssetsManager:
             if not tdu or not tat:
                 return None, None
             http_url = tdu.replace("libsql://", "https://").rstrip("/") + "/v2/pipeline"
+            if key_date:
+                stmt = {
+                    "sql": (
+                        "SELECT baseKey, paidKey FROM datakeys "
+                        "WHERE keyDate = ? "
+                        "UNION ALL "
+                        "SELECT baseKey, paidKey FROM datakeys ORDER BY keyDate DESC LIMIT 1"
+                    ),
+                    "args": [{"type": "text", "value": str(key_date)}],
+                }
+            else:
+                stmt = {
+                    "sql": "SELECT baseKey, paidKey FROM datakeys ORDER BY keyDate DESC LIMIT 1"
+                }
             payload = {
                 "requests": [
-                    {
-                        "type": "execute",
-                        "stmt": {
-                            "sql": "SELECT baseKey, paidKey FROM datakeys ORDER BY keyDate DESC LIMIT 1"
-                        },
-                    },
+                    {"type": "execute", "stmt": stmt},
                     {"type": "close"},
                 ]
             }
@@ -2008,8 +2017,8 @@ class PKAssetsManager:
         return None, None
 
     @staticmethod
-    def _resolve_session_data_keys():
-        """Return (baseKey, paidKey, is_trial) from in-memory user PDF or DBManager (CI runner)."""
+    def _resolve_session_data_keys(key_date: str = None):
+        """Return (baseKey, paidKey, is_trial) from in-memory user PDF or DBManager (CI/dev)."""
         from pkscreener.classes.PKUserRegistration import PKUserRegistration
         if PKUserRegistration.isTrustedRunner():
             env_base = os.environ.get("PK_DATA_BASE_KEY")
@@ -2018,15 +2027,25 @@ class PKAssetsManager:
                 return env_base, env_paid, False
             try:
                 from PKDevTools.classes.DBManager import DBManager
-                keys = DBManager().getDataKeys() or {}
+                keys = DBManager().getDataKeys(key_date) or {}
                 if keys.get("baseKey") or keys.get("paidKey"):
                     return keys.get("baseKey"), keys.get("paidKey"), False
             except Exception:
                 pass
-            base_k, paid_k = PKAssetsManager._fetch_datakeys_turso_http()
+            base_k, paid_k = PKAssetsManager._fetch_datakeys_turso_http(key_date=key_date)
             return base_k, paid_k, False
         base_k, paid_k = PKUserRegistration.getDataKeys()
-        return base_k, paid_k, PKUserRegistration.isTrialMode()
+        if base_k or paid_k:
+            return base_k, paid_k, PKUserRegistration.isTrialMode()
+        # Local developer / maintainer fallback when admin keys or .env.dev TDU/TAT are explicitly present
+        env_base = os.environ.get("PK_DATA_BASE_KEY")
+        env_paid = os.environ.get("PK_DATA_PAID_KEY")
+        if env_base or env_paid:
+            return env_base, env_paid, False
+        turso_base, turso_paid = PKAssetsManager._fetch_datakeys_turso_http(key_date=key_date)
+        if turso_base or turso_paid:
+            return turso_base, turso_paid, False
+        return None, None, PKUserRegistration.isTrialMode()
 
     @staticmethod
     def _fetch_encrypted_blob(filename: str, forceRedownload: bool = False) -> bytes:
@@ -2087,6 +2106,11 @@ class PKAssetsManager:
                 PKAssetsManager._encrypted_manifest_time = now
             latest_date = manifest.get("latest_date", "")
             target_dmy = manifest.get("target_date_dmy", "")
+            if latest_date:
+                # Re-resolve date-matched keys for CI/dev runners when manifest date is known
+                d_base, d_paid, d_trial = PKAssetsManager._resolve_session_data_keys(key_date=latest_date)
+                if d_base or d_paid:
+                    base_key, paid_key, is_trial = d_base, d_paid, d_trial
             cache_key = (bool(isIntraday), latest_date, bool(is_trial), bool(paid_key))
             cached_normalized = None if forceRedownload else PKAssetsManager._encrypted_data_cache.get(cache_key)
             if cached_normalized is not None:
@@ -2105,14 +2129,54 @@ class PKAssetsManager:
                         + colorText.END
                     )
                     return stockDict, False
-                enc_name = f"intraday_stock_data_{target_dmy}.pkl.enc"
-                blob = PKAssetsManager._fetch_encrypted_blob(enc_name, forceRedownload=forceRedownload)
-                if not blob:
-                    blob = PKAssetsManager._fetch_encrypted_blob("intraday_1m_candles.pkl.enc", forceRedownload=forceRedownload)
-                if not blob:
+                # Try expected current trading date first (live market hours before manifest updates),
+                # then manifest target_dmy, then generic intraday_1m_candles.pkl.enc.
+                candidates = []
+                try:
+                    _, expected_cache = PKAssetsManager.afterMarketStockDataExists(intraday=True)
+                    expected_dmy = expected_cache.replace("intraday_stock_data_", "").replace(".pkl", "")
+                    expected_ymd = datetime.datetime.strptime(expected_dmy, "%d%m%Y").strftime("%Y-%m-%d")
+                    if expected_dmy and expected_dmy != target_dmy:
+                        candidates.append((f"intraday_stock_data_{expected_dmy}.pkl.enc", expected_ymd))
+                except Exception:
+                    expected_ymd = ""
+                if target_dmy and latest_date:
+                    candidates.append((f"intraday_stock_data_{target_dmy}.pkl.enc", latest_date))
+                if expected_ymd and expected_ymd != latest_date:
+                    candidates.append(("intraday_1m_candles.pkl.enc", expected_ymd))
+                if latest_date:
+                    candidates.append(("intraday_1m_candles.pkl.enc", latest_date))
+
+                stockData = None
+                last_err = None
+                refresh_blob = bool(forceRedownload or isTrading)
+                for enc_name, aad_date in candidates:
+                    for attempt_refresh in ([True] if refresh_blob else [False, True]):
+                        blob = PKAssetsManager._fetch_encrypted_blob(enc_name, forceRedownload=attempt_refresh)
+                        if not blob:
+                            break
+                        try:
+                            key_to_use = paid_key
+                            if aad_date != latest_date:
+                                _, date_paid, _ = PKAssetsManager._resolve_session_data_keys(key_date=aad_date)
+                                if date_paid:
+                                    key_to_use = date_paid
+                            raw = PKDataCrypto.decryptBytes(
+                                blob, key_to_use, aad=f"{aad_date}:intraday:minute".encode("utf-8")
+                            )
+                            parsed = pickle.loads(raw)
+                            if isinstance(parsed, dict) and len(parsed) > 0:
+                                stockData = parsed
+                                break
+                        except Exception as dec_err:
+                            last_err = f"{enc_name} (aad={aad_date}): {dec_err}"
+                            continue
+                    if stockData is not None:
+                        break
+                if stockData is None:
+                    if last_err:
+                        default_logger().warning(f"Intraday encrypted data decrypt failed: {last_err}")
                     return stockDict, False
-                raw = PKDataCrypto.decryptBytes(blob, paid_key, aad=f"{latest_date}:intraday:minute".encode("utf-8"))
-                stockData = pickle.loads(raw)
             else:
                 if not base_key:
                     return stockDict, False
@@ -2174,7 +2238,7 @@ class PKAssetsManager:
                 stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
             return stockDict, len(stockDict) > 0
         except Exception as exc:
-            default_logger().warning(f"Encrypted market data load failed (isIntraday={isIntraday}): {exc}")
+            default_logger().warning(f"Encrypted market data load fallback (isIntraday={isIntraday}): {exc}")
             return stockDict, False
 
 
