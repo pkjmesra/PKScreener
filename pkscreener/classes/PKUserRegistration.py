@@ -375,8 +375,18 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         a paid plan (value > 0): a free user's claim (0) only proves who they are. Without claim
         enforcement (no public key / older PKDevTools) a validated login keeps meaning premium.
         """
+        if self.isTrustedRunner():
+            return True
         plan = PKUserRegistration().plan
-        return plan is None or int(plan.get("m", 0) or 0) > 0
+        if plan is None:
+            try:
+                from PKDevTools.classes import PlanClaim
+                if PlanClaim.publicKey():
+                    return False
+            except ImportError:
+                pass
+            return True
+        return int(plan.get("m", 0) or 0) > 0
 
     @classmethod
     def verifyPlanClaim(self):

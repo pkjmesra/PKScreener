@@ -827,6 +827,57 @@ class PKAssetsManager:
         
         return default_timezone.localize(datetime.now())
 
+
+    @staticmethod
+    def _enforce_free_plan_cutoff(stockDict):
+        """For Free/Trial users, strip any rows from the current/latest trading date (T)
+        so only T-1 and earlier sessions are ever visible, regardless of data source."""
+        if not stockDict:
+            return stockDict
+        try:
+            from pkscreener.classes.PKUserRegistration import PKUserRegistration
+            if PKUserRegistration.isTrustedRunner() or (
+                PKUserRegistration.sessionValidated()
+                and not PKUserRegistration.isTrialMode()
+                and PKUserRegistration.hasPaidPlan()
+            ):
+                return stockDict
+        except Exception:
+            return stockDict
+
+        latest_td = PKDateUtilities.tradingDate()
+        cutoff_exclude_str = (
+            latest_td.strftime("%Y-%m-%d")
+            if hasattr(latest_td, "strftime")
+            else str(latest_td)[:10]
+        )
+        trimmed_symbols = 0
+        for sym, entry in list(stockDict.items()):
+            if isinstance(entry, dict) and "index" in entry and "data" in entry:
+                idx_list = entry.get("index") or []
+                rows = entry.get("data") or []
+                if len(idx_list) == len(rows) and idx_list:
+                    kept_idx = []
+                    kept_rows = []
+                    for idx, row in zip(idx_list, rows):
+                        if str(idx)[:10] < cutoff_exclude_str:
+                            kept_idx.append(idx)
+                            kept_rows.append(row)
+                    if len(kept_idx) != len(idx_list):
+                        entry["index"] = kept_idx
+                        entry["data"] = kept_rows
+                        trimmed_symbols += 1
+            elif isinstance(entry, pd.DataFrame) and not entry.empty:
+                mask = pd.to_datetime(entry.index, errors="coerce").strftime("%Y-%m-%d") < cutoff_exclude_str
+                if not mask.all():
+                    stockDict[sym] = entry.loc[mask]
+                    trimmed_symbols += 1
+        if trimmed_symbols > 0:
+            default_logger().info(
+                f"Free/Trial T-1 cutoff enforced: stripped rows >= {cutoff_exclude_str} for {trimmed_symbols} symbols."
+            )
+        return stockDict
+
     @staticmethod
     def _apply_fresh_ticks_to_data(stockDict, stockCodes=None):
         """
@@ -847,11 +898,17 @@ class PKAssetsManager:
             return stockDict
         try:
             from pkscreener.classes.PKUserRegistration import PKUserRegistration
-            if not PKUserRegistration.isTrustedRunner() and PKUserRegistration.isTrialMode():
-                default_logger().debug("Skipping live ticks.json merge in Free/Trial mode (T-1 data only).")
+            if not PKUserRegistration.isTrustedRunner() and (
+                PKUserRegistration.isTrialMode()
+                or not PKUserRegistration.sessionValidated()
+                or not PKUserRegistration.hasPaidPlan()
+            ):
+                default_logger().debug(
+                    "Skipping live data merge in Free/Trial or unvalidated session (T-1 data only)."
+                )
                 return stockDict
         except Exception:
-            pass
+            return stockDict
         isTrading = PKDateUtilities.isTradingTime() and (PKDateUtilities.wasTradedOn() or not PKDateUtilities.isTodayHoliday()[0])
         if not isTrading:
             return stockDict
@@ -2444,7 +2501,8 @@ class PKAssetsManager:
                     filtered_final[code] = stockDict[code]
             stockDict = filtered_final
             default_logger().debug(f"Final filter: returning {len(stockDict)} of {len(stockCodes)} requested stocks")
-        
+        # Enforce T-1 data cutoff for Free/Trial users across all data-loading paths
+        stockDict = PKAssetsManager._enforce_free_plan_cutoff(stockDict)
         # start_backup()
         return stockDict
 
