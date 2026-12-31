@@ -2174,7 +2174,7 @@ class PKAssetsManager:
                 stockDict = PKAssetsManager._apply_fresh_ticks_to_data(stockDict, stockCodes=stockCodes)
             return stockDict, len(stockDict) > 0
         except Exception as exc:
-            default_logger().debug(f"Encrypted market data load fallback: {exc}")
+            default_logger().warning(f"Encrypted market data load failed (isIntraday={isIntraday}): {exc}")
             return stockDict, False
 
 
@@ -2469,6 +2469,20 @@ class PKAssetsManager:
                 forceLoad, stockCodes, exchangeSuffix, isIntraday, forceRedownload, 
                 cache_file, isTrading
             )
+        if not stockDataLoaded and not retrial:
+            # If exact dated file failed (e.g. partial/small file or missing), try broader GitHub fallback (incl. intraday_1m_candles.pkl)
+            success, github_path, _ = PKAssetsManager.download_fresh_pkl_from_github(intraday=isIntraday)
+            if success and github_path:
+                try:
+                    if os.path.abspath(github_path) != os.path.abspath(srcFilePath):
+                        shutil.copy(github_path, srcFilePath)
+                except Exception:
+                    pass
+                result = PKAssetsManager.loadDataFromLocalPickle(
+                    stockDict, configManager, downloadOnly, defaultAnswer,
+                    exchangeSuffix, cache_file, isTrading, stockCodes
+                )
+                stockDict, stockDataLoaded = result if (isinstance(result, tuple) and len(result) == 2) else (result, bool(result))
         if not stockDataLoaded:
             OutputControls().printOutput(
                 colorText.FAIL
@@ -2718,7 +2732,8 @@ class PKAssetsManager:
             MB = KB * 1024
             chunksize = MB if serverBytes >= MB else (KB if serverBytes >= KB else 1)
             filesize = int( serverBytes / chunksize)
-            if filesize > 20 and chunksize == MB: # Saved data can't be in KBs. Something definitely went wrong. It should be upward of 40MB
+            min_mb = 5 if isIntraday else 20
+            if filesize >= min_mb and chunksize == MB: # Saved data can't be in KBs.
                 try:
                     bar, spinner = Utility.tools.getProgressbarStyle()
                 except Exception:
