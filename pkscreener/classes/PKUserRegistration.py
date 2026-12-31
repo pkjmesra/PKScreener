@@ -24,7 +24,7 @@
 """
 import sys
 import os
-from time import sleep
+from time import monotonic, sleep
 from enum import Enum
 
 from PKDevTools.classes.Singleton import SingletonType, SingletonMixin
@@ -57,6 +57,9 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         self._baseDataKey = None  # in-memory only; never persisted to disk
         self._paidDataKey = None  # in-memory only; active paid plans only
 
+    SESSION_RECHECK_SECONDS = 120          # Re-verify SubData PDF every 15 minutes
+    SESSION_OFFLINE_GRACE_SECONDS = 3600   # Fail closed to Free plan after 1 hour offline
+
     @classmethod
     def isTrialMode(cls) -> bool:
         return cls().trialMode or not cls.hasPaidPlan()
@@ -64,6 +67,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
     @classmethod
     def getDataKeys(cls):
         """Return in-memory (baseDataKey, paidDataKey) read from the user's OTP PDF."""
+        cls.revalidateSessionIfStale()
         reg = cls()
         return reg._baseDataKey, (reg._paidDataKey if cls.hasPaidPlan() and not reg.trialMode else None)
 
@@ -82,7 +86,31 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         reg.plan = None
         reg._baseDataKey = None
         reg._paidDataKey = None
-        cls._session = {"userID": None, "until": None}
+        cls._session = {"userID": None, "until": None, "checked_at": 0.0, "last_ok_at": 0.0, "etag": None}
+
+    @classmethod
+    def downgradeToFreePlan(cls, reason: str = "Subscription inactive or revoked"):
+        """Immediately enforce Free / Limited Mode in the active console session."""
+        reg = cls()
+        was_paid = (not reg.trialMode) and cls.hasPaidPlan()
+        reg.trialMode = True
+        reg.plan = {"m": 0}
+        reg._paidDataKey = None
+        cls._session["checked_at"] = monotonic()
+        cls._session["etag"] = None
+        try:
+            from pkscreener.classes.AssetsManager import PKAssetsManager
+            PKAssetsManager._encrypted_data_cache.clear()
+        except Exception:
+            pass
+        default_logger().warning(
+            f"Enforcing Free plan for user {reg.userID}: {reason}"
+        )
+        if was_paid:
+            OutputControls().printOutput(
+                f"\n{colorText.FAIL}[+] Your premium subscription is no longer active ({reason}).{colorText.END}\n"
+                f"{colorText.WARN}[+] Switching this session to Free / Limited Mode immediately.{colorText.END}\n"
+            )
 
     @classmethod
     def resetSavedUserCreds(self):
@@ -199,7 +227,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                 PKUserRegistration()._baseDataKey = None
                 PKUserRegistration()._paidDataKey = None
             PKUserRegistration.savedUserCreds()
-            PKUserRegistration.rememberSession()
+            PKUserRegistration.rememberSession(etag=resp.headers.get("ETag") if resp is not None else None)
             return True, ValidationResult.Success
         except Exception as e: # pragma: no cover
             if PKUserRegistration.isTrustedRunner():
@@ -212,7 +240,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
             PKUserRegistration.resetSavedUserCreds()
             return False, ValidationResult.BadOTP
 
-    _session = {"userID": None, "until": None}  # in-process only: an env var could be set by anyone
+    _session = {"userID": None, "until": None, "checked_at": 0.0, "last_ok_at": 0.0, "etag": None}  # in-process only
 
     @classmethod
     def isTrustedRunner(self):
@@ -232,10 +260,17 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         return (not enforced) or str(os.environ.get("GITHUB_ACTIONS", "")).strip().lower() == "true"
 
     @classmethod
-    def rememberSession(self):
+    def rememberSession(self, etag=None):
         """Remember in this process that the current userID passed validation (until the claim's expiry)."""
         plan = PKUserRegistration().plan
-        self._session = {"userID": str(PKUserRegistration().userID), "until": (plan or {}).get("v")}
+        now = monotonic()
+        self._session = {
+            "userID": str(PKUserRegistration().userID),
+            "until": (plan or {}).get("v"),
+            "checked_at": now,
+            "last_ok_at": now,
+            "etag": etag,
+        }
 
     @classmethod
     def sessionValidated(self):
@@ -246,6 +281,89 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         if until:
             from PKDevTools.classes.PKDateUtilities import PKDateUtilities
             return str(until) >= PKDateUtilities.YmdStringFromDate()
+        return True
+
+    @classmethod
+    def revalidateSessionIfStale(cls, force: bool = False) -> bool:
+        """Periodically re-check the user's SubData PDF on GitHub to enforce mid-session revocations.
+
+        Returns True if the session remains a valid paid session, False if downgraded / not paid.
+        """
+        if cls.isTrustedRunner() or not cls.sessionValidated():
+            return cls.isTrustedRunner()
+        reg = cls()
+        if reg.trialMode or not cls.hasPaidPlan():
+            return False
+
+        now = monotonic()
+        checked_at = float(cls._session.get("checked_at") or 0.0)
+        if not force and checked_at > 0 and (now - checked_at) < cls.SESSION_RECHECK_SECONDS:
+            return True
+
+        user_id = str(reg.userID).strip()
+        if not user_id or user_id == "0":
+            cls.downgradeToFreePlan("Missing user ID")
+            return False
+
+        url = (
+            "https://raw.githubusercontent.com/pkjmesra/PKScreener/"
+            f"refs/heads/SubData/results/Data/{user_id}.pdf"
+        )
+        headers = {"Cache-Control": "no-cache", "Pragma": "no-cache"}
+        if cls._session.get("etag"):
+            headers["If-None-Match"] = cls._session["etag"]
+
+        try:
+            import requests
+            resp = requests.get(url, headers=headers, timeout=5)
+        except Exception as exc:
+            default_logger().debug(f"Periodic session recheck network error for {user_id}: {exc}")
+            cls._session["checked_at"] = now
+            last_ok = float(cls._session.get("last_ok_at") or 0.0)
+            if last_ok > 0 and (now - last_ok) >= cls.SESSION_OFFLINE_GRACE_SECONDS:
+                cls.downgradeToFreePlan("Unable to verify subscription status online")
+                return False
+            return True
+
+        if resp.status_code == 304:
+            cls._session["checked_at"] = now
+            cls._session["last_ok_at"] = now
+            return True
+
+        if resp.status_code == 404:
+            PKPikey.removeSavedFile(user_id)
+            cls.downgradeToFreePlan("Subscription PDF removed")
+            return False
+
+        if resp.status_code == 200 and resp.content:
+            pdf_path = os.path.join(Archiver.get_user_data_dir(), f"{user_id}.pdf")
+            with open(pdf_path, "wb") as f:
+                f.write(resp.content)
+            if not PKPikey.openFile(f"{user_id}.pdf", reg.otp):
+                PKPikey.removeSavedFile(user_id)
+                cls.downgradeToFreePlan("OTP no longer valid")
+                return False
+            reg.plan = None
+            claim_status = cls.verifyPlanClaim()
+            if claim_status is not None or not cls.hasPaidPlan():
+                cls.downgradeToFreePlan(f"Plan downgraded or invalid ({claim_status or 'free'})")
+                return False
+            try:
+                if hasattr(PKPikey, "readDataKeys"):
+                    base_k, paid_k = PKPikey.readDataKeys(user_id, str(reg.otp))
+                    reg._baseDataKey = base_k
+                    reg._paidDataKey = paid_k
+            except Exception:
+                pass
+            cls.rememberSession(etag=resp.headers.get("ETag"))
+            return True
+
+        # Transient 5xx / rate limit: keep within grace window
+        cls._session["checked_at"] = now
+        last_ok = float(cls._session.get("last_ok_at") or 0.0)
+        if last_ok > 0 and (now - last_ok) >= cls.SESSION_OFFLINE_GRACE_SECONDS:
+            cls.downgradeToFreePlan(f"Verification failed (HTTP {resp.status_code})")
+            return False
         return True
 
     @classmethod

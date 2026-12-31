@@ -95,6 +95,7 @@ class PKPremiumHandler:
             PKUserRegistration.sessionValidated()
             and not PKUserRegistration.isTrialMode()
             and PKUserRegistration.hasPaidPlan()
+            and PKUserRegistration.revalidateSessionIfStale()
         ):
             return True
 
