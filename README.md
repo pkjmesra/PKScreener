@@ -44,7 +44,7 @@ strategically important features.
 ## ⚡ Quick start
 
 ```bash
-pip install pkscreener   # TA-Lib is optional (falls back to pandas_ta_classic)
+pip install pkscreener
 pkscreener               # launch the menu
 ```
 
@@ -382,17 +382,7 @@ The story is similar for other low severity vulnerabilities that docker might sh
 
 # Installing the latest version from PyPi.
 * Go ahead and install using `pip install pkscreener`. The releases page also has the latest wheels for multiple platforms.
-* This should install all of the major dependencies, except maybe, TA-Lib.
-* This app can still run without TA-Lib, but if you need to install TA-Lib for technical indicators (which otherwise is used from `pandas_ta_classic` in the absence of TA-Lib), you can do this: Head to `.github/dependencies/` under this repo. Download the respective TA-Lib file/whl file and install either from the .whl file or from source. Check out any of the workflow files for steps to install TA-Lib.
-
-For example:
-
-For `Windows`: See https://github.com/pkjmesra/PKScreener/blob/c1e94ba3137915cb781161fa2d5fb69129940fd3/.github/workflows/w1-workflow-build-matrix.yml#L91-L101 
-
-For `Mac`: Run `brew install ta-lib` assuming you have homebrew installed.
-
-For `Ubuntu/Linux`: See https://github.com/pkjmesra/PKScreener/blob/main/.github/workflows/w1-workflow-build-matrix.yml#L121-L132
-
+* This should install all of the major dependencies.
 * Now launch your favorite command line CLI and issue `pkscreener`. This will launch the pkscreener executable.
 
 # Building from source repo
@@ -416,7 +406,7 @@ python -m pip install --no-deps -e ../pknsetools/pknsetools
 python -m pip install --no-deps -e ../PKBrokers
 ```
 
-The paths above assume the repositories are siblings under the same `codes` directory. The regular CLI runs without Kite or Telegram credentials. Broker features and a personal Telegram bot need their respective credentials; keep credentials in a local environment file and never commit them. TA-Lib is optional for some indicators; consult the OS-specific build workflow before installing it. For the installed console command use `pkscreener`; `python pkscreener/pkscreenercli.py -h` lists CLI options.
+The paths above assume the repositories are siblings under the same `codes` directory. The regular CLI runs without Kite or Telegram credentials. Broker features and a personal Telegram bot need their respective credentials; keep credentials in a local environment file and never commit them. For the installed console command use `pkscreener`; `python pkscreener/pkscreenercli.py -h` lists CLI options.
 
 # Running the executables
 **Short version** (the full, plain-text walkthrough is [docs/USER_GUIDE.txt](docs/USER_GUIDE.txt); the same file is inside every `*_onedir.zip` as `USER_GUIDE.txt`):

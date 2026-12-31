@@ -492,7 +492,7 @@ class TradingSignals:
         """
         try:
             # Calculate MACD (12, 26, 9 are standard parameters)
-            macd, signal, hist = pktalib.MACD(df['close'])
+            macd, signal, hist = pktalib.MACD(df['close'], 12, 26, 9)
             if macd is None or len(macd) == 0:
                 return 0.5, None
             

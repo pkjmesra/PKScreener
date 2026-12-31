@@ -297,3 +297,13 @@ class TestMenuOptions:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_macd_is_part_of_the_signal():
+    from pkscreener.classes.Pktalib import pktalib
+    from pkscreener.classes.screening.signals import TradingSignals
+
+    close = pd.Series(np.r_[np.full(60, 100.0), np.arange(101.0, 111.0)])
+    score, reason = TradingSignals()._analyze_macd(pd.DataFrame({"close": close}), pktalib)
+    assert score > 0.5
+    assert reason.startswith("MACD")

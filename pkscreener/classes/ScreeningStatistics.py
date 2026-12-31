@@ -919,7 +919,7 @@ class ScreeningStatistics:
             df_src (pd.DataFrame): OHLCV DataFrame with columns:
                 - 'open', 'high', 'low', 'close', 'volume'
                 - Must also have 'ATRTrailingStop' column pre-calculated
-                - Data should be sorted newest first (descending index)
+                - Data should be sorted oldest first (ascending index)
                 
             ema_period (int): Period for Exponential Moving Average
                 - Default: 200 (long-term trend filter)
@@ -1051,7 +1051,7 @@ class ScreeningStatistics:
         
         Missing sell signals:
         - Check if price is actually crossing below ATR stop
-        - Verify DataFrame is sorted newest first
+        - Verify DataFrame is sorted oldest first
         - Check fallback implementation (VectorBT may not be available)
         
         Slow performance:
@@ -1066,7 +1066,7 @@ class ScreeningStatistics:
         1. VectorBT is preferred but not required
         2. Fallback implementation works in all cases but may be less accurate
         3. ATRTrailingStop must be pre-calculated before calling this method
-        4. DataFrame should be sorted newest first (index descending)
+        4. DataFrame should be sorted oldest first (index ascending)
         5. For best results, use at least 100 bars of daily data
         """
         if self.configManager.strictMode:
@@ -1634,7 +1634,7 @@ class ScreeningStatistics:
             df_src (pd.DataFrame): OHLCV DataFrame with columns:
                 - 'open', 'high', 'low', 'close', 'volume'
                 - Must also have 'ATRTrailingStop' column pre-calculated
-                - Data should be sorted newest first (descending index)
+                - Data should be sorted oldest first (ascending index)
                 
             ema_period (int): Period for Exponential Moving Average
                 - Default: 200 (long-term trend filter)
@@ -1766,7 +1766,7 @@ class ScreeningStatistics:
         
         Missing sell signals:
         - Check if price is actually crossing below ATR stop
-        - Verify DataFrame is sorted newest first
+        - Verify DataFrame is sorted oldest first
         - Check fallback implementation (VectorBT may not be available)
         
         Slow performance:
@@ -1781,7 +1781,7 @@ class ScreeningStatistics:
         1. VectorBT is preferred but not required
         2. Fallback implementation works in all cases but may be less accurate
         3. ATRTrailingStop must be pre-calculated before calling this method
-        4. DataFrame should be sorted newest first (index descending)
+        4. DataFrame should be sorted oldest first (index ascending)
         5. For best results, use at least 100 bars of daily data
         """
         # Create a copy to avoid modifying the original DataFrame
@@ -3644,6 +3644,7 @@ class ScreeningStatistics:
         data = df.copy()
         data = data.fillna(0)
         data = data.replace([np.inf, -np.inf], 0)
+        data = data[::-1]  # Reverse the dataframe so that its the oldest date first
         atr1 = pktalib.ATR(data["high"],data["low"],data["close"], atr_period1)
         atr2 = pktalib.ATR(data["high"],data["low"],data["close"], atr_period2)
         # on the day before the breakout, ATR(14) < 0.8 × ATR(50).
@@ -3804,8 +3805,7 @@ class ScreeningStatistics:
                 self.default_logger.debug(f"ATR calculation failed: {e}")
             return False, {}
         
-        # Reverse back to newest first for signal detection
-        data = data[::-1]
+        # data stays oldest first: the crossovers below compare a row with the one before it, and the last row is the latest.
         
         # # =========================================================================
         # # LEVEL 3: DIRECT PRICE VS STOP ANALYSIS (Pre-signal check)
@@ -6332,10 +6332,13 @@ class ScreeningStatistics:
     
     # Relative volatality measure
     def findRVM(self, df=None,screenDict={}, saveDict={}):
-        if df is None or len(df) == 0 or len(df) < 144:
+        if df is None or len(df) < 145:
+            return 0
+        data = df[["high", "low", "close"]].dropna()[::-1]  # Reverse the dataframe so that its the oldest date first
+        if len(data) < 145:  # ATR(144) needs one more candle
             return 0
         # RVM over the lookback period of 15 periods
-        rvm = pktalib.RVM(df["high"],df["low"],df["close"],15)
+        rvm = pktalib.RVM(data["high"],data["low"],data["close"],15)
         screenDict["RVM(15)"] = rvm
         saveDict["RVM(15)"] = rvm
         return rvm
@@ -6392,7 +6395,7 @@ class ScreeningStatistics:
         try:
             from pkscreener.classes.screening.signals import TradingSignals
             signals = TradingSignals(self.configManager)
-            return signals.find_strong_buys(df, saveDict, screenDict)
+            return signals.find_strong_buys(df[::-1], saveDict, screenDict)  # oldest date first
         except Exception as e:
             if self.default_logger:
                 self.default_logger.debug(f"findStrongBuySignals error: {e}")
@@ -6416,7 +6419,7 @@ class ScreeningStatistics:
         try:
             from pkscreener.classes.screening.signals import TradingSignals
             signals = TradingSignals(self.configManager)
-            return signals.find_strong_sells(df, saveDict, screenDict)
+            return signals.find_strong_sells(df[::-1], saveDict, screenDict)  # oldest date first
         except Exception as e:
             if self.default_logger:
                 self.default_logger.debug(f"findStrongSellSignals error: {e}")
@@ -6469,7 +6472,7 @@ class ScreeningStatistics:
         try:
             from pkscreener.classes.screening.signals import TradingSignals
             signals = TradingSignals(self.configManager)
-            return signals.find_buy_signals(df, saveDict, screenDict)
+            return signals.find_buy_signals(df[::-1], saveDict, screenDict)  # oldest date first
         except Exception as e:
             if self.default_logger:
                 self.default_logger.debug(f"findAllBuySignals error: {e}")
@@ -6493,7 +6496,7 @@ class ScreeningStatistics:
         try:
             from pkscreener.classes.screening.signals import TradingSignals
             signals = TradingSignals(self.configManager)
-            return signals.find_sell_signals(df, saveDict, screenDict)
+            return signals.find_sell_signals(df[::-1], saveDict, screenDict)  # oldest date first
         except Exception as e:
             if self.default_logger:
                 self.default_logger.debug(f"findAllSellSignals error: {e}")
@@ -7394,12 +7397,6 @@ class ScreeningStatistics:
         # Need at least 20 rows for SMA20 calculation
         if len(data) < 20:
             return False
-        # Ensure data is sorted with oldest date first for SMA calculation
-        if not data.empty and hasattr(data.index, 'sort_values'):
-            try:
-                data = data.sort_index(ascending=True)
-            except:
-                pass
         data = data[::-1]  # Reverse the dataframe so that its the oldest date first
         data["SMA20"] = pktalib.SMA(data["close"], 20)
         data["SMA20V"] = pktalib.SMA(data["volume"], 20)
@@ -8614,7 +8611,7 @@ class ScreeningStatistics:
                     "volume": "volume",
                 }
             )
-            ichi = pktalib.ichimoku(df_ichi, 9, 26, 52, 26)
+            ichi = pktalib.ichimoku(df_ichi, 9, 26, 52)
             if ichi is None:
                 return False
             df_new = pd.concat([df_new, ichi], axis=1)
@@ -8924,7 +8921,8 @@ class ScreeningStatistics:
             if enable_filters:
                 try:
                     # Calculate RVM(15) - FIXED to handle Series return
-                    rvm_result = pktalib.RVM(data["high"], data["low"], data["close"], 15)
+                    reversedData = data[::-1]  # Reverse the dataframe so that its the oldest date first
+                    rvm_result = pktalib.RVM(reversedData["high"], reversedData["low"], reversedData["close"], 15)
                     
                     # Extract scalar value from Series if needed
                     if isinstance(rvm_result, pd.Series):
@@ -9245,9 +9243,10 @@ class ScreeningStatistics:
         is_near_high = price_position > 90
         
         # Price should be above key moving averages
-        sma_50 = pktalib.SMA(data['close'], timeperiod=50).tail(1).iloc[0]
-        sma_150 = pktalib.SMA(data['close'], timeperiod=150).tail(1).iloc[0]
-        sma_200 = pktalib.SMA(data['close'], timeperiod=200).tail(1).iloc[0]
+        oldestFirst = data['close'][::-1]  # Reverse so that its the oldest date first
+        sma_50 = pktalib.SMA(oldestFirst, timeperiod=50).tail(1).iloc[0]
+        sma_150 = pktalib.SMA(oldestFirst, timeperiod=150).tail(1).iloc[0]
+        sma_200 = pktalib.SMA(oldestFirst, timeperiod=200).tail(1).iloc[0]
         
         above_key_ma = current_price > sma_50 > sma_150 > sma_200
         
