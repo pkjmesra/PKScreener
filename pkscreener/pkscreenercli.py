@@ -1736,6 +1736,11 @@ def pkscreenercli():
         # Validate premium user for system-launched
         from pkscreener.classes.PKUserRegistration import PKUserRegistration, ValidationResult
         PKUserRegistration.populateSavedUserCreds()
+        try:
+            from pkscreener.classes.IntegrityCheck import verify_at_launch
+            verify_at_launch(args)
+        except Exception as _int_err:
+            default_logger().debug(f"Integrity check skipped due to error: {_int_err}")
         if args.systemlaunched and not PKUserRegistration.validateToken()[0]:
             result = PKUserRegistration.login()
             if result != ValidationResult.Success:

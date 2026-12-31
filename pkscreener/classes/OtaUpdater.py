@@ -368,3 +368,47 @@ rm updater.sh
                     + colorText.END,
                 )
         return
+
+    @staticmethod
+    def forceUpdate(required_version: str = "", reason: str = ""):
+        """Enforce a mandatory upgrade without allowing the user to skip and continue."""
+        in_container = os.environ.get("PKSCREENER_DOCKER", "").lower() in ("yes", "y", "on", "true", "1")
+        OutputControls().printOutput(
+            f"\n{colorText.FAIL}========================================================================{colorText.END}\n"
+            f"{colorText.FAIL}  MANDATORY UPGRADE REQUIRED{colorText.END}\n"
+            f"{colorText.FAIL}========================================================================{colorText.END}\n"
+            f"  [+] Current version : {colorText.WARN}v{VERSION}{colorText.END}\n"
+            + (f"  [+] Minimum required: {colorText.GREEN}v{required_version}{colorText.END}\n" if required_version else "")
+            + (f"  [+] Reason          : {colorText.WARN}{reason}{colorText.END}\n" if reason else "")
+        )
+        if in_container:
+            OutputControls().printOutput(
+                f"  [+] Docker detected. Please run:\n"
+                f"      {colorText.GREEN}docker pull pkjmesra/pkscreener:latest{colorText.END}\n"
+                f"      {colorText.GREEN}docker run -it pkjmesra/pkscreener:latest{colorText.END}\n"
+            )
+            sys.exit(1)
+
+        try:
+            resp, size = OTAUpdater.get_latest_release_info()
+            tag = resp.json().get("tag_name", "") if resp is not None and resp.status_code == 200 else ""
+            url = getattr(OTAUpdater.checkForUpdate, "url", None)
+            if url:
+                OutputControls().takeUserInput(
+                    f"{colorText.GREEN}  [+] Press <Enter> to download v{tag} ({size} MB) now (or Ctrl+C to exit): {colorText.END}"
+                )
+                if "Windows" in platform.system():
+                    OTAUpdater.updateForWindows(url)
+                elif "Darwin" in platform.system():
+                    OTAUpdater.updateForMac(url)
+                else:
+                    OTAUpdater.updateForLinux(url)
+        except KeyboardInterrupt:
+            sys.exit(1)
+        except Exception as e:
+            default_logger().warning(f"Mandatory OTA download failed: {e}")
+            OutputControls().printOutput(
+                f"{colorText.WARN}  [+] Please download the latest release manually from:\n"
+                f"      https://github.com/pkjmesra/PKScreener/releases/latest{colorText.END}\n"
+            )
+        sys.exit(1)
