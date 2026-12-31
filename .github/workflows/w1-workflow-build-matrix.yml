@@ -879,9 +879,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install signing dependencies
-        run:  |
-        pip3 install requests cryptography pkdevtools
-        pip3 install -e .
+        run: |
+          pip3 install requests cryptography pkdevtools
+          pip3 install -e .
 
       - name: Download partial integrity manifests
         uses: actions/download-artifact@v4
