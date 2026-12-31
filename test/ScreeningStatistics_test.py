@@ -428,7 +428,6 @@ def test_dataframe_with_inf_findBreakingoutNow(tools_instance):
     })
     assert tools_instance.findBreakingoutNow(df,df,{},{}) == False
 
-
 # Positive test case for findBreakoutValue function
 def test_findBreakoutValue_positive(tools_instance):
     data = pd.DataFrame({"high": [50, 60, 70, 80, 90], "close": [40, 50, 60, 70, 80]})
@@ -4910,3 +4909,48 @@ class TestLatestFirstData(unittest.TestCase):
             found_the_day_before, _ = self.stats.findATRTrailingStops(df.iloc[1:], buySellAll=1, min_confidence=0, use_scoring=False)
         self.assertTrue(found)
         self.assertFalse(found_the_day_before)
+
+    def test_validateShortTermBullish_checks_latest_stochrsi_cross(self):
+        # Build 120 rising candles (newest-first) where Ichimoku & MAs are bullish
+        # and StochRSI crosses on today's candle (iloc[0]), NOT 100 candles ago.
+        n = 120
+        close = np.linspace(100.0, 220.0, n)
+        df = self.candles(close, [1.0] * n)
+        df["RSI"] = 60.0
+        df["SSMA"] = df["close"] - 5.0
+        df["SMA"] = df["close"] - 10.0
+        df["LMA"] = df["close"] - 20.0
+        df["FASTK"] = 50.0
+        df["FASTD"] = 50.0
+        # Today (iloc[0]): FASTK > FASTD; Yesterday (iloc[1]): FASTD >= FASTK
+        df.iloc[0, df.columns.get_loc("FASTK")] = 65.0
+        df.iloc[0, df.columns.get_loc("FASTD")] = 55.0
+        df.iloc[1, df.columns.get_loc("FASTK")] = 45.0
+        df.iloc[1, df.columns.get_loc("FASTD")] = 50.0
+        self.assertTrue(self.stats.validateShortTermBullish(df, {}, {}))
+
+        # No cross today -> must return False even if iloc[100]/iloc[101] crossed
+        df.iloc[0, df.columns.get_loc("FASTK")] = 40.0
+        df.iloc[100, df.columns.get_loc("FASTK")] = 65.0
+        df.iloc[100, df.columns.get_loc("FASTD")] = 55.0
+        df.iloc[101, df.columns.get_loc("FASTK")] = 45.0
+        df.iloc[101, df.columns.get_loc("FASTD")] = 55.0
+        self.assertFalse(self.stats.validateShortTermBullish(df, {}, {}))
+
+    def test_validateVCP_accepts_contracting_and_rejects_expanding(self):
+        def build_vcp(pullbacks_pct):
+            # Oldest-first synthetic 3-leg VCP around 100 -> 3 troughs -> current price 98
+            pts = [100.0] * 60
+            for pb in pullbacks_pct:
+                trough = 100.0 * (1.0 - pb / 100.0)
+                pts += list(np.linspace(100.0, trough, 8))
+                pts += list(np.linspace(trough, 100.0, 8))[1:]
+            pts += [99.0, 98.5, 98.0]
+            return self.candles(pts, [0.5] * len(pts))
+
+        self.stats.configManager.enableAdditionalVCPFilters = False
+        self.stats.configManager.enableAdditionalVCPEMAFilters = False
+        contracting = build_vcp([20.0, 12.0, 6.0])
+        expanding = build_vcp([6.0, 12.0, 20.0])
+        self.assertTrue(self.stats.validateVCP(contracting, {}, {}, window=3))
+        self.assertFalse(self.stats.validateVCP(expanding, {}, {}, window=3))

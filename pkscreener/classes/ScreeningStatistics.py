@@ -8651,8 +8651,9 @@ class ScreeningStatistics:
             if fk > 20 and recent["RSI"].iloc[0] > 50:
                 # condition of crossing the StochRSI main signal line from bottom to top
                 if (
-                    data["FASTD"].iloc[100] < data["FASTK"].iloc[100]
-                    and data["FASTD"].iloc[101] > data["FASTK"].iloc[101]
+                    len(data) >= 2
+                    and data["FASTD"].iloc[0] < data["FASTK"].iloc[0]
+                    and data["FASTD"].iloc[1] >= data["FASTK"].iloc[1]
                 ):
                     # close > 50 period SMA/EMA and 200 period SMA/EMA
                     if (
@@ -8757,7 +8758,8 @@ class ScreeningStatistics:
             # STEP 2: DETECT LOCAL PEAKS AND TROUGHS
             # =========================================================================
             percentageFromTop /= 100
-            data_reset = data.reset_index(drop=False)
+            # Reverse to chronological (oldest-first) so peak1/trough1 are earliest and peak4/trough3 are latest
+            data_reset = data[::-1].reset_index(drop=False)
             
             if 'index' in data_reset.columns:
                 data_reset.rename(columns={"index": "Date"}, inplace=True)
@@ -8776,11 +8778,11 @@ class ScreeningStatistics:
             data_reset["tops"] = 0
             data_reset["bots"] = 0
             
-            for idx in top_indices[:8]:
+            for idx in top_indices[-8:]:
                 if idx < len(data_reset):
                     data_reset.loc[idx, "tops"] = data_reset.loc[idx, "high"]
             
-            for idx in bot_indices[:8]:
+            for idx in top_indices[-8:]:
                 if idx < len(data_reset):
                     data_reset.loc[idx, "bots"] = data_reset.loc[idx, "low"]
             
@@ -8802,7 +8804,7 @@ class ScreeningStatistics:
             for idx, val in troughs_found:
                 all_points.append((idx, val, 'trough'))
             
-            all_points.sort(key=lambda x: x[0], reverse=True)
+            all_points.sort(key=lambda x: x[0])
             
             sequence = []
             last_was_peak = None
@@ -8824,17 +8826,17 @@ class ScreeningStatistics:
             if len(peaks_in_sequence) < 4 or len(troughs_in_sequence) < 3:
                 return False
             
-            recent_peaks = peaks_in_sequence[:4]
-            recent_troughs = troughs_in_sequence[:3]
+            recent_peaks = peaks_in_sequence[-4:]
+            recent_troughs = troughs_in_sequence[-3:]
             
-            peak4_idx, peak4_val, _ = recent_peaks[0] if len(recent_peaks) >= 1 else (0, 0, 'peak')
-            peak3_idx, peak3_val, _ = recent_peaks[1] if len(recent_peaks) >= 2 else (0, 0, 'peak')
-            peak2_idx, peak2_val, _ = recent_peaks[2] if len(recent_peaks) >= 3 else (0, 0, 'peak')
-            peak1_idx, peak1_val, _ = recent_peaks[3] if len(recent_peaks) >= 4 else (0, 0, 'peak')
+            peak1_idx, peak1_val, _ = recent_peaks[0] if len(recent_peaks) >= 1 else (0, 0, 'peak')
+            peak2_idx, peak2_val, _ = recent_peaks[1] if len(recent_peaks) >= 2 else (0, 0, 'peak')
+            peak3_idx, peak3_val, _ = recent_peaks[2] if len(recent_peaks) >= 3 else (0, 0, 'peak')
+            peak4_idx, peak4_val, _ = recent_peaks[3] if len(recent_peaks) >= 4 else (0, 0, 'peak')
             
-            trough3_idx, trough3_val, _ = recent_troughs[0] if len(recent_troughs) >= 1 else (0, 0, 'trough')
+            trough1_idx, trough1_val, _ = recent_troughs[0] if len(recent_troughs) >= 1 else (0, 0, 'trough')
             trough2_idx, trough2_val, _ = recent_troughs[1] if len(recent_troughs) >= 2 else (0, 0, 'trough')
-            trough1_idx, trough1_val, _ = recent_troughs[2] if len(recent_troughs) >= 3 else (0, 0, 'trough')
+            trough3_idx, trough3_val, _ = recent_troughs[2] if len(recent_troughs) >= 3 else (0, 0, 'trough')
             
             if any(v == 0 for v in [peak1_val, peak2_val, peak3_val, peak4_val, 
                                     trough1_val, trough2_val, trough3_val]):
@@ -8849,9 +8851,9 @@ class ScreeningStatistics:
             # =========================================================================
             # STEP 4: PROXIMITY TO ALL-TIME HIGH
             # =========================================================================
-            all_time_high = peak1_val
-            current_price = data_reset["close"].iloc[0] if len(data_reset) > 0 else 0
-            
+            all_time_high = max(peak1_val, peak2_val, peak3_val, peak4_val)
+            current_price = data["close"].iloc[0] if len(data) > 0 else 0
+
             max_distance_allowed = 20
             if hasattr(self, 'configManager') and self.configManager:
                 max_distance_allowed = getattr(self.configManager, 'vcpRangePercentageFromTop', 20)
@@ -9149,24 +9151,21 @@ class ScreeningStatistics:
         from scipy.signal import argrelextrema
         import numpy as np
         
-        highs = data['high'].values
-        lows = data['low'].values
-        closes = data['close'].values
+        # Last 90 days in chronological (oldest-first) order for swing & pullback detection
+        recent_90 = data.head(90)[::-1].reset_index(drop=True)
+        highs_90 = recent_90['high'].values
+        lows_90 = recent_90['low'].values
         
         # Find local maxima (peaks) over 10-day window
         window = 10
-        peak_indices = argrelextrema(highs, np.greater_equal, order=window)[0]
-        trough_indices = argrelextrema(lows, np.less_equal, order=window)[0]
-        
-        # Filter to last 90 days only
-        peak_indices = [i for i in peak_indices if i < 90]
-        trough_indices = [i for i in trough_indices if i < 90]
+        peak_indices = argrelextrema(highs_90, np.greater_equal, order=window)[0]
+        trough_indices = argrelextrema(lows_90, np.less_equal, order=window)[0]
         
         if len(peak_indices) < 3:
             return False
         
-        # Get most recent 4 peaks
-        peaks = [(idx, highs[idx]) for idx in peak_indices[-4:]]
+        # Get most recent 4 peaks in chronological (oldest -> newest) order
+        peaks = [(idx, highs_90[idx]) for idx in peak_indices[-4:]]
         
         # Measure pullback percentages between peaks
         pullbacks = []
@@ -9178,7 +9177,7 @@ class ScreeningStatistics:
             start_idx = peaks[i-1][0]
             end_idx = peaks[i][0]
             if start_idx < end_idx:
-                lowest_in_between = min(lows[start_idx:end_idx+1])
+                lowest_in_between = min(lows_90[start_idx:end_idx+1])
                 pullback_pct = ((prev_peak_price - lowest_in_between) / prev_peak_price) * 100
                 pullbacks.append(pullback_pct)
         
@@ -9215,17 +9214,18 @@ class ScreeningStatistics:
         
         # Get average volume on up days vs down days in recent pullback
         last_peak_idx = peaks[-1][0]
-        if last_peak_idx + 10 < len(data):
+        if len(recent_90) >= 10:
             # Check volume in last pullback
             pullback_start = peaks[-2][0] if len(peaks) >= 2 else 0
             pullback_end = last_peak_idx
             
             if pullback_start < pullback_end:
-                pullback_volumes = data['volume'].iloc[pullback_start:pullback_end+1]
+                pullback_volumes = recent_90['volume'].iloc[pullback_start:pullback_end+1]
                 avg_pullback_volume = pullback_volumes.mean()
                 
                 # Get average volume on up days in last 10 days
-                up_day_volumes = data['volume'].iloc[:10][data['close'].iloc[:10] > data['close'].shift(1).iloc[:10]]
+                last_10 = recent_90.tail(10)
+                up_day_volumes = last_10['volume'][last_10['close'] > last_10['close'].shift(1)]
                 avg_up_volume = up_day_volumes.mean() if len(up_day_volumes) > 0 else avg_pullback_volume
                 
                 if avg_pullback_volume and avg_up_volume:
@@ -9243,7 +9243,7 @@ class ScreeningStatistics:
         # =========================================================
         # PART 6: PRICE POSITION (near recent high, not extended)
         # =========================================================
-        recent_high = max(highs[:20])  # Highest in last 20 days
+        recent_high = float(data['high'].iloc[:20].max())  # Highest in last 20 days
         price_position = (current_price / recent_high) * 100 if recent_high > 0 else 0
         
         # Price should be within 10% of recent high (not extended)
