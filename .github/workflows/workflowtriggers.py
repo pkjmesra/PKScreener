@@ -242,10 +242,15 @@ try:
         except Exception as e: # pragma: no cover
             print(e)
             pass
-        aset_output("MARKET_STATUS", marketStatus)
-        aset_output("MARKET_TRADED_TODAY", "1" if (today in [tradeDate] or willTradeOnDate or wasTradedToday) else "0")
+        is_trading_day = PKDateUtilities.isTradingWeekday() and not PKDateUtilities.isTodayHoliday()[0]
+        traded_today = bool(today in [tradeDate] or willTradeOnDate or wasTradedToday or is_trading_day)
+        aset_output("MARKET_STATUS", marketStatus or ("Open" if PKDateUtilities.isTradingTime() and is_trading_day else "Closed"))
+        aset_output("MARKET_TRADED_TODAY", "1" if traded_today else "0")
 except:
     marketStatus ,tradeDate = None,None
+    is_trading_day = PKDateUtilities.isTradingWeekday() and not PKDateUtilities.isTodayHoliday()[0]
+    aset_output("MARKET_STATUS", "Closed")
+    aset_output("MARKET_TRADED_TODAY", "1" if is_trading_day else "0")
     pass
 
 if __name__ == '__main__':

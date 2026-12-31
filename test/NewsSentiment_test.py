@@ -1,7 +1,8 @@
+from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 import requests
 
@@ -13,12 +14,13 @@ notification_service = import_module("pkscreener.classes.NotificationService")
 
 def setup_function():
     NewsSentiment._news_cache.clear()
+    NewsSentiment._wire_cache = (0.0, ())
 
 
 
 
 def test_fetch_news_outlooks_reports_request_failure_without_caching():
-    with patch.object(
+    with patch.object(NewsSentiment, "_get_market_wire_items", return_value=()), patch.object(
         NewsSentiment.requests, "get", side_effect=requests.Timeout("timed out")
     ) as get:
         outlooks = NewsSentiment.fetch_news_outlooks(["RELIANCE"])
@@ -43,7 +45,7 @@ def test_fetch_news_outlooks_honors_explicit_limits_above_default():
     with patch.object(
         NewsSentiment,
         "_fetch_symbol_news",
-        side_effect=lambda symbol: NewsSentiment.StockNewsOutlook(
+        side_effect=lambda symbol, wire_items=(): NewsSentiment.StockNewsOutlook(
             symbol=symbol, tone="positive"
         ),
     ) as fetch:
@@ -52,6 +54,75 @@ def test_fetch_news_outlooks_honors_explicit_limits_above_default():
     assert len(outlooks) == len(symbols)
     assert fetch.call_count == len(symbols)
 
+def test_wire_matches_company_aliases_scores_indian_catalysts_and_deduplicates():
+    now = datetime.now(timezone.utc)
+    wire_items = (
+        NewsSentiment._WireItem(
+            title="HDFC Bank Q3 profit jumps 25% YoY, beats estimates",
+            description="Strong retail loan growth",
+            source="CNBC-TV18",
+            url="https://www.cnbctv18.com/market/hdfc-bank-q3",
+            published_at=now - timedelta(hours=1),
+            search_blob="HDFC Bank Q3 profit jumps 25% YoY, beats estimates Strong retail loan growth",
+        ),
+        # Near-duplicate from another source should be deduplicated
+        NewsSentiment._WireItem(
+            title="HDFC Bank Q3 profit jumps 25% YoY and beats estimates",
+            description="",
+            source="Moneycontrol",
+            url="https://www.moneycontrol.com/news/hdfc-bank-q3",
+            published_at=now - timedelta(hours=2),
+            search_blob="HDFC Bank Q3 profit jumps 25% YoY and beats estimates",
+        ),
+        NewsSentiment._WireItem(
+            title="Sun Pharma receives USFDA Form 483 with 5 observations for Halol plant",
+            description="",
+            source="CNBC-TV18",
+            url="https://www.cnbctv18.com/market/sunpharma-usfda",
+            published_at=now - timedelta(hours=2),
+            search_blob="Sun Pharma receives USFDA Form 483 with 5 observations for Halol plant",
+        ),
+        # Stale 5-day-old headline should be ignored
+        NewsSentiment._WireItem(
+            title="Sun Pharma bags order worth Rs 500 crore",
+            description="",
+            source="LiveMint",
+            url="https://www.livemint.com/sunpharma-old",
+            published_at=now - timedelta(days=5),
+            search_blob="Sun Pharma bags order worth Rs 500 crore",
+        ),
+    )
+
+    with patch.object(
+        NewsSentiment, "_get_market_wire_items", return_value=wire_items
+    ), patch.object(NewsSentiment, "_fetch_google_news_rss", return_value=[]):
+        outlooks = NewsSentiment.fetch_news_outlooks(["HDFCBANK", "SUNPHARMA"])
+
+    hdfc, sun = outlooks
+    assert hdfc.tone.startswith("positive")
+    assert len(hdfc.headlines) == 1
+    assert "Earnings Beat" in hdfc.headlines[0].catalysts
+    assert hdfc.headlines[0].age_label == "1h ago"
+
+    assert sun.tone.startswith("negative")
+    assert len(sun.headlines) == 1
+    assert "USFDA 483/Action" in sun.headlines[0].catalysts
+
+
+def test_promoter_discounted_block_sale_scores_negative():
+    score, catalysts = NewsSentiment._score_headline(
+        "Block deal: Promoter sells 4% stake at 6% discount"
+    )
+    assert score <= -0.05
+    assert "Block Sale/Discount" in catalysts
+
+
+def test_order_win_scores_positive():
+    score, catalysts = NewsSentiment._score_headline(
+        "Larsen & Toubro bags order worth Rs 2,500 crore in Middle East"
+    )
+    assert score >= 0.05
+    assert "Order Win" in catalysts
 
 def test_news_summary_uses_only_the_report_sample(monkeypatch):
     news_symbols = []
