@@ -239,7 +239,14 @@ class StockScreener:
                 else:
                     raise ScreeningStatistics.EligibilityConditionNotMet("Bid/Ask Eligibility Not met.")
             # hostRef.default_logger.info(f"Will pre-process data:\n{data.tail(10)}")
-            data = data.rename(columns=str.lower)
+            _ohlcv_rename = {
+                col: col.lower()
+                for col in data.columns
+                if isinstance(col, str)
+                and col.lower() in {"open", "high", "low", "close", "volume", "adj close"}
+            }
+            if _ohlcv_rename:
+                data = data.rename(columns=_ohlcv_rename)
             fullData, processedData, data = self.getCleanedDataForDuration(backtestDuration, portfolio, screeningDictionary, saveDictionary, configManager, screener, data)
             # fullData  = screener.apply_scan_specific_filters(fullData, scan_key=executeOption)
             if "RUNNER" not in os.environ.keys() and backtestDuration == 0 and configManager.calculatersiintraday:

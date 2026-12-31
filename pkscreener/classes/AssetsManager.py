@@ -969,11 +969,18 @@ class PKAssetsManager:
                 existing_rows = stock_data.get('data', [])
                 columns = stock_data.get('columns', [])
                 
-                # Build today_row with Adj Close if needed
+                # Build today_row matching all columns (Adj Close + any extra fundamental columns)
                 today_row = tick_info['row'].copy()
-                if len(columns) == 6:
-                    today_row.append(tick_info['row'][3])
-                
+                if len(columns) > len(today_row):
+                    prev_row = existing_rows[-1] if existing_rows else None
+                    for col_idx in range(len(today_row), len(columns)):
+                        col_name = str(columns[col_idx]).strip().lower()
+                        if col_name == 'adj close':
+                            today_row.append(tick_info['row'][3])
+                        elif prev_row is not None and col_idx < len(prev_row):
+                            today_row.append(prev_row[col_idx])
+                        else:
+                            today_row.append(None)
                 # Check if today's date exists (using date string comparison)
                 tick_date = tick_info['date']
                 has_today = False
