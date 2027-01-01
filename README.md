@@ -742,6 +742,21 @@ auto-renew text, charging, the validity of new purchases, and matching a payment
 in the bot process that made them and within about 5 seconds in other processes. A plan's stored model id stays its
 original number (31, 40, 130...), so existing subscribers are not affected by a price change.
 
+## Owner: Admin Panel (phase 1, read-only)
+
+Under the owner's housekeeping buttons, **🛡️ Admin Panel** opens three views: **📊 Dashboard** (registered users, paying users by
+plan model, total alert balance, scan jobs and alert subscribers, alerts logged today), **📈 Intraday scan report (30d)** (per scan:
+runs, average EoD %, WORKED share, ranked best first) and **🧾 Admin audit log** (newest first). Every view is recorded in the
+`admin_audit` table. The owner check is the Telegram username (`OWNER_USER`); every housekeeping callback is rejected server-side
+for other users.
+
+The intraday report reads the `intraday_scan_summary` table. The intraday analysis run writes one row per scan per day (a re-run of
+the same day replaces that day's row). The report is only as good as its sample: it is before brokerage, slippage and taxes, and a
+few runs per scan are not evidence of profitability.
+
+Phase 1 has no write actions. Forced OTP rotation, data deletion, forced logouts, user/plan/alert administration and version
+forcing are planned for later phases, each with a two-step confirmation and an audit row.
+
 ### GitHub SQLite is the primary database
 * The provider is taken from the repo variable `PK_DB_PROVIDER`, else the secret of the same name, else **`sqlite`**
   (`pkscreener.ini` `dbprovider` is only the local-development default). With `sqlite`, users, subscriptions, alert

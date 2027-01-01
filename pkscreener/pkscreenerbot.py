@@ -293,6 +293,8 @@ import pkscreener.classes.AlertSubscriptions as AlertSubs
 import pkscreener.classes.ScanEntitlements as Entitlements
 from pkscreener.classes import FreeScanOfTheDay
 from pkscreener.classes import TelegramUI
+from pkscreener.classes import AdminPanel
+from pkscreener.classes.AlertLog import AlertLog
 import pkscreener.classes.ConfigManager as ConfigManager
 from pkscreener.classes.PKAnalytics import PKAnalyticsService, AnalyticsCategory, AnalyticsAction, AnalyticsLabel
 from PKDevTools.classes.FunctionTimeouts import ping
@@ -2780,6 +2782,66 @@ def applyOwnerPlanEdit(planKey, text):
     return f"{head}\n\n{AlertSubs.planConfigText()}"
 
 
+def adminPanelMarkup():
+    """Inline keyboard for the owner's Admin Panel (read-only views in phase 1)."""
+    rows = [
+        [InlineKeyboardButton("📊 Dashboard", callback_data="CHSK_DSH")],
+        [InlineKeyboardButton("📈 Intraday scan report (30d)", callback_data="CHSK_IRP")],
+        [InlineKeyboardButton("🧾 Admin audit log", callback_data="CHSK_AUD")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="start")],
+    ]
+    return InlineKeyboardMarkup(rows)
+
+
+def _adminPanelView(selection, user, dbMgr):
+    """(menuText, reply_markup) for an Admin Panel view. Owner-only; every view is audited."""
+    AdminPanel.recordAudit(dbMgr, user.username or user.id, f"VIEW_{selection}")
+    if selection == "ADM":
+        text = TelegramUI.card("Admin Panel", icon="🛡️", lines=[
+            "Owner-only tools. Choose a view below.",
+            "Write actions (OTP rotation, data deletion, forced logouts) come in a later phase."])
+        return text, adminPanelMarkup()
+    if selection == "DSH":
+        today = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
+        summary = AdminPanel.dashboard(
+            dbMgr,
+            users=dbMgr.getUsers(fieldName="userId"),
+            payingUsers=dbMgr.getPayingUsers(),
+            scannerJobs=dbMgr.scannerJobsWithActiveUsers(),
+            alertsToday=AlertLog.alerts_for_day(today, db=dbMgr),
+        )
+        models = ", ".join(f"{TelegramUI.esc(k)}: {v}" for k, v in sorted(summary["paidByModel"].items())) or "none"
+        text = TelegramUI.card("Dashboard", icon="📊", lines=[
+            TelegramUI.kv("👥", "Registered users", summary["totalUsers"]),
+            TelegramUI.kv("💎", "Paying users", summary["payingUsers"]),
+            TelegramUI.kv("🧮", "Paid by model", models),
+            TelegramUI.kv("💰", "Total alert balance", summary["totalAlertBalance"]),
+            TelegramUI.kv("📡", "Scan jobs with users", summary["scanJobs"]),
+            TelegramUI.kv("🔔", "Alert subscribers", summary["alertSubscribers"]),
+            TelegramUI.kv("📨", "Alerts logged today", summary["alertsSentToday"]),
+        ])
+        return text, adminPanelMarkup()
+    if selection == "IRP":
+        rows = AdminPanel.intradayReport(dbMgr, days=AdminPanel.REPORT_DEFAULT_DAYS)
+        if not rows:
+            return TelegramUI.status_card("info", "No intraday runs recorded",
+                                          "Run an intraday analysis first; its summary is stored for this report."), adminPanelMarkup()
+        items = [
+            f"▸ <b>{TelegramUI.esc(r['scanName'])}</b> — runs {r['runs']}, avg EoD "
+            f"{'n/a' if r['avgEodPct'] is None else str(r['avgEodPct']) + '%'}, "
+            f"WORKED {'n/a' if r['winRate'] is None else str(r['winRate']) + '%'}"
+            for r in rows[:AdminPanel.REPORT_MAX_SCANS]
+        ]
+        text = TelegramUI.card("Intraday scan report (30 days)", icon="📈", items=items,
+                               footer=AdminPanel.reportCaveat())
+        return text, adminPanelMarkup()
+    # AUD
+    entries = AdminPanel.recentAudit(dbMgr, limit=15)
+    items = [f"▸ {TelegramUI.esc(e['at'])} · {TelegramUI.esc(e['actor'])} · {TelegramUI.esc(e['action'])}"
+             for e in entries] or ["No entries yet"]
+    return TelegramUI.card("Admin audit log", icon="🧾", items=items), adminPanelMarkup()
+
+
 def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     """
     Handle housekeeping commands for admin users.
@@ -2821,9 +2883,13 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     if query is None:
         start(update, context)
         return START_ROUTES
+    if not AdminPanel.isOwner(user, OWNER_USER):
+        return START_ROUTES  # every housekeeping option is owner-only (checked server-side)
     reply_markup = default_markup(user)
     dbMgr = DBManager()
-    if selection == "GAU":
+    if selection in ("ADM", "DSH", "IRP", "AUD"):
+        menuText, reply_markup = _adminPanelView(selection, user, dbMgr)
+    elif selection == "GAU":
         activeUsers = dbMgr.getUsers(fieldName="userId")
         if activeUsers is not None:
             menuText = TelegramUI.card("Registered users", icon="👥", lines=[TelegramUI.kv("🔢", "Total in the DB", len(activeUsers))])
@@ -2924,6 +2990,7 @@ def default_markup(user=None, monitorIndex=0):
         hskMenus.append(menu().create(f"HSK_UUB", "Update User Balance", 2))
         hskMenus.append(menu().create(f"HSK_AAS", "Add Alert Scans", 2))
         hskMenus.append(menu().create(f"HSK_PLN", "Plan Prices", 2))
+        hskMenus.append(menu().create(f"HSK_ADM", "🛡️ Admin Panel", 2))
 
     keyboard = []
     inlineMenus = []
