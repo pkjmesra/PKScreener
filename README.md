@@ -754,3 +754,25 @@ original number (31, 40, 130...), so existing subscribers are not affected by a 
   PKDevTools from the repository's `main` branch (falling back to PyPI) and refuses to pass without
   `DBManager.publishAtExit`.
 * The plan PDF's key ring covers up to 90 days, and intraday analysis can go back at most 90 days (see above).
+
+### OTP PDFs follow the daily data keys
+
+The plan PDF (`<userid>.pdf` on `SubData`, password = OTP) carries the base key, the paid key and (paid plans) the key ring of
+the last 90 days. A new day key makes older PDFs stale, so `OTPKeyRefresh.refresh_stale_pdfs` rebuilds every still-valid PDF
+**with the same OTP** (OTP windows are never touched; PDFs that cannot be opened with the recorded OTP, or runs without keys,
+are skipped). It runs
+
+- right after a key changes: PKBrokers dispatches `18. Sub Data` with `subtype=refreshkeys`
+  (`python3 .github/workflows/subworkflows.py --branchname SubData --refreshkeys`), and
+- on every hourly Sub Data `update` run, which also covers users whose PDF was simply *kept* (they used to wait up to a week).
+
+Rebuilt PDFs always keep the key ring, otherwise historical intraday analysis would stop working.
+`OTPKeyRefresh.py` and `subworkflows.py` must be present on the `SubData` branch like `OTPMetadata.py` is; when the module is
+missing the hourly update still runs and only skips the refresh.
+
+### Publishing rules for workflows
+
+- Market data is published only as `*.pkl.enc` / `*.db.zip.enc`. Every workflow that can stage `.pkl`/`.db` files
+  (`w9`, `w15`, `w18`, `w-data-publisher`, `w-local-candle-sync`) runs a **PLAINTEXT GUARD** before `git commit` that
+  unstages any plaintext `.pkl`, `.db` or `.db.zip`.
+- Nothing deletes past intraday files or dated candle snapshots. `test/WorkflowDataPublishing_test.py` enforces both rules.

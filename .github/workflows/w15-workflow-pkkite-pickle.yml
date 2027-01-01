@@ -435,6 +435,18 @@ jobs:
           DAILY_MB=$((DAILY_SIZE/1024/1024))
           INTRADAY_MB=$((INTRADAY_SIZE/1024/1024))
           
+          # PLAINTEXT GUARD: market data is published only as *.pkl.enc / *.db.zip.enc (plus json manifests).
+          
+          # Unstage any plaintext .pkl / .db / .db.zip so it can never reach the public branch.
+          
+          for _plain in $(git diff --cached --name-only --diff-filter=AM | grep -E '\.(pkl|db|db\.zip)$' || true); do
+          
+            git reset -q HEAD -- "$_plain" || true
+          
+            echo "⛔ Not publishing plaintext market data: $_plain"
+          
+          done
+          
           git commit -m "GitHub-Action-Workflow-PKBrokers-Pickle-Save-$(date +%Y-%m-%d) - daily:${DAILY_MB}MB intraday:${INTRADAY_MB}MB [files:$FILES_TO_COMMIT]" || echo "No changes to commit"
           
           # Pull and rebase before pushing to avoid overwriting good commits from other workflows

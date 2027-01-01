@@ -66,7 +66,7 @@ yfinance>=0.2.40
 # PKScreener ecosystem packages
 PKDevTools>=0.13.20270101.379
 PKNSETools>=0.1.20270101.160
-PKBrokers>=0.1.20270101.80
+PKBrokers>=0.1.20270101.81
 
 # Browser automation
 pyppeteer>=2.0.0

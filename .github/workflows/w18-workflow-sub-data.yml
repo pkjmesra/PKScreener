@@ -40,7 +40,7 @@ on:
           required: false
           default: 'ubuntu-latest'
       subtype:
-          description: 'subtype: update or add or remove'
+          description: 'subtype: update or add or remove or refreshkeys'
           required: false
           default: 'update'
       userid:
@@ -212,6 +212,21 @@ jobs:
         ls -l results/Data
         git status
 
+    - name: Refresh data keys in OTP PDFs
+      shell: bash
+      timeout-minutes: 30
+      continue-on-error: true
+      if: ${{ inputs.subtype == 'refreshkeys' }}
+      env:
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
+      run: |
+        # Dispatched by PKBrokers the moment a new daily data key is created (and re-checked by every
+        # hourly 'update' run): every still-valid OTP PDF is rebuilt with the SAME OTP so console users
+        # get the new day's keys (and the 90-day key ring) straight away. OTP windows are untouched.
+        python3 .github/workflows/subworkflows.py --branchname SubData --refreshkeys
+        ls -l results/Data
+        git status
+
     - name: Remove PDF files whose OTP is no longer valid (per otp_metadata.json)
       id: cleanup
       shell: bash
@@ -257,6 +272,12 @@ jobs:
           FILE_COUNT=$(git status --short | wc -l)
           
           # Commit the changes
+          # PLAINTEXT GUARD: market data is published only as *.pkl.enc / *.db.zip.enc (plus json manifests).
+          # Unstage any plaintext .pkl / .db / .db.zip so it can never reach the public branch (deletions stay staged).
+          for _plain in $(git diff --cached --name-only --diff-filter=AM | grep -E '\.(pkl|db|db\.zip)$' || true); do
+            git reset -q HEAD -- "$_plain" || true
+            echo "⛔ Not publishing plaintext market data: $_plain"
+          done
           git commit -m "OTP sync: $FILE_COUNT PDF/metadata changes"
           
           if [ $? -eq 0 ]; then

@@ -53,6 +53,25 @@ def _loadOTPMetadata():
 
 otpMeta = _loadOTPMetadata()
 
+
+def _loadOTPKeyRefresh():
+    """Load pkscreener/classes/OTPKeyRefresh.py from its path; None when this checkout does not have it yet."""
+    try:
+        root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+        path = os.path.join(root, "pkscreener", "classes", "OTPKeyRefresh.py")
+        if not os.path.exists(path):
+            return None
+        spec = importlib.util.spec_from_file_location("OTPKeyRefresh", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception as e:
+        print(f"OTPKeyRefresh unavailable ({e}); OTP PDFs will not be refreshed for new data keys in this run")
+        return None
+
+
+otpKeyRefresh = _loadOTPKeyRefresh()
+
 MORNING_ALERT_HOUR = 9
 MORNING_ALERT_MINUTE = 13
 
@@ -102,6 +121,12 @@ argParser.add_argument(
 argParser.add_argument(
     "--userid",
     help="Telegram userID for a user",
+    required=required,
+)
+argParser.add_argument(
+    "--refreshkeys",
+    action="store_true",
+    help="Republish (same OTP) every still-valid OTP PDF that lacks today's data keys / key ring",
     required=required,
 )
 argsv = argParser.parse_known_args()
@@ -282,13 +307,15 @@ if __name__ == '__main__':
         except BaseException:
             return False
 
-    def pdfHasCurrentDataKeys(userid, otp, expectedBase, expectedPaid):
-        """True if <userid>.pdf already carries the current daily data keys."""
+    def pdfHasCurrentDataKeys(userid, otp, expectedBase, expectedPaid, expectedRing=None):
+        """True if <userid>.pdf already carries the current daily data keys (and the whole key ring)."""
         if not expectedBase and not expectedPaid:
             return True
         try:
             from PKDevTools.classes.Pikey import PKPikey
             base_k, paid_k = PKPikey.readDataKeys(str(userid), str(otp))
+            if expectedRing and dict(PKPikey.readPaidKeyring(str(userid), str(otp)) or {}) != dict(expectedRing):
+                return False
             return base_k == expectedBase and paid_k == expectedPaid
         except BaseException:
             return False
@@ -357,27 +384,32 @@ if __name__ == '__main__':
                     continue
                 expectedBase = (dailyKeys or {}).get("baseKey")
                 expectedPaid = (dailyKeys or {}).get("paidKey") if otpMeta.is_paid_model(model) else None
+                expectedRing = keyringFor(dbManager, model)
                 if (pdfOpensWith(uid, user.lastotp)
                         and (not needClaim or pdfHasClaim(uid, user.lastotp))
-                        and pdfHasCurrentDataKeys(uid, user.lastotp, expectedBase, expectedPaid)):
+                        and pdfHasCurrentDataKeys(uid, user.lastotp, expectedBase, expectedPaid, expectedRing)):
                     print(f"Adopted the existing OTP/PDF of user {uid}")     # no rotation needed
                 elif pdfOpensWith(uid, user.lastotp):
                     # Rebuild with the SAME OTP to attach/refresh claim and daily data keys
-                    if not PKPikey_create(uid, user.lastotp, claim, expectedBase, expectedPaid):
+                    if not PKPikey_create(uid, user.lastotp, claim, expectedBase, expectedPaid, expectedRing):
                         print(f"Could not republish the PDF of user {uid}; will retry on the next run")
                         continue
                     print(f"Republished the PDF of user {uid} with updated claim/data keys (same OTP)")
                 else:
                     created, otp = dbManager.refreshOTPForUser(user)
-                    if not created or not PKPikey_create(uid, otp, claim, expectedBase, expectedPaid):
+                    if not created or not PKPikey_create(uid, otp, claim, expectedBase, expectedPaid, expectedRing):
                         print(f"Could not issue OTP for user {uid}; will retry on the next run")
                         continue
                 doc = otpMeta.upsert(doc, uid, otpMeta.make_entry(model, planEnd, now, claim=bool(claim)))
                 print(f"OTP valid until {doc['users'][uid]['otp_valid_until']} for user {uid}")
+        if users is not None:
+            # Users that were KEPT (valid OTP, same plan) are not in `actions`, so a new day key would
+            # never reach them until their OTP window ends. Refresh their PDFs here (same OTP).
+            refreshKeyringPDFs(dbManager, doc, users, now)
         otpMeta.save(doc, metadataPath())
         commitOTPFiles("UpdateSubscriptions", delete=True)
 
-    def PKPikey_create(uid, otp, claim=None, baseDataKey=None, paidDataKey=None):
+    def PKPikey_create(uid, otp, claim=None, baseDataKey=None, paidDataKey=None, paidKeyring=None):
         from PKDevTools.classes.Pikey import PKPikey
         kwargs = {}
         if claim:
@@ -386,7 +418,80 @@ if __name__ == '__main__':
             kwargs["baseDataKey"] = baseDataKey
         if paidDataKey:
             kwargs["paidDataKey"] = paidDataKey
-        return PKPikey.createFile(str(uid), str(otp), "PKScreener", **kwargs)
+        if paidKeyring and paidDataKey:
+            # A rebuilt PDF must keep the 90-day key ring, or historical intraday analysis stops working.
+            kwargs["paidKeyring"] = paidKeyring
+        try:
+            return PKPikey.createFile(str(uid), str(otp), "PKScreener", **kwargs)
+        except TypeError:       # older PKDevTools without key-ring support
+            kwargs.pop("paidKeyring", None)
+            return PKPikey.createFile(str(uid), str(otp), "PKScreener", **kwargs)
+
+    def keyringFor(dbManager, model):
+        """{keyDate: paidKey} for the last 90 days; paid plans only (free plans never get paid keys)."""
+        try:
+            return (dbManager.getRecentPaidKeys() or {}) if otpMeta.is_paid_model(model) else {}
+        except BaseException as e:
+            print(f"Could not read the paid key ring: {e}")
+            return {}
+
+    def refreshKeyringPDFs(dbManager, doc, users, now):
+        """Give every still-valid OTP PDF today's data keys + the 90-day ring, keeping its OTP.
+
+        Runs on every Sub Data update and on its own (``--refreshkeys``) the moment a new day key is
+        created, so users of the console app can open the newest data straight away.  Returns the
+        list of refreshed user ids."""
+        if otpKeyRefresh is None or not users:
+            return []
+        from PKDevTools.classes.Pikey import PKPikey
+        latest = dbManager.getDataKeys() or {}
+        byId = {str(u.userid): u for u in users}
+        needClaim = otpMeta.claims_enforced()
+
+        def expected_keys(model):
+            paid = otpMeta.is_paid_model(model)
+            return latest.get("baseKey"), (latest.get("paidKey") if paid else None), keyringFor(dbManager, model)
+
+        def read_keys(uid, otp):
+            if not pdfOpensWith(uid, otp):
+                return None
+            base_k, paid_k = PKPikey.readDataKeys(str(uid), str(otp))
+            ring = {}
+            if hasattr(PKPikey, "readPaidKeyring"):
+                ring = PKPikey.readPaidKeyring(str(uid), str(otp)) or {}
+            return base_k, paid_k, ring
+
+        def republish(uid, otp, model, planEnd):
+            user = byId.get(str(uid))
+            claim = PKUserSusbscriptions.claimFor(user, dbManager) if user is not None else None
+            if needClaim and not claim:
+                print(f"No signed plan claim for user {uid}; not refreshing its PDF")
+                return False
+            base_k, paid_k, ring = expected_keys(model)
+            return PKPikey_create(uid, otp, claim, base_k, paid_k, ring)
+
+        rows = [dict(userRow(u), otp=getattr(u, "lastotp", None)) for u in users]
+        stats = otpKeyRefresh.refresh_stale_pdfs(
+            doc, rows, now, {"expected_keys": expected_keys, "read_keys": read_keys, "republish": republish})
+        print(f"Data-key refresh: refreshed={len(stats['refreshed'])} current={len(stats['current'])} "
+              f"skipped={len(stats['skipped'])} failed={len(stats['failed'])}")
+        for uid in stats["refreshed"]:
+            print(f"Republished the PDF of user {uid} with the new data keys (same OTP)")
+        for uid in stats["failed"]:
+            print(f"Could not refresh the PDF of user {uid}; will retry on the next run")
+        return stats["refreshed"]
+
+    def triggerRefreshKeys():
+        """Only refresh the data keys inside valid OTP PDFs (fast path, dispatched when a day key changes)."""
+        now = otpMeta.now_utc()
+        doc = otpMeta.load(metadataPath())
+        dbManager = DBManager()
+        users = dbUsersOrNone(dbManager)
+        if users is None:
+            print("Database unavailable: cannot read the data keys or OTPs; nothing refreshed")
+            return
+        if refreshKeyringPDFs(dbManager, doc, users, now):
+            commitOTPFiles("RefreshKeys", delete=False)
 
     def recordUserInMetadata(userid, remove=False):
         """Reflect an explicit add/remove of a subscription in otp_metadata.json."""
@@ -447,6 +552,8 @@ if __name__ == '__main__':
         commitOTPFiles(f"RemoveSubscriptionFor-{args.userid}", delete=True)
         print("Removed Sub Data")
 
+    if args.refreshkeys:
+        triggerRefreshKeys()
     if args.updatesubscriptions:
         triggerSubscriptionsUpdate()
     if args.addsubscription:
