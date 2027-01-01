@@ -43,6 +43,7 @@ results/*.csv
 results
 *ta-lib*
 *.sh
+!scripts/sync_main_into_data_branch.sh
 *.cache
 !results/Data/yfinance.cache.zip
 *.session

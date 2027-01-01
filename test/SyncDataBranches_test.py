@@ -222,3 +222,83 @@ def test_every_kind_of_source_conflict_resolves_to_main(repos):
     assert show(work, "actions-data-download", "pkscreener/both_added.py") == "main version\n"
     assert show(work, "actions-data-download",
                 "actions-data-download/stock_data_base_31122026.pkl.enc") == "enc-actions-data-download\n"
+
+
+def test_works_in_a_checkout_with_a_narrow_fetch_refspec(repos, tmp_path):
+    """Regression: actions/checkout only maps the target branch, so origin/main did
+    not exist, the merge silently failed and an unchanged branch was 'pushed'."""
+    origin, work = repos
+    main_commit(work, {"pkscreener/app.py": "v2\n"})
+    ci = str(tmp_path / "ci")
+    subprocess.run(["git", "clone", "-q", "--single-branch", "--branch", "SubData", origin, ci],
+                   env=ENV, check=True, capture_output=True)
+    assert subprocess.run(["git", "rev-parse", "-q", "--verify", "origin/main"], cwd=ci, env=ENV,
+                          capture_output=True).returncode != 0          # really absent
+    r = run_sync(ci, "SubData")
+    assert r.returncode == 0, r.stdout + r.stderr
+    git(work, "fetch", "-q", "origin")
+    assert show(work, "SubData", "pkscreener/app.py") == "v2\n"
+    assert show(work, "SubData", "results/Indices/list.csv") == "SubData-own-list\n"
+    # and the merge really is a merge of main
+    assert git(work, "merge-base", "--is-ancestor", "origin/main", "origin/SubData", check=False) == ""
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", "origin/main", "origin/SubData"],
+                          cwd=work, env=ENV).returncode == 0
+
+
+def test_an_unresolvable_main_ref_fails_instead_of_pushing_nothing(repos):
+    _, work = repos
+    git(work, "checkout", "-q", "SubData")
+    git(work, "reset", "-q", "--hard", "origin/SubData")
+    r = subprocess.run(["bash", SCRIPT, "SubData", "origin/no-such-branch", "origin"], cwd=work,
+                       env=ENV, capture_output=True, text=True)
+    assert r.returncode != 0 and "pushed" not in r.stdout
+
+
+def test_unrelated_histories_and_file_directory_clashes_never_error(repos):
+    """No merge error in any shape: a path that is a file on one side and a directory on the other,
+    in source and in a protected folder, and a branch that shares no history with main."""
+    origin, work = repos
+    # branch: 'pkscreener/clash' is a FILE, results/Data/pair is a FILE
+    git(work, "checkout", "-q", "SubData")
+    write(work, "pkscreener/clash", "file on branch\n")
+    write(work, "results/Data/pair", "branch file\n")
+    commit(work, "branch clashes")
+    git(work, "push", "-q", "origin", "SubData")
+    # main: 'pkscreener/clash' is a DIRECTORY, results/Data/pair/ is a directory
+    main_commit(work, {"pkscreener/clash/inner.py": "dir on main\n", "results/Data/pair/x.csv": "main dir\n"})
+    git(work, "checkout", "-q", "SubData")
+    git(work, "reset", "-q", "--hard", "origin/SubData")
+    r = run_sync(work, "SubData")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert show(work, "SubData", "pkscreener/clash/inner.py") == "dir on main\n"     # main wins
+    assert show(work, "SubData", "results/Data/pair") == "branch file\n"             # branch keeps its own
+    # a branch with a completely unrelated history
+    git(work, "checkout", "-q", "--orphan", "Orphan")
+    git(work, "rm", "-rq", "--cached", ".")
+    for f in ("pkscreener", ".github", "results", "actions-data-download"):
+        shutil.rmtree(os.path.join(work, f), ignore_errors=True)
+    write(work, "results/Data/only_here.json", "{}\n")
+    write(work, "stale_source.py", "old\n")
+    commit(work, "unrelated root")
+    git(work, "push", "-q", "origin", "Orphan")
+    git(work, "reset", "-q", "--hard", "origin/Orphan")
+    r = run_sync(work, "Orphan")
+    assert r.returncode == 0, r.stdout + r.stderr
+    git(work, "fetch", "-q", "origin")
+    assert show(work, "Orphan", "results/Data/only_here.json") == "{}\n"
+    assert show(work, "Orphan", "stale_source.py") is None                           # main is the source of truth
+    assert show(work, "Orphan", "pkscreener/app.py") == "v1\n"
+
+
+def test_branch_source_drift_is_reset_to_main_but_data_is_untouched(repos):
+    _, work = repos
+    git(work, "checkout", "-q", "actions-data-download")
+    write(work, "pkscreener/app.py", "edited only on the branch\n")
+    commit(work, "drift")
+    git(work, "push", "-q", "origin", "actions-data-download")
+    git(work, "reset", "-q", "--hard", "origin/actions-data-download")
+    assert run_sync(work, "actions-data-download").returncode == 0     # main is unchanged since, yet drift is undone
+    git(work, "fetch", "-q", "origin")
+    assert show(work, "actions-data-download", "pkscreener/app.py") == "v1\n"
+    assert show(work, "actions-data-download",
+                "actions-data-download/stock_data_base_31122026.pkl.enc") == "enc-actions-data-download\n"

@@ -776,3 +776,13 @@ missing the hourly update still runs and only skips the refresh.
   (`w9`, `w15`, `w18`, `w-data-publisher`, `w-local-candle-sync`) runs a **PLAINTEXT GUARD** before `git commit` that
   unstages any plaintext `.pkl`, `.db` or `.db.zip`.
 - Nothing deletes past intraday files or dated candle snapshots. `test/WorkflowDataPublishing_test.py` enforces both rules.
+
+### Data branches follow `main` automatically
+
+`w21-workflow-sync-data-branches.yml` runs on every push to `main` (and on demand) and merges `main` into `SubData` and `actions-data-download`, one after the other, using `scripts/sync_main_into_data_branch.sh`.
+
+- **Conflicts:** `main` wins for every source file, whatever the kind of conflict (same-line edit, modify/delete, added on both sides).
+- **Protected paths:** `results/` and `actions-data-download/` keep the branch's own files. The merge never changes, deletes or renames a file the branch already has there, even if `main` edits or deletes it. Files `main` adds there are kept. The script checks this before and after committing, and fails the run if it would be violated.
+- **Safety:** no force-push. If another workflow pushes to the branch mid-sync, the merge is redone on the new tip (up to 4 times).
+- **Needs:** the `CI_PAT` secret with `contents` and `workflow` scope. `GITHUB_TOKEN` cannot push changes under `.github/workflows`.
+- **Tests:** `test/SyncDataBranches_test.py` runs the script against throwaway local git repos.

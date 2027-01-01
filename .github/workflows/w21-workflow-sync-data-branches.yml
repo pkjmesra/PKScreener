@@ -54,5 +54,4 @@ jobs:
       - name: Merge main into ${{ matrix.branch }}
         working-directory: target
         run: |
-          git fetch origin main
           bash ../src/scripts/sync_main_into_data_branch.sh "${{ matrix.branch }}" origin/main origin

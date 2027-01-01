@@ -21,76 +21,65 @@ MAIN_REF="${2:-origin/main}"
 REMOTE="${3:-origin}"
 PROTECTED=(results actions-data-download)
 MAX_TRIES="${PK_SYNC_MAX_TRIES:-4}"
+MAIN_BRANCH="${MAIN_REF#${REMOTE}/}"
 
 log() { echo "[sync-main->${TARGET}] $*"; }
 
-protected_changes() {
-  # Staged changes that alter an existing protected file (anything but "A").
-  git diff --cached --no-renames --name-status HEAD -- "${PROTECTED[@]}" | grep -vE '^A[[:space:]]' || true
-}
-
-restore_protected() {
-  local p
-  for p in "${PROTECTED[@]}"; do
-    git ls-tree -r -z --name-only HEAD -- "$p" | xargs -0 -r git checkout HEAD -- 2>/dev/null || true
-  done
-}
-
-resolve_unmerged() {
-  # -X theirs settles content conflicts; what is left are modify/delete and
-  # add/add style conflicts. Decide them per the policy above.
-  local f
-  while IFS= read -r -d '' f; do
-    case "$f" in
-      results/*|actions-data-download/*)
-        if git cat-file -e "HEAD:$f" 2>/dev/null; then
-          git checkout HEAD -- "$f"
-        else
-          git checkout MERGE_HEAD -- "$f" 2>/dev/null || git rm -q -f -- "$f"
-        fi ;;
-      *)
-        if git cat-file -e "MERGE_HEAD:$f" 2>/dev/null; then
-          git checkout MERGE_HEAD -- "$f"
-        else
-          git rm -q -f -- "$f"
-        fi ;;
-    esac
-  done < <(git diff --name-only -z --diff-filter=U)
+fetch_refs() {
+  # actions/checkout configures a narrow fetch refspec, so "origin/main" may not
+  # exist as a remote-tracking ref. Create both refs explicitly.
+  git fetch -q "$REMOTE" "+refs/heads/$TARGET:refs/remotes/$REMOTE/$TARGET" \
+                         "+refs/heads/$MAIN_BRANCH:refs/remotes/$REMOTE/$MAIN_BRANCH" || return 1
+  git rev-parse -q --verify "$MAIN_REF^{commit}" >/dev/null || { log "ERROR: $MAIN_REF does not resolve"; return 1; }
+  git rev-parse -q --verify "$REMOTE/$TARGET^{commit}" >/dev/null || { log "ERROR: $REMOTE/$TARGET does not resolve"; return 1; }
 }
 
 attempt() {
   git reset -q --hard "$REMOTE/$TARGET"
   git clean -fdq
-  if git merge-base --is-ancestor "$MAIN_REF" HEAD; then
-    log "already contains $MAIN_REF - nothing to do"
+
+  # Build the result tree directly, so a merge conflict cannot happen at all:
+  #   1. start from main's tree                      -> main wins for every source file
+  #   2. overlay the branch's own files under the protected paths
+  #                                                  -> the branch keeps what it had there
+  # Files main adds under the protected paths stay (nothing is lost).
+  local idx tree
+  idx="$(mktemp)"; rm -f "$idx"
+  tree="$(
+    export GIT_INDEX_FILE="$idx"
+    git read-tree "$MAIN_REF" &&
+    git ls-tree -r -z HEAD -- "${PROTECTED[@]}" | git update-index --add --replace -z --index-info &&
+    git write-tree
+  )" || { log "ERROR: could not build the merged tree"; rm -f "$idx"; return 1; }
+  rm -f "$idx"
+
+  if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+    log "already identical to $MAIN_REF outside the protected paths - nothing to do"
     return 2
   fi
-  # OTP metadata has its own record-level merge driver in .gitattributes. It is
-  # a protected file, so the branch copy always wins; "true" keeps ours.
-  git config merge.otpmeta.driver true
-  git merge "$MAIN_REF" -X theirs --no-commit --no-ff >/dev/null 2>&1 || true
-  resolve_unmerged
-  restore_protected
-  if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
-    log "ERROR: unresolved conflicts remain"; git status --short | head -20; return 1
-  fi
-  local bad; bad="$(protected_changes)"
-  if [ -n "$bad" ]; then
-    log "ERROR: merge would alter protected files:"; echo "$bad"; return 1
-  fi
-  git -c user.name="${GIT_AUTHOR_NAME:-github-actions}" \
-      -c user.email="${GIT_AUTHOR_EMAIL:-github-actions@users.noreply.github.com}" \
-      commit -q -m "Sync ${MAIN_REF#${REMOTE}/} into ${TARGET} (results/ and actions-data-download/ preserved)"
-  # Final proof, after the commit: nothing the branch had there was changed.
-  local after; after="$(git diff --no-renames --name-status "$REMOTE/$TARGET" HEAD -- "${PROTECTED[@]}" | grep -vE '^A[[:space:]]' || true)"
-  if [ -n "$after" ]; then
-    log "ERROR: committed merge altered protected files:"; echo "$after"; return 1
-  fi
+
+  local commit
+  commit="$(git -c user.name="${GIT_AUTHOR_NAME:-github-actions}" \
+                -c user.email="${GIT_AUTHOR_EMAIL:-github-actions@users.noreply.github.com}" \
+                commit-tree "$tree" -p HEAD -p "$MAIN_REF" \
+                -m "Sync ${MAIN_BRANCH} into ${TARGET} (results/ and actions-data-download/ preserved)")" \
+    || { log "ERROR: commit failed"; return 1; }
+  git reset -q --hard "$commit"
+
+  # Proof, on the committed result:
+  #   (a) outside the protected paths the branch is exactly main
+  local drift
+  drift="$(git diff --no-renames --name-only "$MAIN_REF" HEAD -- . ':(exclude)results' ':(exclude)actions-data-download' || true)"
+  if [ -n "$drift" ]; then log "ERROR: source differs from $MAIN_REF:"; echo "$drift" | head; return 1; fi
+  #   (b) nothing the branch had under the protected paths was modified or deleted
+  local after
+  after="$(git diff --no-renames --name-status "$REMOTE/$TARGET" HEAD -- "${PROTECTED[@]}" | grep -vE '^A[[:space:]]' || true)"
+  if [ -n "$after" ]; then log "ERROR: protected files were altered:"; echo "$after"; return 1; fi
   return 0
 }
 
 for i in $(seq 1 "$MAX_TRIES"); do
-  git fetch -q "$REMOTE" "$TARGET"
+  fetch_refs || { log "ERROR: fetch failed"; exit 1; }
   rc=0; attempt || rc=$?
   [ "$rc" -eq 2 ] && exit 0
   [ "$rc" -ne 0 ] && exit 1
