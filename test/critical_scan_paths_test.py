@@ -51,7 +51,11 @@ def test_tick_data_fills_today_for_stocks_missing_from_pickle(market_time):
     }
     response = MagicMock(status_code=200)
     response.json.return_value = ticks
-    with patch("requests.get", return_value=response) as get_ticks:
+    from pkscreener.classes.PKUserRegistration import PKUserRegistration
+
+    # The live-tick merge is gated to trusted/paid validated sessions.
+    with patch.object(PKUserRegistration, "isTrustedRunner", return_value=True), \
+            patch("requests.get", return_value=response) as get_ticks:
         result = PKAssetsManager._apply_fresh_ticks_to_data(stock_data)
 
     get_ticks.assert_called_once()

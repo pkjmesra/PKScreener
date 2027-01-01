@@ -106,8 +106,8 @@ def test_art_text_follows_show_banner_config():
     from pkscreener.classes import ArtTexts as A
     with patch.object(A, "_bannerEnabled", return_value=False):
         assert A.getArtText() == "" and A.getArtText(compact=True) == ""
-        forced = A.getArtText(force=True)                     # no art, just the version line
-        assert "| v" in forced and "PKScreener@APL" not in forced
+        forced = A.getArtText(force=True)                     # shareable output keeps the brand terms + UPI id
+        assert "| v" in forced and "PKScreener@APL" in forced
     with patch.object(A, "_bannerEnabled", return_value=True):
         assert "| v" in A.getArtText() and "PKScreener@APL" in A.getArtText(compact=True)
 

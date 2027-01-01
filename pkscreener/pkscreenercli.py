@@ -366,6 +366,13 @@ class ArgumentParser:
             help="Run intraday analysis (morning vs EoD)",
             required=False,
         )
+        parser.add_argument(
+            "--analysisdate",
+            type=str,
+            help="Run intraday analysis for this past trading day (YYYY-MM-DD). Needs that day's "
+                 "encrypted intraday file on GitHub and (for users) a plan key for that day.",
+            required=False,
+        )
         
         # Simulation options
         parser.add_argument(
@@ -860,8 +867,17 @@ class ApplicationRunner:
         comparing morning and end-of-day data.
         """
         from pkscreener.classes.cli.PKCliRunner import IntradayAnalysisRunner
-        runner = IntradayAnalysisRunner(self.config_manager, self.args)
-        runner.generate_reports()
+        from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
+        try:
+            PKMarketOpenCloseAnalyser.setAnalysisDate(getattr(self.args, "analysisdate", None))
+        except ValueError as e:
+            print(f"Invalid --analysisdate: {e}")
+            return
+        try:
+            runner = IntradayAnalysisRunner(self.config_manager, self.args)
+            runner.generate_reports()
+        finally:
+            PKMarketOpenCloseAnalyser.setAnalysisDate(None)  # later scans use the latest session again
     
     def _test_all_options(self, menus, main_func):
         """Test all menu options.
@@ -1077,6 +1093,7 @@ class ApplicationRunner:
                 self._run_intraday_analysis()
         finally:
             self.args.options, self.args.runintradayanalysis, self.args.answerdefault = saved
+            self.args.analysisdate = None
             self.args.progressstatus = None
             self.args.pipedmenus = None
             self.args.pipedtitle = None

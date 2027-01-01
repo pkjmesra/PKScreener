@@ -403,6 +403,26 @@ def _askFromList(title, choices, default=None, prompt="  [+] Select option: "):
     OutputControls().printOutput(colorText.END, end="")
     return answer
 
+def promptAnalysisDate():
+    """Pick the trading day (IST) to analyse with the arrow keys. Returns "YYYY-MM-DD" or None (latest session).
+
+    Typed entry remains only as the --analysisdate command-line option and as the fallback when
+    there is no interactive terminal to read arrow keys from.
+    """
+    from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
+    from pkscreener.classes import tui
+    if not tui.is_active() and not (sys.stdin is not None and sys.stdin.isatty()):
+        return None  # non-interactive: analyse the latest session (or the --analysisdate given)
+    from pkscreener.classes.tui.date_picker import prompt_analysis_date
+    try:
+        picked = prompt_analysis_date()
+        OutputControls().printOutput(colorText.END)
+        return PKMarketOpenCloseAnalyser.normalizeAnalysisDate(picked) if picked else None
+    except ValueError as e:
+        OutputControls().printOutput(colorText.FAIL + f"  [+] {e}" + colorText.END)
+        return None
+
+
 def promptIntradayAnalysisScope(indexOption):
     """
     Interactively ask whether intraday analysis should run for all scans or one scan.
@@ -488,6 +508,7 @@ def getScannerMenuChoices(testBuild=False, downloadOnly=False, startupoptions=No
                 # Interactive only: launch-time options (-o C:...) keep the existing behaviour.
                 analysisOptions = promptIntradayAnalysisScope(indexOption)
                 if analysisOptions is not None:
+                    userPassedArgs.analysisdate = promptAnalysisDate()
                     # Not run from inside this main(): the CLI loop runs it right after main() returns,
                     # exactly as it runs a launch-time "-o C:..." (see _run_queued_piped_scan).
                     userPassedArgs.pending_intraday = analysisOptions
@@ -1844,7 +1865,12 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                         # Nothing to analyse: still undo the morning simulation on the daily pkl.
                         PKMarketOpenCloseAnalyser.restoreRealDailyCache()
                     if saveResults is not None and not saveResults.empty:
-                        saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(stockDictPrimary,endOfdayCandles,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
+                        # Use the time this scan's alert was actually generated (alert log), not the ini time.
+                        scanCandles, scanDaily, usedAlertTime = PKMarketOpenCloseAnalyser.simulationForScan(
+                            runOptionName, listStockCodes, (stockDictPrimary, endOfdayCandles))
+                        if usedAlertTime is not None:
+                            default_logger().info(f"Intraday analysis for {runOptionName} uses recorded alert time {usedAlertTime}")
+                        saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(scanCandles,scanDaily,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
             # scan done: Final Results gets the tables (only after the LAST step of a piped scan)
             pktui.begin_final(defer=_moreScansFollowInPipe(saveResults))
             if downloadOnly and menuOption in ["X"]:
@@ -2175,7 +2201,7 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
         analysis_df = screenResults.copy()
     else:
         analysis_df = pd.DataFrame()
-    index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","EoDLTP","LTP@Alert","AlertTime","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
+    index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","EoDLTP","LTP@Alert","AlertTime","Outcome","HighWorked","EoDWorked","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
     final_index_columns = []
     firstScanKey = userPassedArgs.options.split(">|")[0]
     # Options may be typed in lower case (e.g. "c:12:9:"); every other module upper-cases them.
@@ -2586,6 +2612,8 @@ def addOrRunPipedMenus():
         enableTelegramMode = f" --telegram" if userPassedArgs is not None and userPassedArgs.telegram else ""
         backtestParam = f" --backtestdaysago {userPassedArgs.backtestdaysago}" if userPassedArgs.backtestdaysago else ""
         runIntradayAnalysisParam = f" --runintradayanalysis" if shouldRunIntradayAnalysis else ""
+        if shouldRunIntradayAnalysis and getattr(userPassedArgs, "analysisdate", None):
+            runIntradayAnalysisParam += f" --analysisdate {userPassedArgs.analysisdate}"
         stockListParam = f" --stocklist {userPassedArgs.stocklist}" if userPassedArgs.stocklist else ""
         slicewindowParam = f" --slicewindow {userPassedArgs.slicewindow}" if userPassedArgs.slicewindow else ""
         fnameParam = f" --fname {resultsContentsEncoded}" if resultsContentsEncoded else ""
@@ -3721,6 +3749,13 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         else None
     )
     screenResults, saveResults = findPipedScannerOptionFromStdScanOptions(screenResults, saveResults, menuOption)
+    try:
+        from pkscreener.classes.AlertLog import AlertLog
+        AlertLog.mark_generated(
+            menuChoiceHierarchy, category=PKScanRunner.getFormattedChoices(userPassedArgs, selectedChoice),
+            results=saveResults if saveResults is not None and len(saveResults) > 0 else screenResults)
+    except Exception as e:  # pragma: no cover - alert logging must never break scanning
+        default_logger().debug(e, exc_info=True)
     
     if userPassedArgs.stocklist is not None and saved_screen_results is not None and show_saved_diff_results:
         diff_from_prev_scan = pd.concat([saved_screen_results, screenResults])

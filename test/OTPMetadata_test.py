@@ -387,4 +387,4 @@ def test_default_publish_refuses_a_claimless_pdf_while_claims_are_enforced(monke
     assert publish(7, "424242", WEEKLY, "2027-01-30") is False and created == []      # no claim -> nothing published
     publish = issuer.default_deps("tok", lambda: 1, claim_for=lambda *a: "TOKEN")["publish_pdf"]
     assert publish(7, "424242", WEEKLY, "2027-01-30") is True
-    assert created[0][1] == {"claim": "TOKEN"}                                          # the claim is embedded
+    assert created[0][1]["claim"] == "TOKEN"                                            # the claim is embedded

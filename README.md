@@ -334,6 +334,34 @@ byte-for-byte baseline (`stock_data_<date>.pkl.premorningsim`) is taken. The rea
 whether it succeeds, finds nothing or fails; if a run is killed, the next run restores it before doing anything else.
 If you ever see a `.premorningsim` file next to the daily pkl, it means a run was interrupted and will be repaired automatically.
 
+### Analysing any past day (classic console, TUI and `--analysisdate`)
+
+Intraday analysis is not limited to the latest session. It can replay **any earlier trading day for which the encrypted
+`intraday_stock_data_<DDMMYYYY>.pkl.enc` still exists on the `actions-data-download` branch** (one file per day is kept;
+the workflows never delete an earlier day's intraday file).
+
+- Interactively (classic console *and* the multi-panel TUI, menu `C` -> Intraday Analysis) you pick the day with the arrow
+  keys, in IST: **Left/Right** = previous/next trading day, **Up/Down** = one week later/earlier, **Enter** confirms, any other key
+  analyses the latest session. Weekends are skipped and the day cannot be in the future.
+- From the command line: `--analysisdate YYYY-MM-DD` (typed entry exists only here and as the fallback when there is no terminal).
+- The day's daily candle and morning window are rebuilt from that day's data only; an analysis never silently falls back
+  to another day's file. If the day's file is missing or cannot be decrypted, the run says so and stops.
+- Decrypting a past day needs that day's key. Paid users' OTP PDF now carries a **key ring of the last 30 days** (not only
+  today's key), so their console can open recent days; the owner/maintainers read keys straight from the key store.
+  A PDF issued before this change only opens the day it was issued for: request `/otp` again.
+
+### Alert log and alert-time analysis
+
+Every alert is recorded in the `alertlog` table: category (scan id), when it was **generated**, when it was **sent** to
+Telegram, the recipient and the symbols. Rows older than **3 months are deleted automatically** by the daily reset
+(`DBManager.purgeOldAlertLog`). Per subscriber, `alertssummary` records one row for each alert actually sent.
+
+When the analysis runs for a day that has alert records, each scan is simulated **at the time its alert was actually sent
+(IST)** instead of the fixed `morninganalysiscandlenumber` (about 09:43) from `pkscreener.ini`; scans without a record keep
+the configured time. Per stock the result shows `Outcome` (`WORKED` = end-of-day price above the alert price, `PARTIAL` =
+the day high was above it but the close was not, `NOT WORKED`), `HighWorked` and `EoDWorked` (Y/N). The BASKET row shows
+how many stocks worked (`n/m worked`), and the final cross-scan summary adds `Worked@High`, `Worked@EoD` and `Outcome` per scan id.
+
 ### Final cross-scan summary
 
 When every predefined scan has been analysed, the run ends with "Overall Summary of (correctness of) Strategy Prediction
@@ -698,3 +726,14 @@ Workflows that talk to the database pass `PK_BACKUP_KEY` (GitHub secret) next to
 the alert-scanner job workflows also set `PK_DB_PROVIDER=auto`: Turso is used while reachable, otherwise the
 database restored from the encrypted backup on `actions-data-download` serves reads. The backup itself is
 produced daily by PKBrokers (`w5-workflow-db-backup.yml`); see the PKBrokers and PKDevTools READMEs.
+
+
+## Owner: live plan prices in the bot
+
+The owner sees **Plan Prices** in the bot's housekeeping buttons: each plan (`DAILY`, `PIPED`, `ALL_1D`, `ALL_1W`, `ALL_1M`,
+`ALL_6M`, `ALL_1Y`) with its live price and validity. Tap a plan, then send `price`, `price days`, `- days` (days only) or
+`RESET`; **Reset all** restores the defaults. `/setplan` still works. The values live in the `planconfig` table and every
+place that shows or charges a price reads them: `/otp` and `/start` plan lists, subscribe buttons and confirmations, the
+auto-renew text, charging, the validity of new purchases, and matching a payment amount to a plan. Changes apply at once
+in the bot process that made them and within about 5 seconds in other processes. A plan's stored model id stays its
+original number (31, 40, 130...), so existing subscribers are not affected by a price change.

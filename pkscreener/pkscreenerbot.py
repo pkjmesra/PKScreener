@@ -2739,6 +2739,32 @@ def Level2(update: Update, context: CallbackContext) -> str:
     return START_ROUTES
 
 
+def planConfigMarkup():
+    """Inline keyboard for the owner's plan-price screen: one button per plan + reset + back."""
+    rows = []
+    for index, (key, price, days, _) in enumerate(AlertSubs.planConfigTable()):
+        rows.append([InlineKeyboardButton(f"✏️ {key}  ₹ {price:g} / {days}d", callback_data=f"CHSK_PE{index}")])
+    rows.append([InlineKeyboardButton("♻️ Reset all to defaults", callback_data="CHSK_PRS")])
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="start")])
+    return InlineKeyboardMarkup(rows)
+
+
+def applyOwnerPlanEdit(planKey, text):
+    """Apply the owner's reply to a plan edit and return the HTML to show (live at once, no restart)."""
+    try:
+        price, days = AlertSubs.parsePlanEdit(text)
+    except ValueError as e:
+        return f"❌ {TelegramUI.esc(str(e))}"
+    dbMgr = DBManager()
+    if price == "RESET":
+        ok = dbMgr.resetPlanConfig(planKey)
+    else:
+        ok = dbMgr.setPlanConfig(planKey, price=price, validityDays=days)
+    AlertSubs.getDynamicPlanConfig(force_refresh=True)
+    head = f"✅ {planKey} updated" if ok else f"❌ Could not update {planKey}"
+    return f"{head}\n\n{AlertSubs.planConfigText()}"
+
+
 def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     """
     Handle housekeeping commands for admin users.
@@ -2802,6 +2828,24 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     elif selection == "AAS":
         user_states[user.id] = f"{selection}_awaiting_input_1"  # Set user state
         menuText = TelegramUI.card("Add alert scans", icon="🔔", lines=["✍️ Please enter the userID to subscribe to scan alerts:"])
+    elif selection in ("PLN", "PRS") or (selection.startswith("PE") and selection[2:].isdigit()):
+        # Owner: view / edit the live plan prices. Everything users see is read from planconfig.
+        if str(user.username or "").lower() != OWNER_USER.lower():
+            return START_ROUTES
+        if selection == "PRS":
+            dbMgr.resetPlanConfig()
+            AlertSubs.getDynamicPlanConfig(force_refresh=True)
+        elif selection.startswith("PE"):
+            index = int(selection[2:])
+            if 0 <= index < len(AlertSubs.PLAN_KEYS):
+                planKey = AlertSubs.PLAN_KEYS[index]
+                user_states[user.id] = f"PLN_awaiting_plan_{planKey}"
+                editMessageText(query=query, reply_markup=reply_markup, editedText=(
+                    AlertSubs.planConfigText() + f"\n\n✍️ New price for <b>{planKey}</b>: send <code>price</code> or <code>price days</code> "
+                    "(e.g. <code>600</code> or <code>600 7</code>), <code>- 10</code> for days only, or <code>RESET</code> for the default."))
+                return START_ROUTES
+        menuText = AlertSubs.planConfigText()
+        reply_markup = planConfigMarkup()
     elif selection == "GAS":
         scanners = dbMgr.scannerJobsWithActiveUsers()
         if scanners is not None:
@@ -2864,6 +2908,7 @@ def default_markup(user=None, monitorIndex=0):
         hskMenus.append(menu().create(f"HSK_DUS", "Disable User Subs", 2))
         hskMenus.append(menu().create(f"HSK_UUB", "Update User Balance", 2))
         hskMenus.append(menu().create(f"HSK_AAS", "Add Alert Scans", 2))
+        hskMenus.append(menu().create(f"HSK_PLN", "Plan Prices", 2))
 
     keyboard = []
     inlineMenus = []
@@ -3709,6 +3754,10 @@ def help_command(update: Update, context: CallbackContext) -> None:
     sendAnalytics("help",user.id)
     if user.id in user_states and str(user.username or "").lower() == OWNER_USER.lower():
         raw_text = str(getattr(updateCarrier, "text", "") or "").strip()
+        if str(user_states[user.id]).startswith("PLN_awaiting_plan_"):
+            planKey = str(user_states.pop(user.id)).replace("PLN_awaiting_plan_", "", 1)
+            update.message.reply_text(applyOwnerPlanEdit(planKey, raw_text), parse_mode="HTML", reply_markup=planConfigMarkup())
+            return START_ROUTES
         if "_awaiting_input_1" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]
             if not raw_text.isdigit():
@@ -3738,7 +3787,7 @@ def help_command(update: Update, context: CallbackContext) -> None:
             if hskCmd == "AAS":
                 update.message.reply_text(TelegramUI.card("Add alert scans", icon="🔔", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), "✍️ Please enter one or more scan IDs (comma or space separated, e.g. <code>X_12_9_2.5, P_1_1_12</code>):"]), parse_mode="HTML")
             else:
-                update.message.reply_text(TelegramUI.card(f"Update {'balance' if hskCmd == 'UUB' else 'subscription'}", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), f"✍️ Please enter the {'balance delta (e.g. 500 or -100)' if hskCmd == 'UUB' else 'subscription plan value (e.g. 130, 600, 2000, 11000, 22000)'}:"]), parse_mode="HTML")
+                update.message.reply_text(TelegramUI.card(f"Update {'balance' if hskCmd == 'UUB' else 'subscription'}", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), f"✍️ Please enter the {'balance delta (e.g. 500 or -100)' if hskCmd == 'UUB' else 'subscription plan price (the current live price of a plan, e.g. see Plan Prices)'}:"]), parse_mode="HTML")
             return START_ROUTES
         elif "_awaiting_input_2_" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]
@@ -3766,19 +3815,13 @@ def help_command(update: Update, context: CallbackContext) -> None:
                         update.message.reply_text(TelegramUI.status_card("error", "Balance update failed", f"Could not update balance for user {uid}."), parse_mode="HTML")
                 else:
                     from PKDevTools.classes.DBManager import PKUserModel
-                    model = PKUserSusbscriptions.subscriptionModelFromValue(int(val))
+                    model = PKUserSusbscriptions.subscriptionModelFromValue(val, dbManager=dbMgr)
                     if model == PKSubscriptionModel.No_Subscription:
                         update.message.reply_text(TelegramUI.status_card("error", "Invalid plan value", f"No paid subscription plan matches value {raw_text}."), parse_mode="HTML")
                         return START_ROUTES
-                    validity_days = {
-                        PKSubscriptionModel.One_Reg_Scan_Alerts_1_Day: 1,
-                        PKSubscriptionModel.One_Piped_Scan_Alerts_1_Day: 1,
-                        PKSubscriptionModel.All_Scans_1_Day: 1,
-                        PKSubscriptionModel.All_Scans_1_Week: 6,
-                        PKSubscriptionModel.All_Scans_1_Month: 29,
-                        PKSubscriptionModel.All_Scans_6_Months: 179,
-                        PKSubscriptionModel.All_Scans_1_Year: 364,
-                    }.get(model, 1)
+                    # live validity (owner may have changed it); one-day plans keep their historical +1 day
+                    live_days = PKUserSusbscriptions.liveValidityDays(model, dbMgr)
+                    validity_days = live_days - 1 if live_days > 1 else 1
                     valid_until = PKDateUtilities.YmdStringFromDate(PKDateUtilities.currentDateTime(), n=validity_days)
                     ok_model = dbMgr.updateUserModel(uid, PKUserModel.subscriptionmodel, str(model.value))
                     dbMgr.updateUserModel(uid, PKUserModel.otpvaliduntil, valid_until)

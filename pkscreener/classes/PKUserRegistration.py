@@ -56,6 +56,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         self.plan = None  # verified plan claim of the logged-in user: {"m": 600, "v": "2027-01-01", ...}
         self._baseDataKey = None  # in-memory only; never persisted to disk
         self._paidDataKey = None  # in-memory only; active paid plans only
+        self._paidKeyring = {}  # in-memory only; {"YYYY-MM-DD": paidKey} for recent days (paid plans)
 
     SESSION_RECHECK_SECONDS = 120          # Re-verify every 15 minutes
     SESSION_OFFLINE_GRACE_SECONDS = 3600   # Fail closed to Free plan after 1 hour offline
@@ -72,6 +73,14 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         return reg._baseDataKey, (reg._paidDataKey if cls.hasPaidPlan() and not reg.trialMode else None)
 
     @classmethod
+    def getPaidKeyForDate(cls, ymd):
+        """Paid data key for trading day ``ymd`` ("YYYY-MM-DD") from the plan PDF keyring, or None."""
+        reg = cls()
+        if not cls.hasPaidPlan() or reg.trialMode:
+            return None
+        return (getattr(reg, "_paidKeyring", None) or {}).get(str(ymd))
+
+    @classmethod
     def populateSavedUserCreds(self):
         configManager = tools()
         configManager.getConfig(parser)
@@ -86,6 +95,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         reg.plan = None
         reg._baseDataKey = None
         reg._paidDataKey = None
+        reg._paidKeyring = {}
         cls._session = {"userID": None, "until": None, "checked_at": 0.0, "last_ok_at": 0.0, "etag": None}
 
     @classmethod
@@ -96,6 +106,7 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
         reg.trialMode = True
         reg.plan = {"m": 0}
         reg._paidDataKey = None
+        reg._paidKeyring = {}
         cls._session["checked_at"] = monotonic()
         cls._session["etag"] = None
         try:
@@ -224,6 +235,10 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                     base_k, paid_k = PKPikey.readDataKeys(f"{PKUserRegistration().userID}", str(PKUserRegistration().otp))
                     PKUserRegistration()._baseDataKey = base_k
                     PKUserRegistration()._paidDataKey = paid_k if PKUserRegistration.hasPaidPlan() else None
+                if hasattr(PKPikey, "readPaidKeyring"):
+                    PKUserRegistration()._paidKeyring = (
+                        PKPikey.readPaidKeyring(f"{PKUserRegistration().userID}", str(PKUserRegistration().otp))
+                        if PKUserRegistration.hasPaidPlan() else {})
             except Exception as key_err:
                 default_logger().debug(f"Could not read data keys from plan data: {key_err}")
                 PKUserRegistration()._baseDataKey = None
@@ -355,6 +370,8 @@ class PKUserRegistration(SingletonMixin, metaclass=SingletonType):
                     base_k, paid_k = PKPikey.readDataKeys(user_id, str(reg.otp))
                     reg._baseDataKey = base_k
                     reg._paidDataKey = paid_k
+                if hasattr(PKPikey, "readPaidKeyring"):
+                    reg._paidKeyring = PKPikey.readPaidKeyring(user_id, str(reg.otp))
             except Exception:
                 pass
             cls.rememberSession(etag=resp.headers.get("ETag"))

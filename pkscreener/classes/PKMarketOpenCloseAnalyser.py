@@ -229,8 +229,116 @@ class PKMarketOpenCloseAnalyser:
             )
             return False
     
+    @staticmethod
+    def normalizeAnalysisDate(text):
+        """Validate a "YYYY-MM-DD" analysis day (weekday, not in the future). Returns it or raises ValueError."""
+        parsed = datetime.datetime.strptime(str(text).strip()[:10], "%Y-%m-%d")
+        if parsed.date() > PKDateUtilities.currentDateTime().date():
+            raise ValueError(f"{text} is in the future")
+        if parsed.weekday() >= 5:
+            raise ValueError(f"{text} is a weekend: no trading session")
+        return parsed.strftime("%Y-%m-%d")
+
+    @staticmethod
+    def setAnalysisDate(ymd=None):
+        """Analyse trading day ``ymd`` ("YYYY-MM-DD"; None = latest session).
+
+        Needs that day's encrypted ``intraday_stock_data_<DDMMYYYY>.pkl.enc`` on GitHub (and, for
+        non-maintainers, a paid plan whose key ring contains that day's key). Clears the
+        simulation caches so a previous day's candles can never leak into this analysis.
+        """
+        if ymd:
+            ymd = PKMarketOpenCloseAnalyser.normalizeAnalysisDate(ymd)
+        AssetsManager.PKAssetsManager.analysisDate = ymd or None
+        PKMarketOpenCloseAnalyser.updatedCandleData = None
+        PKMarketOpenCloseAnalyser.allDailyCandles = None
+        PKMarketOpenCloseAnalyser.allIntradayCandles = None
+        PKMarketOpenCloseAnalyser.simulationCacheKey = None
+        return AssetsManager.PKAssetsManager.analysisDate
+
+    @staticmethod
+    def getAnalysisDate():
+        return AssetsManager.PKAssetsManager.analysisDate
+
+    @staticmethod
+    def _truncateDailyToDate(allDailyCandles, ymd):
+        """Keep only daily candles up to and including ``ymd`` so that day is the 'latest' candle."""
+        if not ymd or not allDailyCandles:
+            return allDailyCandles
+        limit = pd.Timestamp(ymd).date()
+        truncated = {}
+        for symbol, candles in allDailyCandles.items():
+            try:
+                index = [PKMarketOpenCloseAnalyser._normalizeIstTimestamp(i).date() for i in candles["index"]]
+                keep = [n for n, d in enumerate(index) if d <= limit]
+                if not keep:
+                    continue
+                last = keep[-1] + 1
+                entry = dict(candles)
+                entry["data"] = candles["data"][:last]
+                entry["index"] = candles["index"][:last]
+                truncated[symbol] = entry
+            except Exception:  # not a split dict / unparsable index: skip the symbol
+                continue
+        return truncated
+
+    @staticmethod
+    def alertTimeForScan(runOptionName):
+        """Recorded IST time of this scan's alert on the analysed day, or None (use the ini time)."""
+        try:
+            from pkscreener.classes.AlertLog import AlertLog
+            ymd = PKMarketOpenCloseAnalyser.getAnalysisDate()
+            if not ymd:
+                tradingDate = PKDateUtilities.tradingDate()
+                ymd = (tradingDate.date() if hasattr(tradingDate, "date") else tradingDate).strftime("%Y-%m-%d")
+            rows = PKMarketOpenCloseAnalyser._alertRowsCache.get(ymd)
+            if rows is None:
+                rows = AlertLog.alerts_for_day(ymd)
+                PKMarketOpenCloseAnalyser._alertRowsCache[ymd] = rows
+            return AlertLog.alert_time_for(runOptionName, ymd, rows=rows)
+        except Exception as e:  # pragma: no cover - fall back to the configured time
+            default_logger().debug(f"alertTimeForScan failed: {e}", exc_info=True)
+            return None
+
+    _alertRowsCache = {}
+
+    @staticmethod
+    def simulationForScan(runOptionName, listStockCodes, default):
+        """(updatedCandleData, allDailyCandles, alertTimeUsed) for one scan.
+
+        Uses the time the scan's alert was really generated (alert log) instead of the fixed
+        ``morninganalysiscandlenumber`` (09:43); falls back to ``default`` when no record exists
+        or the simulation for that time is unavailable.
+        """
+        alertTime = PKMarketOpenCloseAnalyser.alertTimeForScan(runOptionName)
+        if alertTime is None:
+            return default[0], default[1], None
+        updated, daily = PKMarketOpenCloseAnalyser.getStockDataForSimulation(
+            sliceWindowDatetime=alertTime, listStockCodes=listStockCodes)
+        if updated and daily and len(updated) > 0 and len(daily) > 0:
+            return updated, daily, alertTime
+        return default[0], default[1], None
+
+    @staticmethod
+    def classifyOutcome(alertPrice, dayHigh, eodPrice):
+        """(highWorked, eodWorked, outcome): worked = price later exceeded the alert-time price."""
+        highWorked = bool(dayHigh is not None and dayHigh > alertPrice)
+        eodWorked = bool(eodPrice is not None and eodPrice > alertPrice)
+        if eodWorked:
+            outcome = "WORKED"
+        elif highWorked:
+            outcome = "PARTIAL"  # it went up after the alert but closed at/below the alert price
+        else:
+            outcome = "NOT WORKED"
+        return highWorked, eodWorked, outcome
+
     def getStockDataForSimulation(sliceWindowDatetime=None,listStockCodes=[]):
         cacheKey = str(sliceWindowDatetime or "")
+        if (PKMarketOpenCloseAnalyser.simulationCacheKey is not None
+                and PKMarketOpenCloseAnalyser.simulationCacheKey != cacheKey):
+            # A different alert time is a different simulation: never reuse another scan's candles.
+            PKMarketOpenCloseAnalyser.updatedCandleData = None
+            PKMarketOpenCloseAnalyser.allDailyCandles = None
         if (
             PKMarketOpenCloseAnalyser.updatedCandleData
             and PKMarketOpenCloseAnalyser.allDailyCandles
@@ -284,6 +392,15 @@ class PKMarketOpenCloseAnalyser:
     @PKHalo(text='  [+] Getting intraday data...', spinner='dots')
     def ensureIntradayStockDataExists(listStockCodes=[]):
         # Ensure that the intraday_stock_data_<date>.pkl file exists
+        analysis_ymd = PKMarketOpenCloseAnalyser.getAnalysisDate()
+        if analysis_ymd:
+            # Historical day: straight from that day's encrypted file, in memory (nothing cached on disk
+            # under a "latest session" name, so a past day can never be mistaken for today).
+            cache_file = f"intraday_stock_data_{datetime.datetime.strptime(analysis_ymd, '%Y-%m-%d').strftime('%d%m%Y')}.pkl"
+            stockDict = AssetsManager.PKAssetsManager.loadStockData(
+                stockDict={}, configManager=PKMarketOpenCloseAnalyser.configManager, downloadOnly=False,
+                defaultAnswer='Y', retrial=False, forceLoad=False, stockCodes=listStockCodes, isIntraday=True)
+            return bool(stockDict), cache_file, stockDict
         exists, cache_file = AssetsManager.PKAssetsManager.afterMarketStockDataExists(intraday=True)
         copyFilePath = os.path.join(Archiver.get_user_data_dir(), f"copy_{cache_file}")
         srcFilePath = os.path.join(Archiver.get_user_data_dir(), cache_file)
@@ -406,7 +523,7 @@ class PKMarketOpenCloseAnalyser:
                     normalized[symbol] = PKMarketOpenCloseAnalyser._dataFrameToSplit(candles)
                 else:
                     normalized[symbol] = candles
-            return normalized
+            return PKMarketOpenCloseAnalyser._truncateDailyToDate(normalized, PKMarketOpenCloseAnalyser.getAnalysisDate())
         dailyDB = PKDailyStockDataDB(fileName=daily_cache_file)
         allDailyCandles = dailyDB.pickler.pickler.unpickle(fileName=dailyDB.pickler.fileName)
         # latestDailyCandle = {}
@@ -425,7 +542,7 @@ class PKMarketOpenCloseAnalyser:
                 normalized[symbol] = PKMarketOpenCloseAnalyser._dataFrameToSplit(candles)
             else:
                 normalized[symbol] = candles
-        return normalized
+        return PKMarketOpenCloseAnalyser._truncateDailyToDate(normalized, PKMarketOpenCloseAnalyser.getAnalysisDate())
 
     @staticmethod
     def _dataFrameToSplit(candles):
@@ -508,8 +625,11 @@ class PKMarketOpenCloseAnalyser:
                     df.index = df.index.tz_localize("Asia/Kolkata")
                 else:
                     df.index = df.index.tz_convert("Asia/Kolkata")
-                trading_date = PKDateUtilities.tradingDate()
-                trading_date = trading_date.date() if hasattr(trading_date, "date") else trading_date
+                if PKMarketOpenCloseAnalyser.getAnalysisDate():
+                    trading_date = pd.Timestamp(PKMarketOpenCloseAnalyser.getAnalysisDate()).date()
+                else:
+                    trading_date = PKDateUtilities.tradingDate()
+                    trading_date = trading_date.date() if hasattr(trading_date, "date") else trading_date
                 trading_rows = df[df.index.date == trading_date]
                 if len(trading_rows) == 0:
                     trading_date = df.index.max().date()
@@ -869,10 +989,15 @@ class PKMarketOpenCloseAnalyser:
                 if not pd.notna(morning_ltp) or not pd.notna(day_high) or not pd.notna(eod_ltp):
                     raise ValueError("required alert/high/EOD prices are unavailable")
 
+                high_worked, eod_worked, outcome = PKMarketOpenCloseAnalyser.classifyOutcome(
+                    morning_ltp, day_high, eod_ltp)
                 results.append({
                     "Stock": stock,
                     "LTP@Alert": round(morning_ltp, 2),
                     "AlertTime": alert_time.strftime("%H:%M"),
+                    "Outcome": outcome,
+                    "HighWorked": "Y" if high_worked else "N",
+                    "EoDWorked": "Y" if eod_worked else "N",
                     "SqrOff": sqr_off_time.strftime("%H:%M") if sqr_off_time is not None else "N/A",
                     "SqrOffLTP": round(sqr_off_ltp, 2),
                     "SqrOffDiff": round(sqr_off_ltp - morning_ltp, 2),
@@ -908,12 +1033,19 @@ class PKMarketOpenCloseAnalyser:
         basket["EoDDiff"] = round(eod_diff_total, 2)
         basket["EoDReturnPct"] = round(100 * eod_diff_total / alert_total, 2) if alert_total else ""
         basket["AlertTime"] = f"{len(analysis_df)} stocks"
+        stocks_only = analysis_df.drop(index="BASKET", errors="ignore")
+        n_high = int((stocks_only["HighWorked"] == "Y").sum())
+        n_eod = int((stocks_only["EoDWorked"] == "Y").sum())
+        n_total = len(stocks_only)
+        basket["HighWorked"] = n_high  # number of alerts whose day high exceeded the alert price
+        basket["EoDWorked"] = n_eod    # number of alerts that closed above the alert price
+        basket["Outcome"] = f"{n_eod}/{n_total} worked"
         basket["DayHighTime"] = ""
         basket["Pattern"] = runOptionName if runOptionName is not None else ""
         analysis_df.loc["BASKET"] = basket
 
         analysis_columns = [
-            "LTP@Alert", "AlertTime", "SqrOff", "SqrOffLTP", "SqrOffDiff",
+            "LTP@Alert", "AlertTime", "Outcome", "HighWorked", "EoDWorked", "SqrOff", "SqrOffLTP", "SqrOffDiff",
             "DayHighTime", "DayHigh", "DayHighDiff", "DayHighReturnPct", "EoDLTP", "EoDDiff", "EoDReturnPct",
         ]
         base_save = save_df.drop(columns=["_AnalysisSymbol"], errors="ignore").set_index("Stock").copy()

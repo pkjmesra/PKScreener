@@ -608,6 +608,16 @@ class IntradayAnalysisRunner:
         summary["DayHigh %"] = (100 * summary["DayHighDiff"] / alert).round(2)
         if "SqrOffDiff" in baskets.columns:
             summary["SqrOffDiff"] = numeric("SqrOffDiff")
+        # Which alerts actually worked: price after the alert exceeded the alert-time price.
+        total = summary["Stocks"].where(summary["Stocks"] > 0)
+        high_ok, eod_ok = numeric("HighWorked"), numeric("EoDWorked")
+        summary["Worked@High"] = [
+            "" if pd.isna(n) or pd.isna(t) else f"{int(n)}/{int(t)}" for n, t in zip(high_ok, total)]
+        summary["Worked@EoD"] = [
+            "" if pd.isna(n) or pd.isna(t) else f"{int(n)}/{int(t)}" for n, t in zip(eod_ok, total)]
+        summary["Outcome"] = [
+            "" if pd.isna(e) else ("WORKED" if e > 0 else ("PARTIAL" if (not pd.isna(h) and h > 0) else "NOT WORKED"))
+            for e, h in zip(numeric("EoDDiff"), numeric("DayHighDiff"))]
         summary = summary.sort_values(by="EoD %", ascending=False, na_position="last").reset_index(drop=True)
         # Scans that found no stocks stay listed (so the run is auditable) but show blanks, not NaN.
         return summary.astype(object).where(summary.notna(), "")

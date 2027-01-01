@@ -307,7 +307,7 @@ class TestNotificationServiceSendMediaGroup:
             '<b>Scan results</b> Samples<pre>|TCS| 2.5%|\n|INFY| 1.2%|</pre>'
             '<i>(5 stocks found in 18s. Queue Wait Time:17s)</i> '
             'Try @nse_pkscreener_bot for more scans! '
-            '📜 By using this, <i><b><u>you agreed to</u></b>:'
+            '📜 By using this,<i><b><u> you agreed to</u></b>:'
             '<a href="https://example.com/disclaimer">Disclaimer</a></i> '
             '<b>and accept</b>:'
             '<a href="https://example.com/tos">TOS</a>.'

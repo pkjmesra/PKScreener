@@ -116,6 +116,8 @@ class PKAssetsManager:
     _encrypted_manifest_cache = None
     _encrypted_manifest_time = 0.0
     _encrypted_data_cache = {} 
+    # Historical intraday analysis: "YYYY-MM-DD" of the trading day to analyse (None = latest session).
+    analysisDate = None
     # (isIntraday, latest_date, is_trial, has_paid_key) -> {symbol: split_dict}
      
     
@@ -1983,10 +1985,8 @@ class PKAssetsManager:
             http_url = tdu.replace("libsql://", "https://").rstrip("/") + "/v2/pipeline"
             if key_date:
                 stmt = {
-                    "sql": (
-                        "SELECT baseKey, paidKey FROM datakeys "
-                        "ORDER BY CASE WHEN keyDate = ? THEN 0 ELSE 1 END, keyDate DESC LIMIT 1"
-                    ),
+                    # Exact date only: another day's keys can never decrypt this day's files.
+                    "sql": "SELECT baseKey, paidKey FROM datakeys WHERE keyDate = ? LIMIT 1",
                     "args": [{"type": "text", "value": str(key_date)}],
                 }
             else:
@@ -2033,6 +2033,9 @@ class PKAssetsManager:
             base_k, paid_k = PKAssetsManager._fetch_datakeys_turso_http(key_date=key_date)
             return base_k, paid_k, False
         base_k, paid_k = PKUserRegistration.getDataKeys()
+        if paid_k and key_date:
+            # The plan PDF carries one paid key per recent day (historical intraday files).
+            paid_k = PKUserRegistration.getPaidKeyForDate(key_date) or paid_k
         if base_k or paid_k:
             return base_k, paid_k, PKUserRegistration.isTrialMode()
         # Local developer / maintainer fallback when admin keys or .env.dev TDU/TAT are explicitly present
@@ -2109,7 +2112,8 @@ class PKAssetsManager:
                 d_base, d_paid, d_trial = PKAssetsManager._resolve_session_data_keys(key_date=latest_date)
                 if d_base or d_paid:
                     base_key, paid_key, is_trial = d_base, d_paid, d_trial
-            cache_key = (bool(isIntraday), latest_date, bool(is_trial), bool(paid_key))
+            cache_key = (bool(isIntraday), latest_date, bool(is_trial), bool(paid_key),
+                         PKAssetsManager.analysisDate if isIntraday else None)
             cached_normalized = None if forceRedownload else PKAssetsManager._encrypted_data_cache.get(cache_key)
             if cached_normalized is not None:
                 requested = set(stockCodes) if stockCodes else None
@@ -2130,20 +2134,31 @@ class PKAssetsManager:
                 # Try expected current trading date first (live market hours before manifest updates),
                 # then manifest target_dmy, then generic intraday_1m_candles.pkl.enc.
                 candidates = []
+                analysis_ymd = PKAssetsManager.analysisDate
+                if analysis_ymd:
+                    # Historical day: exactly that day's file, never the latest/generic one.
+                    analysis_dmy = datetime.strptime(analysis_ymd, "%Y-%m-%d").strftime("%d%m%Y")
+                    candidates = [(f"intraday_stock_data_{analysis_dmy}.pkl.enc", analysis_ymd)]
+                    expected_ymd = analysis_ymd
                 try:
+                    if analysis_ymd:
+                        raise StopIteration
                     _, expected_cache = PKAssetsManager.afterMarketStockDataExists(intraday=True)
                     expected_dmy = expected_cache.replace("intraday_stock_data_", "").replace(".pkl", "")
                     expected_ymd = datetime.strptime(expected_dmy, "%d%m%Y").strftime("%Y-%m-%d")
                     if expected_dmy and expected_dmy != target_dmy:
                         candidates.append((f"intraday_stock_data_{expected_dmy}.pkl.enc", expected_ymd))
+                except StopIteration:
+                    pass
                 except Exception:
                     expected_ymd = ""
-                if target_dmy and latest_date:
-                    candidates.append((f"intraday_stock_data_{target_dmy}.pkl.enc", latest_date))
-                if expected_ymd and expected_ymd != latest_date:
-                    candidates.append(("intraday_1m_candles.pkl.enc", expected_ymd))
-                if latest_date:
-                    candidates.append(("intraday_1m_candles.pkl.enc", latest_date))
+                if not analysis_ymd:
+                    if target_dmy and latest_date:
+                        candidates.append((f"intraday_stock_data_{target_dmy}.pkl.enc", latest_date))
+                    if expected_ymd and expected_ymd != latest_date:
+                        candidates.append(("intraday_1m_candles.pkl.enc", expected_ymd))
+                    if latest_date:
+                        candidates.append(("intraday_1m_candles.pkl.enc", latest_date))
 
                 stockData = None
                 last_err = None
@@ -2378,6 +2393,14 @@ class PKAssetsManager:
             stockCodes=stockCodes,
             isTrading=isTrading,
         )
+        if isIntraday and PKAssetsManager.analysisDate and not stockDataLoaded:
+            OutputControls().printOutput(
+                colorText.FAIL
+                + f"\n  [+] Encrypted intraday data for {PKAssetsManager.analysisDate} is not available "
+                + "(file missing, or your plan has no key for that day)."
+                + colorText.END
+            )
+            return stockDict  # never substitute another day's data for a historical analysis
         # copyFilePath = os.path.join(Archiver.get_user_data_dir(), f"copy_{cache_file}")
         # if os.path.exists(copyFilePath):
         #     shutil.copy(copyFilePath,srcFilePath) # copy is the saved source of truth

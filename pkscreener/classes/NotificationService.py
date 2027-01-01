@@ -561,6 +561,11 @@ def send_message_to_telegram_channel_impl(
     if user is None and user_passed_args is not None and user_passed_args.user is not None:
         user = user_passed_args.user
     
+    if menu_choice_hierarchy and (photo_file_path is not None or document_file_path is not None or mediagroup):
+        # Record when this scan category's alert was actually dispatched (never raises).
+        from pkscreener.classes.AlertLog import AlertLog
+        AlertLog.mark_sent(menu_choice_hierarchy, recipient=user)
+    
     if not mediagroup:
         # Track in test queue
         if test_messages_queue is not None:
