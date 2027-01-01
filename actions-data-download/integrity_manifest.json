@@ -1,36 +1,42 @@
 {
   "binaries": {
     "linux_arm64_onedir": [
+      "c89db919a0a146854bf1d4efef751556185cd5d3ab68354d06de846714cd47b4",
       "629e2e49fdc8a2c752a97e27e76d71c17505f21a0a95bb7854ecc5779d23550e",
       "d1ea8e98d601cb74f3ea2a86e7f1bab3e3f9212e2f4481cabebf1afaf8a3a024",
       "2f79469f706962f93fee4522fcc6ed2e19ae60bdf6bdcee783f164607d4768ef",
       "fd103b835d7173995f80a875a89a1f85f2e78ee506ba16db3ebdb342d304af83"
     ],
     "linux_arm64_onefile": [
+      "fc0b9c3b2addc84383aefcf9aea660c54921beeb8436a003ddd9a8a59f5163dd",
       "59f933861566e1b5c9084a0364ff8aecfd61c3922b05a6acab0526fbe8f3bd79",
       "6238aa512f611831919c3d61cbca1727033da5e8fad1d4c36aa24c98826ccec0",
       "8532aa26e0d88ce64d8603ce632aaec96130a24e82aabebabce269bf3a01669d",
       "bf8b42320fffd50d0cd03732a32f322767dc747834c448777498d4ccdd8b782b"
     ],
     "linux_x64_onedir": [
+      "c9376c84d25e1c010880174be274e488a48071dff4b917f1f5e03ff672ac7fda",
       "fe9eeeb11cec17f2a8411c01e47cc95e475a1d5294ba112e8272cfd894d22206",
       "d6716002d7e4224294a69f59c1bf93554346c94a6057513d294ce2c72de7786a",
       "b039d9172589c1f0a56967c3c72043f06838067071009fc83f4ac192de4ebe8a",
       "eb323455270b5c70e4ef889fca896402cf32a3bf74443a3734de3ba0bba04c19"
     ],
     "linux_x64_onefile": [
+      "7fe43015966d488ca985e46ef0e44b2dc0aa66bfb0edcf5a6b997c209d9d7acc",
       "3403569c7294ac6050fe5750b081b92266bb84523be93d2b6211d8145e859608",
       "ba4add4f8d76c4597950f2c3781b1c63cfc5e479ad8c15ee8d6ec93f19876cba",
       "bdd5a1fd674b1cc266260dc8f76029f4b1e8e985323e44d38ba677068e214881",
       "11e7eb22489ab22021635149d6c08a323a8633f684f24271e26f6d6ee9a09c06"
     ],
     "windows_x64_onedir": [
+      "547cccdc6ecf9add4fc5cd8d993b00f844a99c74b0fc43c434304fa540fd9257",
       "ba52971e6360e6fdf5f298f477f52ef5c5adc2001eeccc8ca5739552c501e4f4",
       "b3278d02a492792860289aecdc4788f3d98b6a64c3fb73c4704bdea4920c64c0",
       "b1a30ac66274aa17aa5711a028035a391d6e58e7ff6329c0df49c7f970afa066",
       "f9ff46c0fdd58d2b9a77c9819993644855a78655dc31a0d3d0538955a0a13a86"
     ],
     "windows_x64_onefile": [
+      "a20721aa5ea02dd0c62abd3bd1a79a440d7fd7b68e981b65c18104d82480da70",
       "9be58748a900417c47fd0eefe30bc4866f691888a91822e6749addf4bb0a9acf",
       "dcc0b6677d56cbd8a9b70584e17ee86e8d28ecdca6664b49c7b53a9dcbd4dd09",
       "6947b4f1c296e61b1097b79a689bd8bebf345dca91ce2454e795d59e9658d553",
@@ -38,7 +44,7 @@
     ]
   },
   "enforce": "warn",
-  "generated_utc": "2027-01-01T19:05:16Z",
+  "generated_utc": "2027-01-01T20:09:07Z",
   "min_app_version": "",
   "min_versions": {
     "PKDevTools": "0.13.20270101.379",
@@ -59,6 +65,6 @@
       "007de1b694829c9a1228b4608b739f973e2a62840bd454c6532280705514ede8"
     ]
   },
-  "signature": "Jwtwv_hYQIBv5xPulNNQhg5qN3kQcuz_QWxDKXNsFd4aW10o9SJnjMqsi578qU_dZFWJasVdXeZ_lhtRxYXNDw",
+  "signature": "fHDxaM7XIsI_EI7QNArYvrYT02h1PJZ4mGfWCN31tyfRpV1IzMVgpLtVcCwKXwNxpd_0iU2eLpehoN-J0hwgAg",
   "version": 1
 }
