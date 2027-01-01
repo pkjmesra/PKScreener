@@ -440,26 +440,11 @@ jobs:
             cat results/Data/metadata.json | python3 -m json.tool | grep -E "data_source|instrument_count|last_update_ist|validation" || true
           fi
 
-      - name: Cleanup old snapshots
+      - name: Cleanup old snapshots (disabled - past candle snapshots are never deleted)
         if: github.event.inputs.cleanup == 'Y'
         run: |
-          python3 << 'EOF'
-          import os
-          import shutil
-          from datetime import datetime, timedelta
-          
-          keep_days = int("${{ github.event.inputs.keep_days }}" or "7")
-          cutoff = (datetime.now() - timedelta(days=keep_days)).strftime("%Y-%m-%d")
-          
-          candles_dir = "results/Data/candles"
-          if os.path.exists(candles_dir):
-              for dirname in os.listdir(candles_dir):
-                  if len(dirname) == 10 and dirname < cutoff:
-                      dir_path = os.path.join(candles_dir, dirname)
-                      if os.path.isdir(dir_path):
-                          shutil.rmtree(dir_path)
-                          print(f"Cleaned up: {dirname}")
-          EOF
+          echo "ℹ️ Past per-day candle snapshots (results/Data/candles/<date>) are kept on purpose so"
+          echo "   intraday analysis can be re-run for any earlier day. Nothing is removed."
 
       - name: Commit and push data with validation
         run: |
@@ -470,6 +455,12 @@ jobs:
           git add -f results/Data/ 2>/dev/null || true
           
           # Check if there are changes to commit
+          # PLAINTEXT GUARD: market data is published only as *.pkl.enc / *.db.zip.enc (plus json manifests).
+          # Unstage any plaintext .pkl / .db / .db.zip so it can never reach the public branch.
+          for _plain in $(git diff --cached --name-only --diff-filter=AM | grep -E '\.(pkl|db|db\.zip)$' || true); do
+            git reset -q HEAD -- "$_plain" || true
+            echo "⛔ Not publishing plaintext market data: $_plain"
+          done
           if git diff --staged --quiet; then
             echo "No changes to commit"
           else

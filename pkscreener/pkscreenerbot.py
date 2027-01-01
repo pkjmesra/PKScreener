@@ -263,7 +263,8 @@ PROGRESS_RESPONSE_TIMEOUT = 1
 def applyDatabaseProvider():
     """
     Pick the database for users/subscriptions from the ``dbProvider`` ini setting
-    ("turso" or "sqlite"). An already-set PK_DB_PROVIDER environment variable wins.
+    ("turso", "sqlite", or "auto" = Turso with guarded failover to the encrypted SQLite
+    backup). An already-set PK_DB_PROVIDER environment variable wins.
     Must run before the first DBManager() is created.
     """
     try:
@@ -290,6 +291,7 @@ from pkscreener.classes.MenuOptions import MenuRenderStyle, menu, menus,MAX_MENU
 from pkscreener.classes.WorkflowManager import run_workflow
 import pkscreener.classes.AlertSubscriptions as AlertSubs
 import pkscreener.classes.ScanEntitlements as Entitlements
+from pkscreener.classes import FreeScanOfTheDay
 from pkscreener.classes import TelegramUI
 import pkscreener.classes.ConfigManager as ConfigManager
 from pkscreener.classes.PKAnalytics import PKAnalyticsService, AnalyticsCategory, AnalyticsAction, AnalyticsLabel
@@ -549,7 +551,7 @@ def _issueOtpForUser(user, dbOtp, subsModel, subsValidity, otpInterval, subscrip
     # Let's try and download the PDF ourselves for upto 30 seconds
     if action in ("free", "issued") and query is not None:
         trial_attempt, max_trial = 0, 3
-        while trial_attempt <= max_trial and int(str(otpValue)) > 0:
+        while trial_attempt <= max_trial and bool(otpValue) and str(otpValue).strip() not in ("", "0"):
             try:
                 query.answer(text="Still working. Please wait...", show_alert=False)
             except Exception:
@@ -692,9 +694,12 @@ def updateSubscription(userid, subvalue, subtype="add"):
             + f"{subvalue}"
             + '"}}'
         )
-        ghp_token = PKEnvironment().allSecrets["PKG"]
+        secrets = PKEnvironment().allSecrets
+        ghp_token = secrets.get("CI_PAT") or secrets.get("PKG") or secrets.get("GITHUB_TOKEN")
+        if not ghp_token:
+            return "Uh oh! GitHub token (CI_PAT/PKG/GITHUB_TOKEN) is missing; could not trigger sub-data workflow."
         resp = run_workflow(workflowType="O", repo="PKScreener", owner="pkjmesra", branch=branch, ghp_token=ghp_token, workflow_name=workflow_name, workflow_postData=workflow_postData)
-        if resp is not None and resp.status_code != 204:
+        if resp is None or resp.status_code != 204:
             updatedResults = "Uh oh! We ran into a problem enabling your subscription. Please reach out to @ItsOnlyPK to resolve."
     except Exception as e:
         logger.error(e)
@@ -792,7 +797,7 @@ def editMessageText(query, editedText, reply_markup):
         reply_markup: Inline keyboard markup for the edited message
     """
     # .replace(microsecond=0).isoformat()
-    editedText = f"<b>📈 PKScreener v{VERSION}</b> <i>· {PKDateUtilities.currentDateTime().strftime('%d %b %Y, %H:%M')}</i>\n{editedText}"
+    editedText = f"<b>📈 PKScreener v{VERSION}</b> <i>· {PKDateUtilities.currentDateTime()}</i>\n{editedText}" # .strftime('%d %b %Y, %H:%M')
     if query is not None and hasattr(query, "edit_message_text"):
         query.edit_message_text(text=editedText, reply_markup=reply_markup, parse_mode="HTML")
 
@@ -900,6 +905,7 @@ def start(update: Update, context: CallbackContext, updatedResults=None, monitor
         menuText = TelegramUI.welcome_card(
             user.first_name, menuCommands, version=VERSION,
             subscription_enabled=is_subscription_enabled, piped_only=isPipedMenu,
+            free_scan_html=freeScanNotice(not isUserSubscribed(user)),
         )
     else:
         if not isUserSubscribed(user):
@@ -1358,6 +1364,8 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
     if bot_available:
         try:
             otpValue = 0
+            subsModel = 0
+            subsValidity = None
             alertUser = None
             dbManager = DBManager()
             otpValue, subsModel, subsValidity, alertUser = registerUser(user, forceFetch=True, query=query)
@@ -1369,7 +1377,7 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
                 if alertSubscriptionsAvailable(user) and hasattr(dbManager, "standingSubscriptions"):
                     plans = dbManager.standingSubscriptions(user.id)
                     if plans:
-                        scannerJobsSubscribed = f"{scannerJobsSubscribed}\nYour plans:\n" + "\n".join(AlertSubs.describePlan(p) for p in plans) + "\n"
+                        scannerJobsSubscribed = f"{scannerJobsSubscribed}\nYour Alert Subscriptions:\n" + "\n".join(AlertSubs.describePlan(p) for p in plans) + "\n"
             else:
                 scannerJobsSubscribed = "Alert subscription is currently unavailable. Please check back later."
         except Exception as e: # pragma: no cover
@@ -1403,13 +1411,19 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
         planDetails = AlertSubs.otpPlanDetails(
             user, OWNER_USER, subscriptionModelName, alertUser.balance if alertUser is not None else 0,
             scannerJobsSubscribed, subscriptionModelNames)
+        onFreePlan = (str(subscriptionModelName).startswith(PKSubscriptionModel.No_Subscription.name)
+                      and not (alertUser is not None and len(alertUser.scannerJobs) > 0))
+        freeScans = freeScanNotice(onFreePlan)
         if sendOTP:
-            if otpValue == 0:
+            if not otpValue or str(otpValue).strip() in ("", "0"):
                 updatedResults = TelegramUI.otp_unavailable_card(user.id)
             else:
-                updatedResults = TelegramUI.otp_card(user.id, otpValue, planDetails)
+                updatedResults = TelegramUI.otp_card(user.id, otpValue, planDetails, free_scan_html=freeScans)
         else:
-            updatedResults = TelegramUI.card("Your subscription", icon="💳", lines=[planDetails.strip("\n")]) if planDetails and planDetails.strip() else TelegramUI.status_card("info", "Your subscription", "No plan details to show right now.")
+            infoLines = [planDetails.strip("\n")] if planDetails and planDetails.strip() else []
+            if freeScans:
+                infoLines += ([""] if infoLines else []) + [freeScans]
+            updatedResults = TelegramUI.card("Your subscription", icon="💳", lines=infoLines) if infoLines else TelegramUI.status_card("info", "Your subscription", "No plan details to show right now.")
         
         #Add new buttons with alert subscription options to cancel
         if alertSubscriptionsAvailable(user) and alertUser is not None:
@@ -1578,7 +1592,11 @@ def activateStandingPlansOncePerDay(dbManager):
     today = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
     if standing_plans_activated_on == today:
         return
-    outcome = AlertSubs.activateStandingSubscriptions(dbManager)
+    try:
+        outcome = dbManager.restoreStandingSubscriptions(charge=True)
+    except Exception as e:  # pragma: no cover
+        logger.error(f"activateStandingPlansOncePerDay failed (will retry): {e}")
+        return
     standing_plans_activated_on = today
     from PKDevTools.classes.Telegram import send_message
     for userId, text in AlertSubs.endOfSubscriptionNotices(outcome):
@@ -1586,6 +1604,131 @@ def activateStandingPlansOncePerDay(dbManager):
             send_message(message=text, userID=int(userId), parse_type="HTML")
         except Exception as e: # pragma: no cover
             logger.error(e)
+    for userId, _, _ in outcome.get("renewed", []):
+        refreshConsoleAccess(userId)
+
+
+def ownerSetPlan(update: Update, context: CallbackContext):
+    """Owner-only: /setplan <PLAN|DAILY|PIPED|RESET> [PRICE] [DAYS]"""
+    user = update.effective_user
+    if not user or str(user.username or "").lower() != OWNER_USER.lower():
+        return
+    parts = (update.message.text or "").split()[1:]
+    db = DBManager()
+    if not parts:
+        update.message.reply_text("Usage: /setplan <DAILY|PIPED|ALL_1D|ALL_1W|ALL_1M|ALL_6M|ALL_1Y|RESET> [price] [days]")
+        return
+    plan = parts[0].upper()
+    if plan == "RESET":
+        db.resetPlanConfig(parts[1].upper() if len(parts) > 1 else None)
+        AlertSubs.getDynamicPlanConfig(force_refresh=True)
+        update.message.reply_text("✅ Plan config reset to defaults.")
+        return
+    price = float(parts[1]) if len(parts) > 1 else None
+    days = int(parts[2]) if len(parts) > 2 else None
+    ok = db.setPlanConfig(plan, price=price, validityDays=days)
+    AlertSubs.getDynamicPlanConfig(force_refresh=True)
+    update.message.reply_text(f"{'✅ Updated' if ok else '❌ Failed'} {plan}: price={price}, days={days}")
+
+
+def ownerExtendPlan(update: Update, context: CallbackContext):
+    """Owner-only: /extendplan <ALL_1W|ALL_1M|...|USERID> <EXTRA_DAYS>"""
+    user = update.effective_user
+    if not user or str(user.username or "").lower() != OWNER_USER.lower():
+        return
+    parts = (update.message.text or "").split()[1:]
+    if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
+        update.message.reply_text("Usage: /extendplan <PLAN_NAME|USERID> <EXTRA_DAYS>")
+        return
+    target, extra_days = parts[0].upper(), int(parts[1])
+    db = DBManager()
+    affected = (db.extendStandingPlan(extraDays=extra_days, userID=int(target))
+                if target.isdigit() else db.extendStandingPlan(extraDays=extra_days, plan=target))
+    for uid in affected:
+        refreshConsoleAccess(uid)
+    update.message.reply_text(f"✅ Extended {target} by {extra_days} day(s) for {len(affected)} user(s).")
+
+
+def ownerGiveawayPlan(update: Update, context: CallbackContext):
+    """Owner-only: /giveaway <USERID> <ALL_1D|ALL_1W|ALL_1M|ALL_6M|ALL_1Y> [DAYS]"""
+    user = update.effective_user
+    if not user or str(user.username or "").lower() != OWNER_USER.lower():
+        return
+    parts = (update.message.text or "").split()[1:]
+    if len(parts) < 2 or not parts[0].isdigit():
+        update.message.reply_text("Usage: /giveaway <USERID> <ALL_1D|ALL_1W|ALL_1M|ALL_6M|ALL_1Y> [DAYS]")
+        return
+    uid, plan = int(parts[0]), parts[1].upper()
+    days = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+    ok, valid_until = DBManager().grantComplimentaryPlan(uid, plan, validityDays=days)
+    if ok:
+        refreshConsoleAccess(uid)
+        update.message.reply_text(f"🎁 Granted {plan} to {uid} until {valid_until} (₹ 0). Wait for 15 minutes to take effect.")
+    else:
+        update.message.reply_text(f"❌ Could not grant {plan} to {uid}.")
+
+def _grantUserAlertScans(uid: int, raw_scans_text: str, owner_user, bot=None) -> str:
+    """Subscribe ``uid`` to one or more comma/space-separated scan IDs at ₹ 0 for market-hours alerts."""
+    tokens = [t.strip() for t in re.split(r"[\s,]", str(raw_scans_text or "")) if t.strip()]
+    scan_ids = list(dict.fromkeys(AlertSubs.canonicalScanId(t) for t in tokens if AlertSubs.canonicalScanId(t)))
+    if not scan_ids:
+        return TelegramUI.status_card("error", "No scan IDs provided", "Provide one or more scan IDs (e.g. X_12_9_2.5, P_1_1_12).")
+
+    dbMgr = DBManager()
+    added, already, invalid, failed = [], [], [], []
+    for sid in scan_ids:
+        if AlertSubs.monitorOptionForScanId(sid) is None:
+            invalid.append(sid)
+            continue
+        status, _ = AlertSubs.subscribeUser(dbMgr, uid, sid, price=0, plan=AlertSubs.DAILY)
+        if status == AlertSubs.SUBSCRIBED:
+            added.append(sid)
+        elif status == AlertSubs.ALREADY_SUBSCRIBED:
+            already.append(sid)
+        else:
+            failed.append(sid)
+
+    active = added + already
+    if active:
+        markNotifiedIfMarketOpen(uid)
+        ensureSubscriptionMonitor(active[0], owner_user)
+        refreshConsoleAccess(uid)
+    if added and bot is not None:
+        try:
+            user_card = TelegramUI.card(
+                "Scan alerts enabled", icon="🔔",
+                lines=["You have been subscribed to receive live market-hours alerts (NSE, IST) for:"]
+                      + [f"▸ <b>{TelegramUI.esc(s)}</b>" for s in added],
+                footer="⏰ New matching stocks will be sent here as they appear during market hours.",
+            )
+            bot.send_message(chat_id=uid, text=user_card, parse_mode="HTML")
+        except Exception as e:
+            logger.debug(f"Could not notify user {uid} of added alert scans: {e}")
+
+    lines = [TelegramUI.kv("🆔", "UserID", uid, code=True)]
+    if added:
+        lines.append(TelegramUI.kv("✅", "Subscribed", ", ".join(added), code=True))
+    if already:
+        lines.append(TelegramUI.kv("ℹ️", "Already active", ", ".join(already), code=True))
+    if invalid:
+        lines.append(TelegramUI.kv("⚠️", "Invalid scan IDs", ", ".join(invalid), code=True))
+    if failed:
+        lines.append(TelegramUI.kv("❌", "Failed", ", ".join(failed), code=True))
+    icon = "✅" if (added or already) and not (invalid or failed) else ("⚠️" if (added or already) else "❌")
+    return TelegramUI.card("Alert scans updated", icon=icon, lines=lines)
+
+
+def ownerAddAlertScans(update: Update, context: CallbackContext):
+    """Owner-only: /addalerts <USERID> <SCAN_ID1>[,SCAN_ID2 ...]"""
+    user = update.effective_user
+    if not user or str(user.username or "").lower() != OWNER_USER.lower():
+        return
+    parts = (update.message.text or "").split(None, 2)
+    if len(parts) < 3 or not parts[1].strip().isdigit():
+        update.message.reply_text("Usage: /addalerts <USERID> <SCAN_ID1>[,SCAN_ID2 ...]\nExample: /addalerts 12345678 X_12_9_2.5, P_1_1_12")
+        return
+    card_html = _grantUserAlertScans(int(parts[1].strip()), parts[2], user, bot=context.bot)
+    update.message.reply_text(card_html, parse_mode="HTML")
 
 
 refunds_settled_on = None
@@ -2596,6 +2739,32 @@ def Level2(update: Update, context: CallbackContext) -> str:
     return START_ROUTES
 
 
+def planConfigMarkup():
+    """Inline keyboard for the owner's plan-price screen: one button per plan + reset + back."""
+    rows = []
+    for index, (key, price, days, _) in enumerate(AlertSubs.planConfigTable()):
+        rows.append([InlineKeyboardButton(f"✏️ {key}  ₹ {price:g} / {days}d", callback_data=f"CHSK_PE{index}")])
+    rows.append([InlineKeyboardButton("♻️ Reset all to defaults", callback_data="CHSK_PRS")])
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="start")])
+    return InlineKeyboardMarkup(rows)
+
+
+def applyOwnerPlanEdit(planKey, text):
+    """Apply the owner's reply to a plan edit and return the HTML to show (live at once, no restart)."""
+    try:
+        price, days = AlertSubs.parsePlanEdit(text)
+    except ValueError as e:
+        return f"❌ {TelegramUI.esc(str(e))}"
+    dbMgr = DBManager()
+    if price == "RESET":
+        ok = dbMgr.resetPlanConfig(planKey)
+    else:
+        ok = dbMgr.setPlanConfig(planKey, price=price, validityDays=days)
+    AlertSubs.getDynamicPlanConfig(force_refresh=True)
+    head = f"✅ {planKey} updated" if ok else f"❌ Could not update {planKey}"
+    return f"{head}\n\n{AlertSubs.planConfigText()}"
+
+
 def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     """
     Handle housekeeping commands for admin users.
@@ -2656,6 +2825,27 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
     elif selection in ["EUS", "DUS"]:
         user_states[user.id] = f"{selection}_awaiting_input_1"  # Set user state
         menuText = TelegramUI.card("Update subscription", icon="💎", lines=["✍️ Please enter the userID for whom to update the subscription:"])
+    elif selection == "AAS":
+        user_states[user.id] = f"{selection}_awaiting_input_1"  # Set user state
+        menuText = TelegramUI.card("Add alert scans", icon="🔔", lines=["✍️ Please enter the userID to subscribe to scan alerts:"])
+    elif selection in ("PLN", "PRS") or (selection.startswith("PE") and selection[2:].isdigit()):
+        # Owner: view / edit the live plan prices. Everything users see is read from planconfig.
+        if str(user.username or "").lower() != OWNER_USER.lower():
+            return START_ROUTES
+        if selection == "PRS":
+            dbMgr.resetPlanConfig()
+            AlertSubs.getDynamicPlanConfig(force_refresh=True)
+        elif selection.startswith("PE"):
+            index = int(selection[2:])
+            if 0 <= index < len(AlertSubs.PLAN_KEYS):
+                planKey = AlertSubs.PLAN_KEYS[index]
+                user_states[user.id] = f"PLN_awaiting_plan_{planKey}"
+                editMessageText(query=query, reply_markup=reply_markup, editedText=(
+                    AlertSubs.planConfigText() + f"\n\n✍️ New price for <b>{planKey}</b>: send <code>price</code> or <code>price days</code> "
+                    "(e.g. <code>600</code> or <code>600 7</code>), <code>- 10</code> for days only, or <code>RESET</code> for the default."))
+                return START_ROUTES
+        menuText = AlertSubs.planConfigText()
+        reply_markup = planConfigMarkup()
     elif selection == "GAS":
         scanners = dbMgr.scannerJobsWithActiveUsers()
         if scanners is not None:
@@ -2717,6 +2907,8 @@ def default_markup(user=None, monitorIndex=0):
         hskMenus.append(menu().create(f"HSK_EUS", "Enable User Subs", 2))
         hskMenus.append(menu().create(f"HSK_DUS", "Disable User Subs", 2))
         hskMenus.append(menu().create(f"HSK_UUB", "Update User Balance", 2))
+        hskMenus.append(menu().create(f"HSK_AAS", "Add Alert Scans", 2))
+        hskMenus.append(menu().create(f"HSK_PLN", "Plan Prices", 2))
 
     keyboard = []
     inlineMenus = []
@@ -2797,6 +2989,16 @@ def sendUpdatedMenu(menuText, update: Update, context, reply_markup, replaceWhit
     except Exception as e: # pragma: no cover
         logger.log(e)
         start(update, context)
+
+
+def freeScanNotice(isFreePlanUser):
+    """Today's free scans as Telegram HTML for free-plan users while subscriptions are on, else ''."""
+    try:
+        if isFreePlanUser and bool(int(PKEnvironment().SUBSCRIPTION_ENABLED)):
+            return FreeScanOfTheDay.message_html()
+    except Exception as e:  # pragma: no cover
+        logger.error(e)
+    return ""
 
 
 def isUserSubscribed(user):
@@ -3550,20 +3752,87 @@ def help_command(update: Update, context: CallbackContext) -> None:
     # Get user that sent /start and log his name
     user = updateCarrier.from_user
     sendAnalytics("help",user.id)
-    if user.id in user_states and user.username.lower() == OWNER_USER.lower():
+    if user.id in user_states and str(user.username or "").lower() == OWNER_USER.lower():
+        raw_text = str(getattr(updateCarrier, "text", "") or "").strip()
+        if str(user_states[user.id]).startswith("PLN_awaiting_plan_"):
+            planKey = str(user_states.pop(user.id)).replace("PLN_awaiting_plan_", "", 1)
+            update.message.reply_text(applyOwnerPlanEdit(planKey, raw_text), parse_mode="HTML", reply_markup=planConfigMarkup())
+            return START_ROUTES
         if "_awaiting_input_1" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]
-            user_states[user.id] = f"{hskCmd}_awaiting_input_2_{updateCarrier.text}"
-            update.message.reply_text(TelegramUI.card(f"Update {'balance' if hskCmd == 'UUB' else 'subscription'}", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", updateCarrier.text, code=True), f"✍️ Please enter the {'balance' if hskCmd == 'UUB' else 'subscription'} value:"]), parse_mode="HTML")
+            if not raw_text.isdigit():
+                user_states.pop(user.id, None)
+                update.message.reply_text(TelegramUI.status_card("error", "Invalid UserID", f"Expected a numeric Telegram UserID, got: {TelegramUI.esc(raw_text)}"), parse_mode="HTML")
+                return START_ROUTES
+            if hskCmd == "DUS":
+                uid = int(raw_text)
+                user_states.pop(user.id, None)
+                try:
+                    from PKDevTools.classes.DBManager import PKUserModel
+                    dbMgr = DBManager()
+                    ok_model = dbMgr.updateUserModel(uid, PKUserModel.subscriptionmodel, "0")
+                    dbMgr.updateUserModel(uid, PKUserModel.otpvaliduntil, "")
+                    wf_err = updateSubscription(uid, 0, subtype="remove")
+                    lines = [TelegramUI.kv("🆔", "UserID", uid, code=True), TelegramUI.kv("🗄️", "DB updated", "Yes" if ok_model else "User not found in DB")]
+                    if wf_err:
+                        lines.append(f"⚠️ PDF cleanup workflow warning: {TelegramUI.esc(wf_err)}")
+                    else:
+                        lines.append("⏳ OTP PDF cleanup triggered.")
+                    update.message.reply_text(TelegramUI.card("Subscription disabled", icon="✅", lines=lines), parse_mode="HTML")
+                except Exception as e:
+                    logger.error(e)
+                    update.message.reply_text(TelegramUI.status_card("error", "Disable failed", str(e)), parse_mode="HTML")
+                return START_ROUTES
+            user_states[user.id] = f"{hskCmd}_awaiting_input_2_{raw_text}"
+            if hskCmd == "AAS":
+                update.message.reply_text(TelegramUI.card("Add alert scans", icon="🔔", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), "✍️ Please enter one or more scan IDs (comma or space separated, e.g. <code>X_12_9_2.5, P_1_1_12</code>):"]), parse_mode="HTML")
+            else:
+                update.message.reply_text(TelegramUI.card(f"Update {'balance' if hskCmd == 'UUB' else 'subscription'}", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", raw_text, code=True), f"✍️ Please enter the {'balance delta (e.g. 500 or -100)' if hskCmd == 'UUB' else 'subscription plan price (the current live price of a plan, e.g. see Plan Prices)'}:"]), parse_mode="HTML")
             return START_ROUTES
         elif "_awaiting_input_2_" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]
             userID = user_states[user.id].split("_")[-1]
-            results = updateSubscription(int(userID), float(updateCarrier.text), subtype="remove" if hskCmd == "DUS" else "add")
-            if results is None:
-                update.message.reply_text(TelegramUI.card(f"{'Balance' if hskCmd == 'UUB' else 'Subscription'} update triggered", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", userID, code=True), TelegramUI.kv("🔢", "Value", updateCarrier.text, code=True), "⏳ Please check with Get Paying users in a few minutes."]), parse_mode="HTML")
-            # Clear user state
-            del user_states[user.id]
+            user_states.pop(user.id, None)
+            if hskCmd == "AAS":
+                card_html = _grantUserAlertScans(int(userID), raw_text, user, bot=context.bot)
+                update.message.reply_text(card_html, parse_mode="HTML")
+                return START_ROUTES
+            try:
+                uid = int(userID)
+                val = float(raw_text)
+            except ValueError:
+                update.message.reply_text(TelegramUI.status_card("error", "Invalid value", f"Expected a numeric value, got: {TelegramUI.esc(raw_text)}"), parse_mode="HTML")
+                return START_ROUTES
+            try:
+                dbMgr = DBManager()
+                if hskCmd == "UUB":
+                    ok = dbMgr.topUpAlertSubscriptionBalance(userID=uid, topup=val)
+                    if ok:
+                        alertUser = dbMgr.alertsForUser(uid)
+                        new_bal = getattr(alertUser, "balance", "N/A") if alertUser else "N/A"
+                        update.message.reply_text(TelegramUI.card("Balance updated", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", uid, code=True), TelegramUI.kv("💰", "Delta", val, code=True), TelegramUI.kv("💳", "New balance", new_bal, code=True)]), parse_mode="HTML")
+                    else:
+                        update.message.reply_text(TelegramUI.status_card("error", "Balance update failed", f"Could not update balance for user {uid}."), parse_mode="HTML")
+                else:
+                    from PKDevTools.classes.DBManager import PKUserModel
+                    model = PKUserSusbscriptions.subscriptionModelFromValue(val, dbManager=dbMgr)
+                    if model == PKSubscriptionModel.No_Subscription:
+                        update.message.reply_text(TelegramUI.status_card("error", "Invalid plan value", f"No paid subscription plan matches value {raw_text}."), parse_mode="HTML")
+                        return START_ROUTES
+                    # live validity (owner may have changed it); one-day plans keep their historical +1 day
+                    live_days = PKUserSusbscriptions.liveValidityDays(model, dbMgr)
+                    validity_days = live_days - 1 if live_days > 1 else 1
+                    valid_until = PKDateUtilities.YmdStringFromDate(PKDateUtilities.currentDateTime(), n=validity_days)
+                    ok_model = dbMgr.updateUserModel(uid, PKUserModel.subscriptionmodel, str(model.value))
+                    dbMgr.updateUserModel(uid, PKUserModel.otpvaliduntil, valid_until)
+                    refreshConsoleAccess(uid)
+                    if ok_model:
+                        update.message.reply_text(TelegramUI.card("Subscription enabled", icon="✅", lines=[TelegramUI.kv("🆔", "UserID", uid, code=True), TelegramUI.kv("💎", "Plan", f"{model.name} ({model.value})", code=True), TelegramUI.kv("📅", "Valid until", valid_until, code=True), "⏳ Wait for 15 minutes to take effect."]), parse_mode="HTML")
+                    else:
+                        update.message.reply_text(TelegramUI.status_card("error", "Subscription update failed", f"User {uid} was not found in the users table."), parse_mode="HTML")
+            except Exception as e:
+                logger.error(e)
+                update.message.reply_text(TelegramUI.status_card("error", "Housekeeping update failed", str(e)), parse_mode="HTML")
             return START_ROUTES
 
     cmds = m0.renderForMenu(
@@ -3637,6 +3906,62 @@ def _shouldAvoidResponse(update):
     return False
 
 
+_command_application = None      # the dispatcher the menu commands were registered on (see isRegisteredCommand)
+_registered_commands = None
+
+
+def isRegisteredCommand(name):
+    """Has the bot registered ``/name`` (lower case, no slash)? Used to suggest only commands that exist."""
+    global _registered_commands
+    if _registered_commands is None:
+        names = set()
+        try:
+            for group in _command_application.handlers.values():
+                for handler in group:
+                    if isinstance(handler, CommandHandler):
+                        names.update(str(c).lower() for c in handler.command)
+        except Exception:
+            return False
+        _registered_commands = names
+    return str(name).lower() in _registered_commands
+
+
+def natural_language_handler(update: Update, context: CallbackContext) -> None:
+    """
+    Free text (not a /command): map it onto what PKScreener offers and answer with tappable commands.
+
+    Nothing is run from here: the user taps the suggested command, which goes through ``command_handler`` like any typed
+    command (entitlements and all). Text that cannot be mapped gets the normal help. A user in the middle of a multi-step
+    admin entry keeps going to ``help_command``, which owns that flow.
+    """
+    if _shouldAvoidResponse(update):
+        return
+    try:
+        message = update.effective_message
+        user = message.from_user
+        if user is None or user.id in user_states:
+            return help_command(update, context)
+        from pkscreener.classes import NaturalLanguageCommands as NL
+        free = []
+        try:
+            from pkscreener.classes import FreeScanOfTheDay
+            free = [(f"/{scan}", FreeScanOfTheDay.label(scan)) for scan in FreeScanOfTheDay.todays()]
+        except Exception:
+            pass
+        result = NL.interpret(message.text, is_valid=isRegisteredCommand, free_scans=free)
+        reply = NL.reply_html(result)
+    except Exception as e:
+        default_logger().debug(e, exc_info=True)
+        return help_command(update, context)
+    if not reply:
+        sendAnalytics("nl_unmatched", user.id)
+        message.reply_text("🤷 I couldn't match that to a scan. Here is what I can do - or tap a menu button:")
+        return help_command(update, context)
+    sendAnalytics(f"nl_{result.kind}", user.id)
+    message.reply_text(sanitiseTexts(reply), parse_mode="HTML", disable_web_page_preview=True)
+    return START_ROUTES
+
+
 def addCommandsForMenuItems(application):
     """
     Register all menu command handlers with the application.
@@ -3646,6 +3971,8 @@ def addCommandsForMenuItems(application):
     Args:
         application: Telegram application/dispatcher instance
     """
+    global _command_application, _registered_commands
+    _command_application, _registered_commands = application, None
     # Add commands for x_0, x_0_0 and f_0
     application.add_handler(CommandHandler("X_0", command_handler))
     application.add_handler(CommandHandler("X_0_0", command_handler))
@@ -3795,14 +4122,17 @@ def runpkscreenerbot(availability=True) -> None:
         dispatcher.add_handler(handler)
     for handler in conv_handler.states[START_ROUTES]:
         dispatcher.add_handler(handler)
-    # dispatcher.add_handler(CommandHandler("otp", otp))
-    # dispatcher.add_handler(CommandHandler("check", matchUTR))
-    dispatcher.add_handler(CommandHandler("help", help_command))
-    dispatcher.add_handler(
-        MessageHandler(Filters.text & ~Filters.command, help_command)
-    )
+    # Register commands and ConversationHandler
+    dispatcher.add_handler(CommandHandler("setplan", ownerSetPlan))
+    dispatcher.add_handler(CommandHandler("extendplan", ownerExtendPlan))
+    dispatcher.add_handler(CommandHandler("giveaway", ownerGiveawayPlan))
+    dispatcher.add_handler(CommandHandler("addalerts", ownerAddAlertScans))
     dispatcher.add_handler(CommandHandler("trigger_scans", manual_trigger))
     dispatcher.add_handler(CommandHandler("stop_trigger_scans", stop_trigger))
+    dispatcher.add_handler(CommandHandler("help", help_command))
+    dispatcher.add_handler(
+        MessageHandler(Filters.text & ~Filters.command, natural_language_handler)
+    )
     # application.add_handler(MessageHandler(filters.TEXT & filters.COMMAND, command_handler))
     # application.add_handler(MessageHandler(filters.COMMAND, command_handler))
     # Add ConversationHandler to application that will be used for handling updates

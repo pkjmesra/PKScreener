@@ -56,6 +56,10 @@ class CandlePatterns:
     def __init__(self):
         pass
 
+    @staticmethod
+    def hasAnyPattern(savedPattern, patterns):
+        return any(name in patterns for name in str(savedPattern).split(", "))
+
     def findCurrentSavedValue(self, screenDict, saveDict, key):
         existingScreen = screenDict.get(key)
         existingSave = saveDict.get(key)
@@ -66,16 +70,16 @@ class CandlePatterns:
     #@measure_time
     # Find candle-stick patterns
     # Arrange if statements with max priority from top to bottom
-    def findPattern(self, processedData, dict, saveDict,filterPattern=None):
-        data = processedData.head(4)
-        data = data[::-1] # Reverse the dataframe so that its the oldest date first
+    def findPattern(self, processedData, dict, saveDict,filterPattern=None, fullData=None):
+        # TA-Lib measures a candle against the ones before it (up to 14 for these patterns): the lookback period can be too short.
+        source = processedData if fullData is None else fullData
+        if source is None or len(source) == 0:
+            return False
+        data = source[::-1] # Reverse the dataframe so that its the oldest date first
         hasCandleStickPattern = False
         if "Pattern" not in saveDict.keys():
             saveDict["Pattern"] = ""
             dict["Pattern"] = ""
-        # Only 'doji' and 'inside' is internally implemented by pandas_ta_classic.
-        # Otherwise, for the rest of the candle patterns, they also need
-        # TA-Lib.
         check = pktalib.CDLDOJI(data["open"], data["high"], data["low"], data["close"])
         if check is not None and check.tail(1).item() != 0:
             dict["Pattern"] = self.findCurrentSavedValue(dict,saveDict,"Pattern")[0] + colorText.GREEN + f"Doji" + colorText.END 
@@ -181,7 +185,7 @@ class CandlePatterns:
                 dict["Pattern"] = (self.findCurrentSavedValue(dict,saveDict,"Pattern")[0] + 
                     colorText.GREEN + f"3 Inside Up" + colorText.END 
                 )
-                saveDict["Pattern"] = self.findCurrentSavedValue(dict,saveDict,"Pattern")[1] +  f"3 Outside Up"
+                saveDict["Pattern"] = self.findCurrentSavedValue(dict,saveDict,"Pattern")[1] +  f"3 Inside Up"
             else:
                 dict["Pattern"] = (self.findCurrentSavedValue(dict,saveDict,"Pattern")[0] + 
                     colorText.FAIL + f"3 Inside Down" + colorText.END 
@@ -263,7 +267,7 @@ class CandlePatterns:
                 )
                 saveDict["Pattern"] = self.findCurrentSavedValue(dict,saveDict,"Pattern")[1] +  f"Bullish Marubozu"
             else:
-                dict["Pattern"] = (
+                dict["Pattern"] = (self.findCurrentSavedValue(dict,saveDict,"Pattern")[0] + 
                     colorText.FAIL + f"Bearish Marubozu" + colorText.END 
                 )
                 saveDict["Pattern"] = self.findCurrentSavedValue(dict,saveDict,"Pattern")[1] +  f"Bearish Marubozu"
@@ -349,5 +353,5 @@ class CandlePatterns:
                 saveDict["Pattern"] = self.findCurrentSavedValue(dict,saveDict,"Pattern")[1] +  f"Bearish Engulfing"
             hasCandleStickPattern = True
         if hasCandleStickPattern:
-            return filterPattern in saveDict["Pattern"] if (filterPattern is not None and filterPattern != "No Filter") else hasCandleStickPattern
+            return filterPattern in saveDict["Pattern"].split(", ") if (filterPattern is not None and filterPattern != "No Filter") else hasCandleStickPattern
         return False

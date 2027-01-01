@@ -84,6 +84,8 @@ jobs:
           TURSO_TOKEN: ${{ secrets.TURSO_TOKEN }}
           TDU: ${{ secrets.TURSO_DATABASE_URL }}
           TAT: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+          PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
           MCU: ${{ secrets.MAIL_CLIENT_USERNAME }}
           MCAP: ${{ secrets.MAIL_CLIENT_APP_PWD }}
           MCL: ${{ secrets.MAIL_CLIENT_LABEL }}
@@ -117,6 +119,8 @@ jobs:
           TURSO_TOKEN='$TURSO_TOKEN'
           TDU='$TDU'
           TAT='$TAT'
+          PK_BACKUP_KEY='$PK_BACKUP_KEY'
+          PK_DB_PROVIDER='$PK_DB_PROVIDER'
           MCU='$MCU'
           MCAP='$MCAP'
           MCL='$MCL'

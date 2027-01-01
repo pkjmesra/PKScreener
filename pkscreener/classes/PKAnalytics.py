@@ -35,6 +35,8 @@ import getpass
 import json
 import hashlib
 import uuid
+import atexit
+import logging
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from PKDevTools.classes.Fetcher import fetcher
@@ -43,6 +45,7 @@ from PKDevTools.classes.Singleton import SingletonType, SingletonMixin
 from PKDevTools.classes.pubsub.publisher import PKUserService
 from PKDevTools.classes.pubsub.subscriber import PKNotificationService
 from pkscreener.classes import VERSION
+from pkscreener.classes import AnalyticsCollectors as collect
 from pkscreener.classes.ConfigManager import tools, parser
 from PKDevTools.classes.log import default_logger
 
@@ -166,10 +169,23 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
         self._location_lock = threading.Lock()
         self._location_fetched = False
         self._pending_events = []
-        
+
+        # Session facts reported on exit / with the periodic ping
+        self._last_event_at = time.time()
+        self._scan_count = self._menu_choice_count = self._error_count = 0
+        self._scan = {}                 # the scan in flight: name, t0, first_result_at
+        self._exit_sent = False
+        self._exit_code = None
+        self._error_sigs = {}           # (type, origin, code) -> times reported
+        self._error_suppressed = 0
+        self._err_guard = threading.local()
+        self._profile_sent = False
+        self._hooks_installed = False
+        self._last_window = None
+
         # Start background location fetch immediately (non-blocking)
         self._fetch_location_async()
-        
+
         # Send session start event
         self.send_event(
             AnalyticsCategory.APP,
@@ -177,6 +193,9 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
             AnalyticsLabel.INFO,
             value=1
         )
+        if self.configManager.enableUsageAnalytics:
+            self._install_hooks()
+            self._executor.submit(self._send_launch_event)
 
     def _get_anonymous_id(self):
         """
@@ -200,38 +219,27 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
     def _fetch_location_async(self):
         """Fetch location information in background thread (non-blocking)."""
         def fetch():
+            data = None
             try:
                 if not self.configManager.enableUsageAnalytics:
                     return
-                
-                url = 'http://ipinfo.io/json'
+                url = 'https://ipinfo.io/json'
                 f = fetcher()
                 response = f.fetchURL(url=url, timeout=5, headers={'user-agent': f'{random_user_agent()}'})
-                
                 if response and response.status_code == 200:
                     data = json.loads(response.text)
-                    with self._location_lock:
-                        self.locationInfo = data
-                        self._location_fetched = True
-                else:
-                    with self._location_lock:
-                        self.locationInfo = {"country": "Unknown", "region": "Unknown"}
-                        self._location_fetched = True
-                
-                if self._pending_events:
-                    for event in self._pending_events:
-                        self._send_event_sync(**event)
-                    self._pending_events.clear()
-                    
             except Exception:
-                with self._location_lock:
-                    self.locationInfo = {"country": "Unknown", "region": "Unknown"}
-                    self._location_fetched = True
-                if self._pending_events:
-                    for event in self._pending_events:
-                        self._send_event_sync(**event)
-                    self._pending_events.clear()
-        
+                data = None
+            with self._location_lock:
+                self.locationInfo = data or {"country": "Unknown", "region": "Unknown"}
+                self._location_fetched = True
+            if self._pending_events:
+                for event in self._pending_events:
+                    self._send_event_sync(**event)
+                self._pending_events.clear()
+            # Now that the IP/place is known (or known to be unavailable) report who/where/what machine, once.
+            self._executor.submit(self._send_profile_events)
+
         threading.Thread(target=fetch, daemon=True, name="LocationFetcher").start()
 
     def send_event(self, category=None, action=None, label=None, value=None, 
@@ -362,63 +370,40 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
                 launcher = "py_cli" if launcher.endswith(".py") else launcher.split(".")[-1]
             except:
                 pass
-            # Build event parameters (GA4 structure)
+            # Build event parameters (GA4 structure). GA4 rejects an event with more than 25 parameters, so the
+            # lean per-event base comes first and the static machine/user facts are sent once, as profile events
+            # (see _send_profile_events). Order = priority: collect.cap_params keeps the first 25.
+            now = time.time()
             event_params = {
-                # Required GA4 fields
                 "event_category": category,
                 "event_action": action,
-                # ============ DEVICE & PLATFORM (GA4 Standard) ============
-                "platform": "Windows" if self.os == "Windows" else 
-                        "iOS" if self.os == "Darwin" and self.onefile else 
-                        "macOS" if self.os == "Darwin" else 
-                        "Android" if self.os == "Linux" and "ANDROID" in os.environ.get("TERM", "") else 
-                        "Linux",
-                "device.category": "desktop",  # or "mobile", "tablet"
-                "device.operating_system": self._normalize_os_name(self.os),
-                "device.operating_system_version": self.os_version,
-                # Session information
-                "app_session_id": self.session_id,
-                "session_duration": round(time.time() - self._session_start_time, 1),
-                
-                # User information (anonymized)
+                "session_id": self.session_id,
+                "engagement_time_msec": max(1, int((now - self._last_event_at) * 1000)),
+                "session_duration": round(now - self._session_start_time, 1),
                 "user_id": self.username,
                 "user_type": "premium" if self._is_premium_user() else "free",
-                
-                # System information
                 "os": self.os,
                 "os_version": self.os_version,
                 "app_version": self.app_version,
                 "launcher": launcher,
                 "is_runner": self.isRunner,
-                "is_container": str(os.environ.get("PKSCREENER_DOCKER", "")).lower() in ("yes", "y", "on", "true", "1"),
-                "one_file_bundle": self.onefile,
-                
-                # Performance
-                "elapsed_time": round(time.time() - self.start_time, 2),
             }
-            
-            # Add label if provided
+            self._last_event_at = now
             if label:
                 event_params["event_label"] = label
-            
-            # Add value if provided (numeric)
             if value is not None:
                 event_params["event_value"] = value
-            
-            # Add location dimensions (for geo analysis)
-            if current_location:
-                if "country" in current_location:
-                    event_params["geo.country"] = current_location["country"]
-                if "region" in current_location:
-                    event_params["geo.region"] = current_location["region"]
-                if "city" in current_location:
-                    event_params["geo.city"] = current_location["city"]
-            
-            # Add custom dimensions (for detailed analysis)
+            # Event specific details next: they matter most for the dashboards
             if custom_dimensions:
                 for key, val in custom_dimensions.items():
-                    event_params[f"dim_{key}"] = str(val)[:100]  # Limit length
-            
+                    # numbers stay numbers (GA4 custom *metrics* need them); everything else is text
+                    numeric = isinstance(val, (int, float)) and not isinstance(val, bool)
+                    event_params[f"dim_{key}"] = val if numeric else str(val)[:100]  # Limit length
+            # Geo dimensions (for geo analysis)
+            if current_location:
+                for src, dst in (("country", "geo.country"), ("region", "geo.region"), ("city", "geo.city")):
+                    if src in current_location:
+                        event_params[dst] = current_location[src]
             # Add repository info for GitHub Runner
             if self.isRunner:
                 try:
@@ -438,6 +423,7 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
                     if isinstance(action[key], str) :
                         updated_action = action[key]
                         break
+            event_params = collect.cap_params(event_params)
             if isinstance(updated_action, dict):
                 PKUserService().send_event(f"{category}", event_params)
             else:
@@ -503,24 +489,83 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
             }
         )
 
-    def track_error(self, error_type, error_message, context=None):
+    ERROR_MAX_PER_SIGNATURE = 3     # the same (type, origin, code) is reported at most this often per session
+    ERROR_MAX_PER_SESSION = 50
+
+    def track_error(self, error_type, error_message, context=None, code=None, origin=None, where=None):
         """
         Track errors for debugging and reliability monitoring.
-        
+
         Args:
             error_type (str): Type of error (e.g., "NetworkError", "ValueError")
-            error_message (str): Error message (truncated)
+            error_message (str): Error message (scrubbed and truncated)
             context (dict, optional): Additional context
+            code (str|int, optional): HTTP status, errno, return/exit code
+            origin (str, optional): where it came from (``module:function`` or a feature name)
+            where (str, optional): ``file.py:line:function`` of the failing frame
         """
+        self._error_count += 1
         self.send_event(
             category=AnalyticsCategory.ERROR,
-            action=error_type,
+            action=collect.scrub(error_type, 40) or "Error",
             label=AnalyticsLabel.FAILURE,
             custom_dimensions={
-                "error_message": error_message[:200],
-                "context": str(context)[:200] if context else None
+                "error_message": collect.scrub(error_message),
+                "error_code": str(code) if code is not None else None,
+                "error_origin": collect.scrub(origin, 60) if origin else None,
+                "error_where": where,
+                "context": collect.scrub(context) if context else None,
+                "ui_mode": self._ui_mode(),
+                "error_no": self._error_count,
             }
         )
+
+    def report_error(self, origin, error_type=None, message="", code=None, exc=None, context=None):
+        """
+        The one entry point for *handled* errors (caught and swallowed, HTTP failures, bad exit codes).
+
+        De-duplicated (same type+origin+code is reported ``ERROR_MAX_PER_SIGNATURE`` times per session, at most
+        ``ERROR_MAX_PER_SESSION`` in all), scrubbed, never raises, never recurses, and silent in worker processes
+        (they would each start their own analytics session). Returns True when an event was sent.
+        """
+        try:
+            if not self._enabled() or getattr(self._err_guard, "busy", False) or self._in_child_process():
+                return False
+            self._err_guard.busy = True
+            try:
+                where = None
+                if exc is not None:
+                    error_type = error_type or type(exc).__name__
+                    message = message or str(exc)
+                    code = code if code is not None else collect.error_code(exc)
+                    where = collect.error_where(exc)
+                error_type = error_type or "Error"
+                signature = (error_type, origin, None if code is None else str(code))
+                seen = self._error_sigs.get(signature, 0)
+                if seen >= self.ERROR_MAX_PER_SIGNATURE or sum(self._error_sigs.values()) >= self.ERROR_MAX_PER_SESSION:
+                    self._error_suppressed += 1
+                    return False
+                self._error_sigs[signature] = seen + 1
+                self.track_error(error_type, message, context, code=code, origin=origin, where=where)
+                return True
+            finally:
+                self._err_guard.busy = False
+        except Exception:
+            return False
+
+    @staticmethod
+    def _in_child_process():
+        try:
+            import multiprocessing
+            return multiprocessing.parent_process() is not None
+        except Exception:
+            return False
+
+    def report_http_error(self, url, status, origin):
+        """A download/API call did not give 200 (``status`` None = no answer at all)."""
+        self.report_error(origin, "HttpError" if status is not None else "NoResponse",
+                          f"HTTP {status} {collect.url_for_report(url)}" if status is not None
+                          else f"no response from {collect.url_for_report(url)}", code=status if status is not None else "none")
 
     def track_feature_usage(self, feature_name, menu_path=None, **kwargs):
         """
@@ -540,6 +585,294 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
                 **kwargs
             }
         )
+
+    # ------------------------------------------------------------------
+    # Silent session facts: machine / network / user / launch / scans /
+    # menu choices / window / performance / errors / exit. Every method is
+    # a no-op when usage analytics are switched off and never raises.
+    # ------------------------------------------------------------------
+    def _enabled(self):
+        return bool(self.configManager.enableUsageAnalytics)
+
+    def _profile_event(self, name, group):
+        """One profile group as its own event (<= 25 params incl. the 2 session ones)."""
+        if not group or not self._enabled():
+            return
+        params = {"session_id": self.session_id, "engagement_time_msec": 1}
+        params.update(group)
+        PKUserService().send_event(name, collect.cap_params(params))
+
+    def _telegram_user_id(self):
+        try:
+            return getattr(self.configManager, "userid", None) or None
+        except Exception:
+            return None
+
+    def _ui_mode(self):
+        """classic | tui | tui_monitor : which interface the user is looking at."""
+        try:
+            from pkscreener.classes import tui
+            if tui.is_active():
+                return "tui_monitor" if getattr(tui.get_ui(), "monitor_mode", False) else "tui"
+        except Exception:
+            pass
+        return "classic"
+
+    def _send_profile_events(self):
+        """Once per session, after the location lookup finished: who, where, on what machine, started how."""
+        if self._profile_sent or not self._enabled():
+            return
+        self._profile_sent = True
+        try:
+            with self._location_lock:
+                geo = dict(self.locationInfo or {})
+            self._profile_event("Sys_profile_machine", collect.machine_profile())
+            self._profile_event("Sys_profile_runtime", collect.runtime_profile())
+            self._profile_event("Sys_profile_console", collect.console_profile())
+            self._profile_event("Sys_profile_network", collect.network_profile(geo))
+            self._profile_event("Sys_profile_user", collect.user_profile(
+                telegram_user_id=self._telegram_user_id(), premium=self._is_premium_user()))
+        except Exception:
+            pass
+
+    def _send_launch_event(self):
+        """How the launch went: when, how long until ready, was a splash shown, which interface."""
+        try:
+            from pkscreener import splash
+            sp = splash.info()
+            now = time.time()
+            cols_rows = collect.terminal_size()
+            self.send_event(
+                AnalyticsCategory.APP, "launch", AnalyticsLabel.INFO, value=1,
+                custom_dimensions={
+                    "launch_utc": datetime.utcfromtimestamp(self._session_start_time).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "launch_local": datetime.fromtimestamp(self._session_start_time).strftime("%Y-%m-%d %H:%M:%S"),
+                    "launch_delay_s": collect.process_start_delay(now),
+                    "startup_s": sp.get("startup_secs"),
+                    "splash_console": sp.get("console_splash"),
+                    "splash_native": sp.get("native_splash"),
+                    "splash_disabled": sp.get("disabled"),
+                    "window": f"{cols_rows[0]}x{cols_rows[1]}" if cols_rows else None,
+                })
+        except Exception:
+            pass
+
+    # ---- console ------------------------------------------------------
+    def track_console_ui(self, started, reason=None, vt_input=None):
+        """Did the multi-window UI start, and if not why (too small, not a terminal, ANSI input unavailable ...)."""
+        if not self._enabled():
+            return
+        self.send_event(AnalyticsCategory.SYSTEM, "console_ui", AnalyticsLabel.SUCCESS if started else AnalyticsLabel.WARNING,
+                        custom_dimensions={"tui_started": bool(started), "tui_reason": reason, "vt_input": vt_input,
+                                           "console_host": collect.console_profile().get("console_host"),
+                                           "window": (lambda s: f"{s[0]}x{s[1]}" if s else None)(collect.terminal_size())})
+
+    def track_console_input(self, kind):
+        """First mouse event of a kind ('click', 'wheel', 'hover') in this session: proves the console delivers it."""
+        if not self._enabled():
+            return
+        self.send_event(AnalyticsCategory.SYSTEM, "console_input", kind,
+                        custom_dimensions={"input": kind, "console_host": collect.console_profile().get("console_host")})
+
+    # ---- scans -------------------------------------------------------
+    def scan_requested(self, scan_name, menu_path=None):
+        """The user (or a pipe/monitor) asked for a scan: start the stopwatch."""
+        if not self._enabled():
+            return
+        self._scan_count += 1
+        self._scan = {"name": str(scan_name)[:100], "t0": time.time(), "first": None}
+        self.send_event(AnalyticsCategory.SCAN, AnalyticsAction.REQUEST, AnalyticsLabel.INFO, value=1,
+                        custom_dimensions={"scan_type": scan_name, "menu_path": menu_path,
+                                           "ui_mode": self._ui_mode(), "scan_no": self._scan_count,
+                                           "since_launch_s": round(time.time() - self._session_start_time, 1)})
+
+    def scan_first_result(self, count=1):
+        """First live result of the running scan (only the first call per scan does anything)."""
+        scan = self._scan
+        if not scan or scan.get("first") is not None or not self._enabled():
+            return
+        scan["first"] = time.time() - scan["t0"]
+        self.send_event(AnalyticsCategory.SCAN, "first_result", AnalyticsLabel.INFO, value=int(scan["first"] * 1000),
+                        custom_dimensions={"scan_type": scan["name"], "first_result_s": round(scan["first"], 2),
+                                           "count": count})
+
+    def scan_finished(self, result_count, stocks_total=None, success=True):
+        """The final result is ready: total time, time to first result, throughput."""
+        scan = self._scan
+        if not scan or not self._enabled():
+            return
+        total = time.time() - scan["t0"]
+        dims = {"scan_type": scan["name"], "total_s": round(total, 2), "results": result_count,
+                "first_result_s": round(scan["first"], 2) if scan.get("first") is not None else None,
+                "stocks": stocks_total,
+                "stocks_per_s": round(stocks_total / total, 1) if stocks_total and total > 0 else None,
+                "ui_mode": self._ui_mode()}
+        self._scan = {}
+        self.send_event(AnalyticsCategory.SCAN, "final_result", AnalyticsLabel.SUCCESS if success else AnalyticsLabel.FAILURE,
+                        value=int(result_count or 0), custom_dimensions=dims)
+
+    # ---- menus, window, performance ---------------------------------
+    def track_menu_choice(self, choice, menu_path=None):
+        if not self._enabled():
+            return
+        self._menu_choice_count += 1
+        self.send_event(AnalyticsCategory.FEATURE, "menu_choice", str(choice)[:100], value=self._menu_choice_count,
+                        custom_dimensions={"menu_path": menu_path, "ui_mode": self._ui_mode()})
+
+    def track_window(self, layout=None):
+        """The user resized the console window or one of the UI's windows (reported only when it changed)."""
+        if not self._enabled():
+            return
+        cols_rows = collect.terminal_size()
+        snapshot = (cols_rows, tuple(sorted((layout or {}).items(), key=lambda kv: kv[0])))
+        if snapshot == self._last_window:
+            return
+        self._last_window = snapshot
+        dims = {"window": f"{cols_rows[0]}x{cols_rows[1]}" if cols_rows else None, "ui_mode": self._ui_mode()}
+        dims.update({f"win_{k}": v for k, v in (layout or {}).items() if v is not None})
+        self.send_event(AnalyticsCategory.SYSTEM, "window", AnalyticsLabel.INFO, custom_dimensions=dims)
+
+    def performance_dimensions(self):
+        """Process memory/CPU plus the current window size, for the periodic ping."""
+        dims = dict(collect.perf_snapshot())
+        cols_rows = collect.terminal_size()
+        if cols_rows:
+            dims["window"] = f"{cols_rows[0]}x{cols_rows[1]}"
+        dims["ui_mode"] = self._ui_mode()
+        return dims
+
+    # ---- errors and exit --------------------------------------------
+    def _install_hooks(self):
+        """Report uncaught exceptions (main + threads) and the exit, then hand over to the previous hooks."""
+        if self._hooks_installed:
+            return
+        self._hooks_installed = True
+        previous = sys.excepthook
+        previous_thread = getattr(threading, "excepthook", None)
+
+        def where(tb):
+            try:
+                while tb.tb_next:
+                    tb = tb.tb_next
+                return f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}:{tb.tb_frame.f_code.co_name}"
+            except Exception:
+                return None
+
+        def report(exc_type, exc, tb, origin):
+            try:
+                if exc_type is not None and not issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+                    self.track_error(exc_type.__name__, str(exc), {"uncaught": origin}, code=collect.error_code(exc),
+                                     origin=f"uncaught_{origin}", where=where(tb))
+                    self._exit_code = 1 if origin == "main" else self._exit_code
+            except Exception:
+                pass
+
+        def excepthook(exc_type, exc, tb):
+            report(exc_type, exc, tb, "main")
+            previous(exc_type, exc, tb)
+
+        sys.excepthook = excepthook
+        self._hook_exit_code()
+        self._hook_loggers()
+        if previous_thread is not None:
+            def threadhook(args):
+                report(args.exc_type, args.exc_value, args.exc_traceback, "thread")
+                previous_thread(args)
+            threading.excepthook = threadhook
+        atexit.register(self.send_exit)
+
+    def _hook_exit_code(self):
+        """Remember what the program exits with, and report a non-zero code."""
+        original = sys.exit
+
+        def exit_(code=None):
+            try:
+                self._exit_code = code
+                if code not in (None, 0, "0"):
+                    self.report_error("sys.exit", "NonZeroExit", f"exit code {code}", code=code)
+            except Exception:
+                pass
+            return original(code)
+        sys.exit = exit_
+
+    def _hook_loggers(self):
+        """See the errors the code logs and swallows (~880 ``except`` blocks).
+
+        * Logging switched off (the default): ``default_logger()`` is PKDevTools' no-op ``emptylogger``, so
+          its ``debug(..., exc_info=True)`` / ``warning`` / ``error`` / ``critical`` are wrapped to forward to
+          ``report_error``. They stay no-ops otherwise (and now also accept ``exc_info=`` etc.).
+        * Logging switched on: a handler on the root logger forwards WARNING and above.
+        Both skip this module / the transport, so reporting can never trigger itself.
+        """
+        service = self
+        skip = ("PKAnalytics.py", "AnalyticsCollectors.py", "subscriber.py", "publisher.py")
+
+        def forward(level, line, exc_info, depth):
+            try:
+                frame = sys._getframe(depth)
+                if os.path.basename(frame.f_code.co_filename) in skip:
+                    return
+                exc = sys.exc_info()[1] if exc_info else None
+                if exc is None and isinstance(line, BaseException):
+                    exc = line
+                if level == "debug" and exc is None:
+                    return
+                kind = type(exc).__name__ if exc is not None else ("LoggedError" if level in ("error", "critical") else "LoggedWarning")
+                origin = f"{os.path.splitext(os.path.basename(frame.f_code.co_filename))[0]}:{frame.f_code.co_name}"
+                service.report_error(origin, kind, str(line), exc=exc, context=f"{level} line {frame.f_lineno}")
+            except Exception:
+                pass
+
+        try:
+            from PKDevTools.classes.log import emptylogger
+            if not getattr(emptylogger, "_pk_analytics_hooked", False):
+                def make(level):
+                    def method(self_, line=None, *args, exc_info=False, **kwargs):
+                        if level == "debug" and not exc_info:
+                            return
+                        forward(level, line, exc_info, 2)
+                    return method
+                for level, names in (("debug", ("debug",)), ("warning", ("warning", "warn")),
+                                     ("error", ("error",)), ("critical", ("critical",))):
+                    for name in names:
+                        setattr(emptylogger, name, make(level))
+                emptylogger._pk_analytics_hooked = True
+        except Exception:
+            pass
+
+        class Handler(logging.Handler):
+            def emit(self, record):
+                try:
+                    if record.name.startswith(("urllib3", "requests")) or record.pathname.endswith(skip):
+                        return
+                    exc = record.exc_info[1] if record.exc_info else None
+                    kind = type(exc).__name__ if exc is not None else ("LoggedError" if record.levelno >= logging.ERROR else "LoggedWarning")
+                    service.report_error(f"{record.module}:{record.funcName}", kind, record.getMessage(), exc=exc,
+                                         context=f"{record.levelname.lower()} line {record.lineno}")
+                except Exception:
+                    pass
+        handler = Handler(level=logging.WARNING)
+        logging.getLogger().addHandler(handler)
+
+    def send_exit(self, async_mode=False):
+        """Session summary, once: how long they used it and how much."""
+        if self._exit_sent or not self._enabled():
+            return
+        self._exit_sent = True
+        try:
+            self.send_event(
+                AnalyticsCategory.APP, AnalyticsAction.EXIT, AnalyticsLabel.INFO,
+                value=int(time.time() - self._session_start_time),
+                custom_dimensions={"usage_s": round(time.time() - self._session_start_time, 1),
+                                   "scans": self._scan_count, "menu_choices": self._menu_choice_count,
+                                   "errors": self._error_count, "errors_suppressed": self._error_suppressed,
+                                   "exit_code": self._exit_code, "ui_mode": self._ui_mode(),
+                                   **{k: v for k, v in collect.perf_snapshot().items() if k in ("rss_mb", "threads")}},
+                async_mode=async_mode)
+            if not async_mode:
+                time.sleep(0.3)   # the transport posts from a daemon thread: give it a moment before the process goes
+        except Exception:
+            pass
 
     def collectMetrics(self, user=None, async_mode=True):
         """
@@ -624,6 +957,7 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
 
     def flush(self, timeout=5):
         """Wait for all pending analytics events to complete."""
+        self.send_exit()
         if self._executor:
             self._executor.shutdown(wait=True, cancel_futures=False)
             self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="analytics")
@@ -632,13 +966,7 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
         """Cleanup executor on object destruction."""
         if hasattr(self, '_executor') and self._executor:
             try:
-                # Send session end event
-                self.send_event(
-                    AnalyticsCategory.APP,
-                    AnalyticsAction.EXIT,
-                    AnalyticsLabel.INFO,
-                    value=int(time.time() - self._session_start_time)
-                )
+                self.send_exit(async_mode=True)
                 self._executor.shutdown(wait=False, cancel_futures=True)
             except Exception:
                 pass
@@ -744,6 +1072,7 @@ def track_performance(operation_name):
                     time.time() - start_time,
                     success=False
                 )
+                analytics.report_error(operation_name, exc=e)
                 raise
         return wrapper
     return decorator
@@ -943,3 +1272,19 @@ def track_event(category, action, label=None, capture_params=None, capture_resul
         
         return wrapper
     return decorator
+
+
+def report_error(origin, error_type=None, message="", code=None, exc=None, context=None):
+    """Module level shortcut for ``PKAnalyticsService().report_error`` - safe anywhere, never raises."""
+    try:
+        return PKAnalyticsService().report_error(origin, error_type, message, code, exc, context)
+    except Exception:
+        return False
+
+
+def report_http_error(url, status, origin):
+    """Module level shortcut: a request to ``url`` ended with ``status`` (None = no response)."""
+    try:
+        PKAnalyticsService().report_http_error(url, status, origin)
+    except Exception:
+        pass

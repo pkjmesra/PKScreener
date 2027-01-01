@@ -245,10 +245,6 @@ class NotificationService:
             user: User ID to send to
             mediagroup: Whether to send as media group
         """
-        default_logger().debug(
-            f"Received message:{message}, caption:{caption}, "
-            f"for user: {user} with mediagroup:{mediagroup}"
-        )
         
         # Check if we should send
         if not self._should_send_message():
@@ -371,14 +367,6 @@ class NotificationService:
             )
             message = self.media_group_dict.get("CAPTION", "-").replace('&', 'n').replace("<", "*")[:1024]
             
-            default_logger().debug(
-                f"Received updated message:{message}, caption:{caption}, "
-                f"for user: {user} with mediagroup:True"
-            )
-        else:
-            default_logger().debug(
-                f"No ATTACHMENTS in media_group_dict: {self.media_group_dict.keys()}"
-            )
         
         # Cleanup files
         for f in file_paths:
@@ -442,24 +430,25 @@ class NotificationService:
                 str(scan_id) not in alert_user.scannerJobs):
                 
                 price = '40' if str(scan_id).upper().startswith('P') else '31'
+                from pkscreener.classes import TelegramUI
                 reply_markup = {
                     "inline_keyboard": [
                         [{"text": "Yes! Subscribe", "callback_data": f"SUB_{scan_id}"}]
                     ],
                 }
                 send_message(
-                    message=(
-                        f"🔴 <b>Please check your current alerts, balance and subscriptions "
-                        f"using /OTP before subscribing for alerts</b>.🔴 "
-                        f"If you are not already subscribed to this alert, would you like to "
-                        f"subscribe to this ({scan_id}) automated scan alert for a day during "
-                        f"market hours (NSE - IST timezone)? You will need to pay ₹ {price} "
-                        f"(One time) for automated alerts to {scan_id} all day on the day of "
-                        f"subscription. 🔴 If you say <b>Yes</b>, the corresponding charges "
-                        f"will be deducted from your alerts balance!🔴"
+                    message=TelegramUI.card(
+                        "Subscribe to scan alerts?", icon="🔔",
+                        lines=[
+                            TelegramUI.kv("🎯", "Scan", scan_id, code=True),
+                            TelegramUI.kv("💸", "1-day charge", f"₹ {price} (one-time)"),
+                            "⏰ Alerts run during NSE market hours (IST) for the day of subscription.",
+                            "⚠️ Check your current alerts &amp; balance with /OTP first.",
+                            "<i>Tapping Yes deducts the charge from your alerts balance.</i>",
+                        ],
                     ),
                     userID=user_id,
-                    reply_markup=reply_markup
+                    reply_markup=reply_markup,
                 )
             
             # Case 2: Already subscribed
@@ -561,10 +550,6 @@ def send_message_to_telegram_channel_impl(
     if media_group_dict is None:
         media_group_dict = {}
     
-    default_logger().debug(
-        f"Received message:{message}, caption:{caption}, "
-        f"for user: {user} with mediagroup:{mediagroup}"
-    )
     
     # Check if we should send
     should_send = True
@@ -575,6 +560,11 @@ def send_message_to_telegram_channel_impl(
     
     if user is None and user_passed_args is not None and user_passed_args.user is not None:
         user = user_passed_args.user
+    
+    if menu_choice_hierarchy and (photo_file_path is not None or document_file_path is not None or mediagroup):
+        # Record when this scan category's alert was actually dispatched (never raises).
+        from pkscreener.classes.AlertLog import AlertLog
+        AlertLog.mark_sent(menu_choice_hierarchy, recipient=user)
     
     if not mediagroup:
         # Track in test queue
@@ -661,16 +651,6 @@ def send_message_to_telegram_channel_impl(
             )
             message = media_group_dict.get("CAPTION", "-").replace('&', 'n').replace("<", "*")[:1024]
             
-            default_logger().debug(
-                f"Received updated message:{message}, caption:{caption}, "
-                f"for user: {user} with mediagroup:True"
-            )
-        else:
-            default_logger().debug(
-                f"No ATTACHMENTS in media_group_dict: {media_group_dict.keys()}\n"
-                f"Received updated message:{message}, caption:{caption}, "
-                f"for user: {user} with mediagroup:{mediagroup}"
-            )
         
         # Cleanup files
         for f in file_paths:
@@ -731,38 +711,34 @@ def handle_alert_subscriptions_impl(user, message):
             str(scan_id) not in alert_user.scannerJobs):
             
             price = '40' if str(scan_id).upper().startswith('P') else '31'
+            from pkscreener.classes import TelegramUI
             reply_markup = {
                 "inline_keyboard": [
                     [{"text": "Yes! Subscribe", "callback_data": f"SUB_{scan_id}"}]
                 ],
             }
             send_message(
-                message=(
-                    f"🔴 <b>Please check your current alerts, balance and subscriptions "
-                    f"using /OTP before subscribing for alerts</b>.🔴 "
-                    f"If you are not already subscribed to this alert, would you like to "
-                    f"subscribe to this ({scan_id}) automated scan alert for a day during "
-                    f"market hours (NSE - IST timezone)? You will need to pay ₹ {price} "
-                    f"(One time) for automated alerts to {scan_id} all day on the day of "
-                    f"subscription. 🔴 If you say <b>Yes</b>, the corresponding charges "
-                    f"will be deducted from your alerts balance!🔴"
-                ),
+                    message=TelegramUI.card(
+                        "Subscribe to scan alerts?", icon="🔔",
+                        lines=[
+                            TelegramUI.kv("🎯", "Scan", scan_id, code=True),
+                            TelegramUI.kv("💸", "1-day charge", f"₹ {price} (one-time)"),
+                            "⏰ Alerts run during NSE market hours (IST) for the day of subscription.",
+                            "⚠️ Check your current alerts &amp; balance with /OTP first.",
+                            "<i>Tapping Yes deducts the charge from your alerts balance.</i>",
+                        ],
+                    ),
                 userID=user_id,
-                reply_markup=reply_markup
+                reply_markup=reply_markup,
             )
         
         # Case 2: Already subscribed
         elif (alert_user is not None and 
               len(alert_user.scannerJobs) > 0 and 
               str(scan_id) in alert_user.scannerJobs):
-            
+            from pkscreener.classes import TelegramUI
             send_message(
-                message=(
-                    f"Thank you for subscribing to (<b>{scan_id}</b>) automated scan alert! "
-                    f"We truly hope you are enjoying the alerts! You will continue to receive "
-                    f"alerts for the duration of NSE Market hours for today. "
-                    f"For any feedback, drop a note to @ItsOnlyPK."
-                ),
+                message=TelegramUI.already_subscribed_card(str(scan_id)),
                 userID=user_id,
             )
             

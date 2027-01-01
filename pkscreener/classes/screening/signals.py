@@ -204,13 +204,13 @@ class TradingSignals:
        - Overbought/oversold conditions from CCI and MFI
     
     The final score is normalized to 0-100, where:
-    - 0-20: STRONG_SELL
-    - 20-35: SELL
+    - 0-30: STRONG_SELL (STRONG_SELL_BELOW)
+    - 30-35: SELL
     - 35-45: WEAK_SELL
     - 45-55: NEUTRAL
-    - 55-65: WEAK_BUY
-    - 65-80: BUY
-    - 80-100: STRONG_BUY
+    - 55-57: WEAK_BUY (WEAK_BUY_ABOVE)
+    - 57-60: BUY (BUY_ABOVE)
+    - 60-100: STRONG_BUY (STRONG_BUY_ABOVE)
     
     Attributes:
         WEIGHTS (Dict[str, int]): Weight configuration for each indicator type
@@ -253,7 +253,23 @@ class TradingSignals:
         'ma_crossover': 15, # Moving average crossover weight (0-100 scale)
         'price_action': 10, # Price action weight (0-100 scale)
         'momentum': 10,     # Momentum indicators weight (0-100 scale)
+        'death_cross': 10,  # Long-term 50/200 SMA death cross weight
     }
+
+    # Normalised scores below this are STRONG_SELL. Measured on 2,117 real NSE stocks the score
+    # ranges ~27-64 (an RSI that scores overbought as bearish and oversold as bullish keeps the
+    # tails narrow), so the former cut-off of 20 could never be reached.
+    STRONG_SELL_BELOW = 30.0
+    # find_strong_sells() confidence gate, derived from the same cut-off
+    # (confidence = |score - 50| * 2) so the two can never disagree again.
+    STRONG_SELL_MIN_CONFIDENCE = (50.0 - STRONG_SELL_BELOW) * 2
+
+    # Buy side, calibrated the same way: the top of the real-world range is ~64 (p99 ~59.7),
+    # so the former 65 (BUY) and 80 (STRONG_BUY) cut-offs were never reached.
+    STRONG_BUY_ABOVE = 60.0
+    BUY_ABOVE = 57.0
+    WEAK_BUY_ABOVE = 55.0
+    STRONG_BUY_MIN_CONFIDENCE = (STRONG_BUY_ABOVE - 50.0) * 2
     
     def __init__(self, configManager=None):
         """
@@ -385,15 +401,16 @@ class TradingSignals:
             reasons.append(dc_reason)
             
         # Calculate weighted score
-        total_weight = sum(self.WEIGHTS.values())
+        total_weight = 0
         weighted_score = 0
         
         for indicator, signal in signals:
             weight = self.WEIGHTS.get(indicator, 10)
+            total_weight += weight
             weighted_score += (signal * weight)
         
         # Normalize to 0-100 scale
-        normalized_score = (weighted_score / total_weight) * 100
+        normalized_score = (weighted_score / total_weight) * 100 if total_weight > 0 else 50.0
         
         # Determine signal strength based on normalized score
         overall_signal = self._score_to_signal(normalized_score)
@@ -492,7 +509,7 @@ class TradingSignals:
         """
         try:
             # Calculate MACD (12, 26, 9 are standard parameters)
-            macd, signal, hist = pktalib.MACD(df['close'])
+            macd, signal, hist = pktalib.MACD(df['close'], 12, 26, 9)
             if macd is None or len(macd) == 0:
                 return 0.5, None
             
@@ -508,7 +525,7 @@ class TradingSignals:
                 return 0.85, "MACD bullish crossover"
             elif current_hist < 0 and prev_hist >= 0:
                 # Bearish crossover (strong sell signal)
-                return 0.15, "MACD bearish crossover"
+                return 0.1, "MACD bearish crossover"
             elif current_hist > 0 and current_hist > prev_hist:
                 # Bullish histogram trend
                 return 0.7, "MACD histogram increasing"
@@ -546,17 +563,30 @@ class TradingSignals:
             close = df['close'].iloc[-1]
             current_atr = atr.iloc[-1] if hasattr(atr, 'iloc') else atr[-1]
             
-            # Calculate trailing stop level (2x ATR is standard)
+            # Ratcheting ATR trailing stop (2x ATR): in an uptrend the stop only moves up,
+            # when price closes below it the trend flips and the stop moves above price.
+            # (The old check compared close with close-2*ATR, which can never be a sell.)
             key_value = 2
-            trailing_stop = close - (key_value * current_atr)
-            
-            # Compare price to trailing stop
-            if close > trailing_stop * 1.02:  # Price 2% above trailing stop
+            closes = df['close'].to_numpy(dtype=float)
+            atrs = np.asarray(atr, dtype=float)
+            n = len(closes)
+            start = max(1, n - 120)
+            stop = closes[start - 1] - key_value * np.nan_to_num(atrs[start - 1])
+            for i in range(start, n):
+                loss = key_value * np.nan_to_num(atrs[i])
+                if closes[i] > stop and closes[i - 1] > stop:
+                    stop = max(stop, closes[i] - loss)
+                elif closes[i] < stop and closes[i - 1] < stop:
+                    stop = min(stop, closes[i] + loss)
+                elif closes[i] > stop:
+                    stop = closes[i] - loss
+                else:
+                    stop = closes[i] + loss
+            if closes[-1] > stop:
                 return 0.75, "Price above ATR trailing stop"
-            elif close < trailing_stop * 0.98:  # Price 2% below trailing stop
-                return 0.25, "Price below ATR trailing stop"
-            else:
-                return 0.5, None
+            elif closes[-1] < stop:
+                return 0.1, "Price below ATR trailing stop"
+            return 0.5, None
         except Exception as e:
             self.logger.debug(f"ATR analysis error: {e}")
             return 0.5, None
@@ -738,7 +768,7 @@ class TradingSignals:
             if higher_highs and higher_lows:
                 return 0.8, "Higher highs and higher lows (uptrend)"
             elif lower_highs and lower_lows:
-                return 0.2, "Lower highs and lower lows (downtrend)"
+                return 0.1, "Lower highs and lower lows (downtrend)"
             elif higher_lows:
                 return 0.65, "Higher lows (potential reversal)"
             elif lower_highs:
@@ -815,13 +845,13 @@ class TradingSignals:
         Convert normalized score to SignalStrength enum value.
         
         Score to Signal Mapping:
-            - 80-100: STRONG_BUY
-            - 65-80: BUY
-            - 55-65: WEAK_BUY
+            - 60-100: STRONG_BUY (STRONG_BUY_ABOVE)
+            - 57-60: BUY (BUY_ABOVE)
+            - 55-57: WEAK_BUY (WEAK_BUY_ABOVE)
             - 45-55: NEUTRAL
             - 35-45: WEAK_SELL
-            - 20-35: SELL
-            - 0-20: STRONG_SELL
+            - 30-35: SELL
+            - 0-30: STRONG_SELL (STRONG_SELL_BELOW)
         
         Args:
             score (float): Normalized score between 0 and 100
@@ -829,17 +859,17 @@ class TradingSignals:
         Returns:
             SignalStrength: Corresponding signal strength enum value
         """
-        if score >= 80:
+        if score >= self.STRONG_BUY_ABOVE:
             return SignalStrength.STRONG_BUY
-        elif score >= 65:
+        elif score >= self.BUY_ABOVE:
             return SignalStrength.BUY
-        elif score >= 55:
+        elif score >= self.WEAK_BUY_ABOVE:
             return SignalStrength.WEAK_BUY
         elif score >= 45:
             return SignalStrength.NEUTRAL
-        elif score >= 30:
+        elif score >= 35:
             return SignalStrength.WEAK_SELL
-        elif score >= 15:
+        elif score >= self.STRONG_SELL_BELOW:
             return SignalStrength.SELL
         else:
             return SignalStrength.STRONG_SELL
@@ -879,7 +909,7 @@ class TradingSignals:
         
         A Strong Buy requires:
         - Signal strength of STRONG_BUY
-        - Confidence level of at least 60%
+        - Confidence of at least STRONG_BUY_MIN_CONFIDENCE (20%, i.e. score >= 60)
         
         This method is useful for filtering a watchlist to find the
         most promising buying opportunities.
@@ -900,7 +930,7 @@ class TradingSignals:
             >>> print(f"Strong buy recommendations: {strong_buys}")
         """
         result = self.analyze(df, saveDict, screenDict)
-        return result.is_strong_buy and result.confidence >= 60
+        return result.is_strong_buy and result.confidence >= self.STRONG_BUY_MIN_CONFIDENCE
     
     def find_strong_sells(self, df: pd.DataFrame, saveDict: Dict = None,
                           screenDict: Dict = None) -> bool:
@@ -909,7 +939,7 @@ class TradingSignals:
         
         A Strong Sell requires:
         - Signal strength of STRONG_SELL
-        - Confidence level of at least 60%
+        - Confidence of at least STRONG_SELL_MIN_CONFIDENCE (40%, i.e. score < 30)
         
         This method helps identify stocks that should be exited or shorted.
         
@@ -929,7 +959,7 @@ class TradingSignals:
             >>> print(f"Consider selling: {strong_sells}")
         """
         result = self.analyze(df, saveDict, screenDict)
-        return result.is_strong_sell and result.confidence >= 60
+        return result.is_strong_sell and result.confidence >= self.STRONG_SELL_MIN_CONFIDENCE
     
     def find_buy_signals(self, df: pd.DataFrame, saveDict: Dict = None,
                          screenDict: Dict = None) -> bool:

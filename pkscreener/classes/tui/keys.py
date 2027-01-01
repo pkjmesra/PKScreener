@@ -90,6 +90,7 @@ class KeyReader:
         self._stream = stream or sys.stdin
         self._fd = None
         self._saved = None
+        self._win_mouse_down = False
 
     # ------------------------------------------------------------- lifecycle
     def open(self):
@@ -126,6 +127,8 @@ class KeyReader:
     def read_key(self, timeout=0.2):
         """Return a key name, or None on timeout / unknown key."""
         raw = self._read_raw(timeout)
+        if raw and (raw.startswith("MOUSE:") or raw in ("UP", "DOWN", "LEFT", "RIGHT", "HOME", "END", "PGUP", "PGDN", "DELETE", "MUP", "MDOWN", "MLEFT", "MRIGHT", "F1", "F2", "F3", "F4", "F5")):
+            return raw
         return decode_sequence(raw) if raw else None
 
     def _read_raw(self, timeout):
@@ -157,6 +160,12 @@ class KeyReader:
     def _read_raw_windows(self, timeout):  # pragma: no cover - windows only
         import msvcrt
         import time
+        try:
+            event = self._read_win32_console_event(timeout)
+            if event is not None:
+                return event
+        except Exception:
+            pass
         end = time.time() + timeout
         while time.time() < end:
             if msvcrt.kbhit():
@@ -164,6 +173,110 @@ class KeyReader:
             time.sleep(0.01)
         return ""
 
+    def _read_win32_console_event(self, timeout):  # pragma: no cover - windows only
+        """Read both KEY_EVENT and MOUSE_EVENT via ReadConsoleInputW (works in both Windows Terminal and legacy conhost.exe)."""
+        import ctypes
+        import time
+        from ctypes import wintypes
+
+        class _COORD(ctypes.Structure):
+            _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+
+        class _UCHAR(ctypes.Union):
+            _fields_ = [("UnicodeChar", wintypes.WCHAR), ("AsciiChar", ctypes.c_char)]
+
+        class _KEY_EVENT_RECORD(ctypes.Structure):
+            _fields_ = [
+                ("bKeyDown", wintypes.BOOL),
+                ("wRepeatCount", wintypes.WORD),
+                ("wVirtualKeyCode", wintypes.WORD),
+                ("wVirtualScanCode", wintypes.WORD),
+                ("uChar", _UCHAR),
+                ("dwControlKeyState", wintypes.DWORD),
+            ]
+
+        class _MOUSE_EVENT_RECORD(ctypes.Structure):
+            _fields_ = [
+                ("dwMousePosition", _COORD),
+                ("dwButtonState", wintypes.DWORD),
+                ("dwControlKeyState", wintypes.DWORD),
+                ("dwEventFlags", wintypes.DWORD),
+            ]
+
+        class _EVENT_UNION(ctypes.Union):
+            _fields_ = [("KeyEvent", _KEY_EVENT_RECORD), ("MouseEvent", _MOUSE_EVENT_RECORD)]
+
+        class _INPUT_RECORD(ctypes.Structure):
+            _fields_ = [("EventType", wintypes.WORD), ("Event", _EVENT_UNION)]
+
+        _VK_MAP = {
+            0x26: "UP", 0x28: "DOWN", 0x25: "LEFT", 0x27: "RIGHT",
+            0x24: "HOME", 0x23: "END", 0x21: "PGUP", 0x22: "PGDN",
+            0x2E: "DELETE", 0x70: "F1", 0x71: "F2", 0x72: "F3", 0x73: "F4", 0x74: "F5",
+        }
+        k32 = winconsole._kernel32()
+        k32.GetStdHandle.restype = ctypes.c_void_p
+        hin = k32.GetStdHandle(winconsole.STD_INPUT_HANDLE)
+        if not hin:
+            return None
+        end = time.time() + timeout
+        rec = _INPUT_RECORD()
+        count = wintypes.DWORD()
+        avail = wintypes.DWORD()
+        while time.time() < end:
+            if not k32.GetNumberOfConsoleInputEvents(hin, ctypes.byref(avail)) or avail.value == 0:
+                time.sleep(0.01)
+                continue
+            if not k32.ReadConsoleInputW(hin, ctypes.byref(rec), 1, ctypes.byref(count)) or count.value == 0:
+                return ""
+            if rec.EventType == 0x0002:  # MOUSE_EVENT (legacy conhost.exe)
+                me = rec.Event.MouseEvent
+                x, y = int(me.dwMousePosition.X) + 1, int(me.dwMousePosition.Y) + 1
+                flags = int(me.dwEventFlags)
+                btn = int(me.dwButtonState)
+                if flags & 0x0004:  # MOUSE_WHEELED
+                    delta = ctypes.c_short((btn >> 16) & 0xFFFF).value
+                    return f"MOUSE:{64 if delta > 0 else 65}:{x}:{y}:M"
+                if flags & 0x0008:  # MOUSE_HWHEELED
+                    delta = ctypes.c_short((btn >> 16) & 0xFFFF).value
+                    return f"MOUSE:{67 if delta > 0 else 66}:{x}:{y}:M"
+                if flags & 0x0001:  # MOUSE_MOVED
+                    b = 32 if (btn & 1) else 35
+                    return f"MOUSE:{b}:{x}:{y}:M"
+                if flags == 0:
+                    left_now = bool(btn & 1)
+                    if left_now and not self._win_mouse_down:
+                        self._win_mouse_down = True
+                        return f"MOUSE:0:{x}:{y}:M"
+                    if not left_now and self._win_mouse_down:
+                        self._win_mouse_down = False
+                        return f"MOUSE:0:{x}:{y}:m"
+                continue
+            if rec.EventType == 0x0001 and rec.Event.KeyEvent.bKeyDown:  # KEY_EVENT
+                ke = rec.Event.KeyEvent
+                ch = ke.uChar.UnicodeChar
+                if ch and ch != "\x00":
+                    if ch == "\x1b":
+                        seq = ch
+                        deadline = time.time() + 0.08
+                        while len(seq) < 32 and not sequence_complete(seq):
+                            if k32.GetNumberOfConsoleInputEvents(hin, ctypes.byref(avail)) and avail.value > 0:
+                                if k32.ReadConsoleInputW(hin, ctypes.byref(rec), 1, ctypes.byref(count)) and count.value > 0:
+                                    if rec.EventType == 0x0001 and rec.Event.KeyEvent.bKeyDown and rec.Event.KeyEvent.uChar.UnicodeChar not in ("", "\x00"):
+                                        seq += rec.Event.KeyEvent.uChar.UnicodeChar
+                                        deadline = time.time() + 0.08
+                            elif time.time() >= deadline:
+                                break
+                            else:
+                                time.sleep(0.002)
+                        return seq
+                    return ch
+                mapped = _VK_MAP.get(int(ke.wVirtualKeyCode))
+                if mapped:
+                    if mapped in ("UP", "DOWN", "LEFT", "RIGHT") and (int(ke.dwControlKeyState) & 0x001F):
+                        return "M" + mapped
+                    return mapped
+        return ""
 
 def sequence_complete(seq):
     """True once ``seq`` (starting with ESC) is a whole CSI/SS3/SGR-mouse sequence."""
@@ -178,7 +291,7 @@ def sequence_complete(seq):
     return seq[-1].isalpha() or seq[-1] in "~"  # CSI ends with a letter or '~' (SGR mouse: M / m)
 
 
-def windows_sequence(getch, kbhit, wait=0.03):
+def windows_sequence(getch, kbhit, wait=0.08):
     """
     Read one key from the Windows console. With ANSI input enabled arrows/mouse arrive as ESC
     sequences; without it ``msvcrt`` returns a ``\\x00``/``\\xe0`` prefix plus a scan code.

@@ -30,6 +30,7 @@ stock screening, backtesting, and result presentation.
 """
 
 # Keep module imports prior to classes
+import contextlib
 import os
 import random
 import warnings
@@ -121,6 +122,7 @@ from pkscreener.classes.PhaseTimer import phase_timer
 from concurrent.futures import Future, ThreadPoolExecutor
 from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
 from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+from pkscreener.classes.PKUserRegistration import PKUserRegistration
 from pkscreener.classes.AssetsManager import PKAssetsManager
 from pkscreener.classes.PKAnalytics import PKAnalyticsService
 
@@ -346,6 +348,124 @@ def getHistoricalDays(numStocks, testing):
         2 if testing else configManager.backtestPeriod
     )  # if numStocks <= 2000 else 120 # (5 if iterations < 5 else (100 if iterations > 100 else iterations))
 
+_loggedPassedArgs = []
+
+class _NoProgressBar:
+    """Stands in for an alive_bar with nothing to count."""
+    def __call__(self, *a, **k):
+        pass
+    def text(self, *a, **k):
+        pass
+
+def buildIntradayAnalysisOptions(indexOption, scanSeries=None, scanChoice=None):
+    """
+    Build the "-o" options string for an intraday analysis run chosen interactively.
+
+    Args:
+        indexOption: Index chosen after menu "C".
+        scanSeries (str): None for all scans, "X" for a scanner or "P" for a predefined scan.
+        scanChoice (str|int): Menu number of the scan within the chosen series.
+
+    Returns:
+        str: "C:<index>:" (all scans), "C:<index>:<scan>:" (X series) or the predefined
+        piped option of the P-series scan (it carries its own index), or None if invalid.
+    """
+    series = None if scanSeries is None else str(scanSeries).strip().upper()
+    if series is None:
+        return f"C:{indexOption}:"
+    choice = str(scanChoice).strip()
+    if not choice.isnumeric():
+        return None
+    if series == "X":
+        return f"C:{indexOption}:{int(choice)}:" if 0 < int(choice) <= MAX_SUPPORTED_MENU_OPTION else None
+    if series == "P":
+        from pkscreener.classes.MenuOptions import PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS
+        position = int(choice)
+        if 0 < position <= len(PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS):
+            return PREDEFINED_PIPED_MENU_ANALYSIS_OPTIONS[position - 1]
+    return None
+
+def _askFromList(title, choices, default=None, prompt="  [+] Select option: "):
+    """
+    Ask for one of ``choices`` [(key, label), ...] the way every other menu does.
+
+    In the multi-window UI the list is published to the Menu panel (up/down arrows + Enter, typing a
+    key still works). In the classic console it is printed as "key > label" lines.
+    """
+    if pktui.is_active():
+        from pkscreener.classes.tui.menu_model import MenuItem
+        pktui.get_ui().publish_menu(title, [MenuItem(str(k), str(v)) for k, v in choices], default=default)
+    else:
+        OutputControls().printOutput(colorText.FAIL + f"  [+] {title}" + colorText.END)
+        for key, label in choices:
+            OutputControls().printOutput(f"      {key} > {label}")
+    answer = str(OutputControls().takeUserInput(colorText.FAIL + prompt, defaultInput=default) or default or "").strip()
+    OutputControls().printOutput(colorText.END, end="")
+    return answer
+
+def promptAnalysisDate():
+    """Pick the trading day (IST) to analyse with the arrow keys. Returns "YYYY-MM-DD" or None (latest session).
+
+    Typed entry remains only as the --analysisdate command-line option and as the fallback when
+    there is no interactive terminal to read arrow keys from.
+    """
+    from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
+    from pkscreener.classes import tui
+    if not tui.is_active() and not (sys.stdin is not None and sys.stdin.isatty()):
+        return None  # non-interactive: analyse the latest session (or the --analysisdate given)
+    from pkscreener.classes.tui.date_picker import prompt_analysis_date
+    try:
+        picked = prompt_analysis_date()
+        OutputControls().printOutput(colorText.END)
+        return PKMarketOpenCloseAnalyser.normalizeAnalysisDate(picked) if picked else None
+    except ValueError as e:
+        OutputControls().printOutput(colorText.FAIL + f"  [+] {e}" + colorText.END)
+        return None
+
+
+def promptIntradayAnalysisScope(indexOption):
+    """
+    Interactively ask whether intraday analysis should run for all scans or one scan.
+
+    Returns:
+        str: options string for the analysis run, or None if the user backed out.
+    """
+    back = ("0", "Back")
+    for _ in range(3):
+        scope = _askFromList("Intraday Analysis: run it for", [("1", "All scans"), ("2", "A specific scan (X: or P: series)"), back], default="1")
+        if scope == "0":
+            return None
+        if scope == "1":
+            return buildIntradayAnalysisOptions(indexOption)
+        if scope == "2":
+            break
+    else:
+        return None
+    for _ in range(3):
+        series = _askFromList("Scan series", [("X", "X: Scanners"), ("P", "P: Predefined piped scanners"), back], default="X").upper()
+        if series == "0":
+            return None
+        if series not in ("X", "P"):
+            continue
+        if series == "X":
+            # The regular X scan menu for this index: published for arrow-key selection in the TUI.
+            m2.renderForMenu(selectedMenu=m1.find(str(indexOption)), skip=[], asList=False)
+            choice = OutputControls().takeUserInput(colorText.FAIL + "  [+] Select scan: ")
+            OutputControls().printOutput(colorText.END, end="")
+        else:
+            choice = _askFromList(
+                "Predefined scan",
+                [(key, level2_P_MenuDict[key].strip()) for key in PREDEFINED_SCAN_MENU_KEYS] + [back],
+                default="1", prompt="  [+] Select scan: ",
+            )
+        if str(choice).strip() == "0":
+            return None
+        options = buildIntradayAnalysisOptions(indexOption, series, choice)
+        if options is not None:
+            return options
+        OutputControls().printOutput(colorText.FAIL + "  [+] Invalid scan option. Try again." + colorText.END)
+    return None
+
 def getScannerMenuChoices(testBuild=False, downloadOnly=False, startupoptions=None, menuOption=None, indexOption=None, executeOption=None, defaultAnswer=None, user=None):
     """
     Get and process scanner menu choices from the user.
@@ -382,6 +502,17 @@ def getScannerMenuChoices(testBuild=False, downloadOnly=False, startupoptions=No
                 indexOption=indexOption,
                 executeOption=executeOption,
             )
+            if (menuOption == "C" and executeOption is None and indexOption is not None
+                    and str(indexOption).isnumeric()
+                    and userPassedArgs is not None and userPassedArgs.options is None):
+                # Interactive only: launch-time options (-o C:...) keep the existing behaviour.
+                analysisOptions = promptIntradayAnalysisScope(indexOption)
+                if analysisOptions is not None:
+                    userPassedArgs.analysisdate = promptAnalysisDate()
+                    # Not run from inside this main(): the CLI loop runs it right after main() returns,
+                    # exactly as it runs a launch-time "-o C:..." (see _run_queued_piped_scan).
+                    userPassedArgs.pending_intraday = analysisOptions
+                return menuOption, None, None, selectedChoice
             indexOption, executeOption = initPostLevel1Execution(
                 indexOption=indexOption, executeOption=executeOption
             )
@@ -609,12 +740,30 @@ def showSendConfigInfo(defaultAnswer=None, user=None):
     Returns:
         None
     """
-    configData = configManager.showConfigFile(defaultAnswer=('Y' if user is not None else defaultAnswer))
+    with pktui.report("Y · Your configuration"):   # full-width Final Results window (no-op without the multi-window UI)
+        configData = configManager.showConfigFile(defaultAnswer=('Y' if user is not None else defaultAnswer))
     if user is not None:
         for dumpCard in TelegramUI.pre_dump_cards("Your configuration", "⚙️", ImageUtility.PKImageTools.removeAllColorStyles(configData)):
             sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)
     if defaultAnswer is None:
         input("Press any key to continue...")
+
+def offerWalkthrough():
+    """Help menu: let the user choose a walkthrough again; it then behaves as on the very first launch."""
+    answer = _askFromList(
+        "Would you like a walkthrough of how to use the app?",
+        [("Y", "Yes, walk me through it again"), ("N", "No, thanks")], default="N",
+    ).upper()
+    if answer != "Y":
+        return False
+    from pkscreener.classes.tui import walkthrough
+    if pktui.restart_walkthrough():
+        OutputControls().printOutput(f"{colorText.GREEN}  [+] Tips will guide you step by step from the main menu.{colorText.END}")
+    else:                       # classic console: the same guidance as plain text
+        walkthrough.Walkthrough().restart()
+        for line in walkthrough.quick_start_lines():
+            OutputControls().printOutput(line)
+    return True
 
 def showSendHelpInfo(defaultAnswer=None, user=None):
     """
@@ -627,10 +776,13 @@ def showSendHelpInfo(defaultAnswer=None, user=None):
     Returns:
         None
     """
-    helpData = ConsoleUtility.PKConsoleTools.showDevInfo(defaultAnswer=('Y' if user is not None else defaultAnswer))
+    with pktui.report("H · Help / About PKScreener"):
+        helpData = ConsoleUtility.PKConsoleTools.showDevInfo(defaultAnswer=('Y' if user is not None else defaultAnswer))
     if user is not None:
         for dumpCard in TelegramUI.pre_dump_cards("About PKScreener", "ℹ️", ImageUtility.PKImageTools.removeAllColorStyles(helpData)):
             sendMessageToTelegramChannel(message=dumpCard, user=user, message_is_html=True)
+    if defaultAnswer is None and user is None:
+        offerWalkthrough()
     if defaultAnswer is None:
         input("Press any key to continue...")
 
@@ -762,7 +914,7 @@ def initPostLevel0Execution(menuOption=None, indexOption=None, executeOption=Non
         if (str(indexOption).isnumeric() and int(indexOption) > 1 and str(executeOption).isnumeric() and int(str(executeOption)) <= MAX_SUPPORTED_MENU_OPTION) or \
             str(indexOption).upper() in ["S", "E", "W"]:
             ensureMenusLoaded(menuOption,indexOption,executeOption)
-            if not PKPremiumHandler.hasPremium(m1.find(str(indexOption).upper())):
+            if not PKPremiumHandler.hasPremium(m1.find(str(indexOption).upper()), scanId=_resolveEntitlementScanId(menuOption, indexOption, executeOption)):
                 PKAnalyticsService().send_event(f"non_premium_user_{menuOption}_{indexOption}_{executeOption}")
                 return None, None
         if indexOption == "" or indexOption is None:
@@ -867,7 +1019,7 @@ def initPostLevel1Execution(indexOption, executeOption=None, skip=[], retrial=Fa
                 ) or "9"
                 OutputControls().printOutput(colorText.END, end="")
             ensureMenusLoaded("X",indexOption,executeOption)
-            if not PKPremiumHandler.hasPremium(m2.find(str(executeOption))):
+            if not PKPremiumHandler.hasPremium(m2.find(str(executeOption)), scanId=_resolveEntitlementScanId(selectedChoice.get("0", "X"), indexOption, executeOption)):
                 PKAnalyticsService().send_event(f"non_premium_user_X_{indexOption}_{executeOption}")
                 return None, None
             if executeOption == "":
@@ -1096,7 +1248,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     configManager.setConfig(ConfigManager.parser,default=True,showFileCreatedText=False)
     if not runCleanUp and userPassedArgs is not None and not userPassedArgs.systemlaunched:
         cleanupLocalResults()
-    if userPassedArgs.log:
+    if userPassedArgs.log and not _loggedPassedArgs:
+        _loggedPassedArgs.append(True)      # once per process: main() runs once per scan of a chain
         default_logger().debug(f"User Passed args: {userPassedArgs}")
     screenResults, saveResults = PKScanRunner.initDataframes()
     options, menuOption, indexOption, executeOption = getTopLevelMenuChoices(
@@ -1105,8 +1258,10 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     # Print Level 1 menu options
     selectedMenu = initExecution(menuOption=menuOption)
     menuOption = selectedMenu.menuKey
-    if menuOption in ["F", "M", "S", "B", "G", "C", "P", "D"] or selectedMenu.isPremium:
-        ensureMenusLoaded(menuOption,indexOption,executeOption)
+    if menuOption in ["F", "M", "S", "B", "G", "C", "D"] or (
+        menuOption == "P" and not PKUserRegistration.isTrialMode()
+    ) or (selectedMenu.isPremium and menuOption != "P"):
+        ensureMenusLoaded(menuOption, indexOption, executeOption)
         if not PKPremiumHandler.hasPremium(selectedMenu):
             PKAnalyticsService().send_event(f"non_premium_user_{menuOption}_{indexOption}_{executeOption}")
             PKAnalyticsService().send_event("app_exit")
@@ -1410,7 +1565,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
     
     if str(indexOption).isnumeric() and int(indexOption) > 1 and executeOption <= MAX_SUPPORTED_MENU_OPTION:
         ensureMenusLoaded(menuOption,indexOption,executeOption)
-        if not PKPremiumHandler.hasPremium(m2.find(str(executeOption).upper())):
+        if not PKPremiumHandler.hasPremium(m2.find(str(executeOption).upper()), scanId=_resolveEntitlementScanId(menuOption, indexOption, executeOption)):
             PKAnalyticsService().send_event(f"non_premium_user_{menuOption}_{indexOption}_{executeOption}")
             PKAnalyticsService().send_event("app_exit")
             sys.exit(0)
@@ -1542,14 +1697,17 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                             return None, None
                         listStockCodes = stockDictPrimary.keys()
                     loadedStockData = True
-                    show_saved_diff_results = True
-                    
-                if str(menuOption).upper() == "C":
+                    show_saved_diff_results = True                    
+                isIntradayAnalysisRun = (
+                    str(menuOption).upper() == "C"
+                    or (userPassedArgs is not None and userPassedArgs.runintradayanalysis and str(menuOption).upper() == "X")
+                )
+                if isIntradayAnalysisRun:
                     stockDictPrimary,endOfdayCandles = PKMarketOpenCloseAnalyser.getStockDataForSimulation()
                     if stockDictPrimary is None or endOfdayCandles is None or len(stockDictPrimary) < 1 or len(endOfdayCandles) < 1:
                         OutputControls().printOutput(f"Cannot proceed! Stock data is unavailable. Please check the error logs/messages !")
                         return None, None
-                    if indexOption > 0:
+                    if str(menuOption).upper() == "C" and indexOption > 0:
                         listStockCodes = sorted(list(filter(None,list(set(stockDictPrimary.keys())))))
                 if str(indexOption) not in ["S"]:
                     listStockCodes = prepareStocksForScreening(testing, downloadOnly, listStockCodes, indexOption)
@@ -1618,8 +1776,8 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         bar, spinner = Utility.tools.getProgressbarStyle()
         # Lets begin from y days ago, evaluate from that date if the selected strategy had yielded any result
         # and then keep coming to the next day (x-1) until we get to today (actualHistoricalDuration = 0)
-        OutputControls().printOutput(f"{colorText.GREEN}  [+] Adding stocks to the queue...{colorText.END}")
-        with alive_bar(actualHistoricalDuration, bar=bar, spinner=spinner) as progressbar:
+        with (alive_bar(actualHistoricalDuration, bar=bar, spinner=spinner) if actualHistoricalDuration > 0
+              else contextlib.nullcontext(_NoProgressBar())) as progressbar:   # a plain scan has no days to step through: no empty '0 in 0.0s' bar
             while actualHistoricalDuration >= 0:
                 daysInPast = PKScanRunner.getBacktestDaysForScan(userPassedArgs, backtestPeriod, menuOption, actualHistoricalDuration)
                 try:
@@ -1646,6 +1804,7 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                 PKAnalyticsService().send_event(f"{menuOption}_{indexOption}_{executeOption}")
                 if len(runOptionName) > 0:
                     PKAnalyticsService().send_event(runOptionName)
+                    PKAnalyticsService().scan_requested(runOptionName, menuChoiceHierarchy)
                 if menuOption in ["F"]:
                     if "^NSEI" in listStockCodes:
                         listStockCodes.remove("^NSEI")
@@ -1666,10 +1825,30 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
         if not keyboardInterruptEventFired:
             if not downloadOnly:
                 global tasks_queue, results_queue, consumers, logging_queue
+                if str(menuOption).upper() == "C" and not (userPassedArgs is not None and userPassedArgs.runintradayanalysis) and consumers is not None:
+                    PKScanRunner.terminateAllWorkers(
+                        userPassedArgs=userPassedArgs,
+                        consumers=consumers,
+                        tasks_queue=tasks_queue,
+                        testing=testing,
+                    )
+                    tasks_queue = None
+                    results_queue = None
+                    consumers = None
                 scanDictPrimary, scanDictSecondary = _syncWorkersWithMonitorData(stockDictPrimary, stockDictSecondary)
                 with phase_timer("scan"):
                   screenResults, saveResults, backtest_df, tasks_queue, results_queue, consumers,logging_queue = PKScanRunner.runScanWithParams(userPassedArgs,keyboardInterruptEvent,screenCounter,screenResultsCounter,scanDictPrimary,scanDictSecondary,testing, backtestPeriod, menuOption,executeOption, samplingDuration, items,screenResults, saveResults, backtest_df,scanningCb=runScanners,tasks_queue=tasks_queue, results_queue=results_queue, consumers=consumers,logging_queue=logging_queue)
-                if userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
+                if str(menuOption).upper() == "C" and not (userPassedArgs is not None and userPassedArgs.runintradayanalysis) and consumers is not None:
+                    PKScanRunner.terminateAllWorkers(
+                        userPassedArgs=userPassedArgs,
+                        consumers=consumers,
+                        tasks_queue=tasks_queue,
+                        testing=testing,
+                    )
+                    tasks_queue = None
+                    results_queue = None
+                    consumers = None
+                elif userPassedArgs is not None and not userPassedArgs.testalloptions and (userPassedArgs.monitor is None and "|" not in userPassedArgs.options and not str(userPassedArgs.options).upper().startswith("C")):
                     tasks_queue = None
                     results_queue = None
                     consumers = None
@@ -1686,7 +1865,12 @@ def main(userArgs=None, optionalFinalOutcome_df=None):
                         # Nothing to analyse: still undo the morning simulation on the daily pkl.
                         PKMarketOpenCloseAnalyser.restoreRealDailyCache()
                     if saveResults is not None and not saveResults.empty:
-                        saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(stockDictPrimary,endOfdayCandles,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
+                        # Use the time this scan's alert was actually generated (alert log), not the ini time.
+                        scanCandles, scanDaily, usedAlertTime = PKMarketOpenCloseAnalyser.simulationForScan(
+                            runOptionName, listStockCodes, (stockDictPrimary, endOfdayCandles))
+                        if usedAlertTime is not None:
+                            default_logger().info(f"Intraday analysis for {runOptionName} uses recorded alert time {usedAlertTime}")
+                        saveResults, screenResults = PKMarketOpenCloseAnalyser.runOpenCloseAnalysis(scanCandles,scanDaily,screenResults, saveResults,runOptionName=runOptionName,filteredListOfStocks=listStockCodes)
             # scan done: Final Results gets the tables (only after the LAST step of a piped scan)
             pktui.begin_final(defer=_moreScansFollowInPipe(saveResults))
             if downloadOnly and menuOption in ["X"]:
@@ -2017,7 +2201,7 @@ def analysisFinalResults(screenResults, saveResults, optionalFinalOutcome_df, ru
         analysis_df = screenResults.copy()
     else:
         analysis_df = pd.DataFrame()
-    index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","EoDLTP","LTP@Alert","AlertTime","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
+    index_columns = ["Stock","%Chng","volume","Pattern","MA-Signal","Trend(22Prds)","Trend","LTP","EoDLTP","LTP@Alert","AlertTime","Outcome","HighWorked","EoDWorked","SqrOff","SqrOffLTP","SqrOffDiff","EoDDiff","DayHighTime","DayHigh","DayHighDiff"]
     final_index_columns = []
     firstScanKey = userPassedArgs.options.split(">|")[0]
     # Options may be typed in lower case (e.g. "c:12:9:"); every other module upper-cases them.
@@ -2279,7 +2463,7 @@ def loadDatabaseOrFetch(downloadOnly, listStockCodes, menuOption, indexOption):
         tuple: (stockDictPrimary, stockDictSecondary)
     """
     global stockDictPrimary,stockDictSecondary, configManager, defaultAnswer, userPassedArgs, loadedStockData, loadedDataSignature
-    if menuOption not in ["C"]:
+    if menuOption not in ["C"] and not (userPassedArgs is not None and userPassedArgs.runintradayanalysis):
         with phase_timer("loadStockData"):
             stockDictPrimary = AssetsManager.PKAssetsManager.loadStockData(
                     stockDictPrimary,
@@ -2428,6 +2612,8 @@ def addOrRunPipedMenus():
         enableTelegramMode = f" --telegram" if userPassedArgs is not None and userPassedArgs.telegram else ""
         backtestParam = f" --backtestdaysago {userPassedArgs.backtestdaysago}" if userPassedArgs.backtestdaysago else ""
         runIntradayAnalysisParam = f" --runintradayanalysis" if shouldRunIntradayAnalysis else ""
+        if shouldRunIntradayAnalysis and getattr(userPassedArgs, "analysisdate", None):
+            runIntradayAnalysisParam += f" --analysisdate {userPassedArgs.analysisdate}"
         stockListParam = f" --stocklist {userPassedArgs.stocklist}" if userPassedArgs.stocklist else ""
         slicewindowParam = f" --slicewindow {userPassedArgs.slicewindow}" if userPassedArgs.slicewindow else ""
         fnameParam = f" --fname {resultsContentsEncoded}" if resultsContentsEncoded else ""
@@ -3304,20 +3490,9 @@ def _formatTelegramScanCaption(saveResultsTrimmed, caption, elapsed_text):
         caption_df,
         headers="keys",
         tablefmt=colorText.No_Pad_GridFormat,
-        maxcolwidths=[None, None, 4, 3],
+        maxcolwidths=TelegramUI.telegram_table_widths(caption_df, showindex=True),
     ).encode("utf-8").decode(STD_ENCODING)
-    caption_results = caption_results.replace(
-        "-K-----S-----C-----R", "-K-----S----C---R"
-    ).replace("%  ", "% ").replace(
-        "=K=====S=====C=====R", "=K=====S====C===R"
-    ).replace("Vol  |", "Vol|").replace("Hgh  |", "Hgh|").replace(
-        "EoD  |", "EoD|"
-    ).replace("x  ", "x")
-    caption_results = ImageUtility.PKImageTools.removeAllColorStyles(
-        caption_results.replace("-E-----N-----E-----R", "-E-----N----E---R").replace(
-            "=E=====N=====E=====R", "=E=====N====E===R"
-        )
-    )
+    caption_results = ImageUtility.PKImageTools.removeAllColorStyles(caption_results).strip()
     final_caption = TelegramUI.scan_caption(caption, elapsed_text, caption_results)
     return caption, final_caption
 
@@ -3379,6 +3554,14 @@ def _futureResult(future, default):
         default_logger().debug(f"post-scan task result unavailable: {exc}", exc_info=True)
         return default
 
+
+def _skipNewsOutlook():
+    """No per-scan news outlook for intraday analysis (C:) and market monitor (-m) runs."""
+    args = userPassedArgs
+    if args is None:
+        return False
+    options = str(args.options or "").upper()
+    return bool(args.runintradayanalysis or args.monitor is not None or options.startswith("C:") or "|C:" in options)
 
 def _collectNewsOutlooks(saveResults):
     """Fetch recent-news outlooks for the scan results (network bound)."""
@@ -3566,6 +3749,13 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         else None
     )
     screenResults, saveResults = findPipedScannerOptionFromStdScanOptions(screenResults, saveResults, menuOption)
+    try:
+        from pkscreener.classes.AlertLog import AlertLog
+        AlertLog.mark_generated(
+            menuChoiceHierarchy, category=PKScanRunner.getFormattedChoices(userPassedArgs, selectedChoice),
+            results=saveResults if saveResults is not None and len(saveResults) > 0 else screenResults)
+    except Exception as e:  # pragma: no cover - alert logging must never break scanning
+        default_logger().debug(e, exc_info=True)
     
     if userPassedArgs.stocklist is not None and saved_screen_results is not None and show_saved_diff_results:
         diff_from_prev_scan = pd.concat([saved_screen_results, screenResults])
@@ -3662,6 +3852,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
         "result_count": final_count,
         "duration": round(time.time() - start_time, 2)
     })
+    PKAnalyticsService().scan_finished(final_count)
     pngName = f'PKS_{"IA_" if userPassedArgs is not None and userPassedArgs.runintradayanalysis else ""}{runOptionName}_{PKDateUtilities.currentDateTime().strftime("%d-%m-%y_%H.%M.%S")}'
     pngExtension = ".png"
     eligible = is_token_telegram_configured()
@@ -3729,6 +3920,7 @@ def printNotifySaveScreenedResults(screenResults, saveResults, selectedChoice, m
     news_future = None
     if (
         not testing
+        and not _skipNewsOutlook()
         and screenResults is not None
         and not screenResults.empty
     ):
@@ -4323,6 +4515,7 @@ def runScanners(menuOption, items, tasks_queue, results_queue, numStocks, backte
                 backtest_df = processResults(menuOption, backtestPeriod, result, lstscreen, lstsave, result_df)
                 if len(lstscreen) > _before and menuOption in ["X", "F", "B", "G", "C"]:
                     pktui.jit_result(lstscreen[-1], len(lstscreen))  # live, one-by-one results window
+                    PKAnalyticsService().scan_first_result(len(lstscreen))   # time to the first live result (once per scan)
                 progressbar()
                 progressbar.text(
                     colorText.GREEN
@@ -4888,6 +5081,17 @@ def userReportName(userMenuOptions):
     choices = f"{choices}{'_i' if userPassedArgs.intraday else ''}"
     return choices
 
+def _resolveEntitlementScanId(menuOption, indexOption, executeOption):
+    import re
+    progress = getattr(userPassedArgs, "progressstatus", None) if userPassedArgs is not None else None
+    if progress:
+        m = re.search(r"(P_1_\d+_\d+)", str(progress))
+        if m:
+            return m.group(1)
+    if menuOption and indexOption is not None and executeOption is not None:
+        return f"{str(menuOption).upper()}_{indexOption}_{executeOption}"
+    return None
+    
 def cleanupLocalResults():
     """
     Clean up local non-essential system generated data files.

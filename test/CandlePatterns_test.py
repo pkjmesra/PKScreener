@@ -240,7 +240,7 @@ def test_findPattern_3_inside_up(candle_patterns):
         cdl_obj.return_value = df.tail(1).squeeze()
         assert candle_patterns.findPattern(df, dict, saveDict) is True
     assert dict["Pattern"] == "\033[32m3 Inside Up\033[0m"
-    assert saveDict["Pattern"] == "3 Outside Up"
+    assert saveDict["Pattern"] == "3 Inside Up"
 
 
 def test_findPattern_3_inside_down(candle_patterns):
@@ -445,3 +445,57 @@ def test_findPattern_bearish_engulfing(candle_patterns):
         assert candle_patterns.findPattern(df, dict, saveDict) is True
     assert dict["Pattern"] == "\033[31mBearish Engulfing\033[0m"
     assert saveDict["Pattern"] == "Bearish Engulfing"
+
+
+@pytest.mark.parametrize("last, pattern", [
+    ((110.0, 111.0, 109.0, 110.02), "Doji"),
+    ((110.0, 114.0, 110.0, 114.0), "Bullish Marubozu"),
+    ((105.0, 105.6, 101.0, 105.5), "Hammer"),
+])
+def test_findPattern_on_prices(candle_patterns, last, pattern):
+    # Not mocked: TA-Lib needs the earlier candles to tell what is a doji, a long body or a long shadow.
+    close = [130.0 - i for i in range(21)]
+    rows = [(c + 1, c + 1.5, c - 0.5, c) for c in close] + [last]
+    df = pd.DataFrame(rows, columns=["open", "high", "low", "close"])[::-1]  # latest first
+    saveDict = {}
+    assert candle_patterns.findPattern(df, {}, saveDict) is True
+    assert pattern in saveDict["Pattern"].split(", ")
+
+
+def test_findPattern_uses_full_history():
+    close = [130.0 - i for i in range(21)]
+    rows = [(c + 1, c + 1.5, c - 0.5, c) for c in close] + [(105.0, 105.6, 101.0, 105.5)]
+    df = pd.DataFrame(rows, columns=["open", "high", "low", "close"])[::-1]
+    saveDict = {}
+    CandlePatterns().findPattern(df.head(5), {}, saveDict, fullData=df)
+    assert "Hammer" in saveDict["Pattern"].split(", ")
+
+
+def test_reversal_is_found_after_another_pattern():
+    # A full-bodied engulfing candle is a marubozu too, and that one is listed first.
+    rows = [(100.0, 101.0, 99.0, 99.8)] * 20 + [(100.0, 100.5, 99.0, 99.5), (99.0, 104.0, 99.0, 104.0)]
+    df = pd.DataFrame(rows, columns=["open", "high", "low", "close"])[::-1]
+    saveDict = {}
+    CandlePatterns().findPattern(df, {}, saveDict)
+    names = saveDict["Pattern"].split(", ")
+    assert names[0] == "Bullish Marubozu" and "Bullish Engulfing" in names
+    assert CandlePatterns.hasAnyPattern(saveDict["Pattern"], CandlePatterns.reversalPatternsBullish)
+    assert not CandlePatterns.hasAnyPattern(saveDict["Pattern"], CandlePatterns.reversalPatternsBearish)
+
+
+def test_bearish_marubozu_keeps_the_patterns_before_it():
+    rows = [(100.0, 100.5, 99.5, 100.1)] * 20 + [(104.0, 104.0, 99.0, 99.0)]
+    df = pd.DataFrame(rows, columns=["open", "high", "low", "close"])[::-1]
+    screenDict, saveDict = {"Pattern": "NR4"}, {"Pattern": "NR4"}
+    CandlePatterns().findPattern(df, screenDict, saveDict)
+    assert "Bearish Marubozu" in saveDict["Pattern"].split(", ")
+    assert screenDict["Pattern"].startswith("NR4, ")
+
+
+def test_hammer_filter_does_not_accept_an_inverted_hammer():
+    close = [130.0 - i for i in range(21)]
+    rows = [(c + 1, c + 1.5, c - 0.5, c) for c in close] + [(108.0, 112.0, 107.95, 108.5)]
+    df = pd.DataFrame(rows, columns=["open", "high", "low", "close"])[::-1]
+    saveDict = {}
+    assert CandlePatterns().findPattern(df, {}, saveDict, "Inverted Hammer")
+    assert not CandlePatterns().findPattern(df, {}, {}, "Hammer")

@@ -919,7 +919,7 @@ class ScreeningStatistics:
             df_src (pd.DataFrame): OHLCV DataFrame with columns:
                 - 'open', 'high', 'low', 'close', 'volume'
                 - Must also have 'ATRTrailingStop' column pre-calculated
-                - Data should be sorted newest first (descending index)
+                - Data should be sorted oldest first (ascending index)
                 
             ema_period (int): Period for Exponential Moving Average
                 - Default: 200 (long-term trend filter)
@@ -1051,7 +1051,7 @@ class ScreeningStatistics:
         
         Missing sell signals:
         - Check if price is actually crossing below ATR stop
-        - Verify DataFrame is sorted newest first
+        - Verify DataFrame is sorted oldest first
         - Check fallback implementation (VectorBT may not be available)
         
         Slow performance:
@@ -1066,7 +1066,7 @@ class ScreeningStatistics:
         1. VectorBT is preferred but not required
         2. Fallback implementation works in all cases but may be less accurate
         3. ATRTrailingStop must be pre-calculated before calling this method
-        4. DataFrame should be sorted newest first (index descending)
+        4. DataFrame should be sorted oldest first (index ascending)
         5. For best results, use at least 100 bars of daily data
         """
         if self.configManager.strictMode:
@@ -1156,6 +1156,10 @@ class ScreeningStatistics:
                 except Exception as ex:
                     if self.default_logger:
                         self.default_logger.debug(f"Error recovering from missing dependencies: {ex}", exc_info=True)
+            except Exception as e:
+                vectorbt_available = False
+                if self.default_logger:
+                    self.default_logger.debug(f"VectorBT import failed, falling back to pandas: {e}")
             
             if vectorbt_available:
                 # if self.default_logger:
@@ -1634,7 +1638,7 @@ class ScreeningStatistics:
             df_src (pd.DataFrame): OHLCV DataFrame with columns:
                 - 'open', 'high', 'low', 'close', 'volume'
                 - Must also have 'ATRTrailingStop' column pre-calculated
-                - Data should be sorted newest first (descending index)
+                - Data should be sorted oldest first (ascending index)
                 
             ema_period (int): Period for Exponential Moving Average
                 - Default: 200 (long-term trend filter)
@@ -1766,7 +1770,7 @@ class ScreeningStatistics:
         
         Missing sell signals:
         - Check if price is actually crossing below ATR stop
-        - Verify DataFrame is sorted newest first
+        - Verify DataFrame is sorted oldest first
         - Check fallback implementation (VectorBT may not be available)
         
         Slow performance:
@@ -1781,7 +1785,7 @@ class ScreeningStatistics:
         1. VectorBT is preferred but not required
         2. Fallback implementation works in all cases but may be less accurate
         3. ATRTrailingStop must be pre-calculated before calling this method
-        4. DataFrame should be sorted newest first (index descending)
+        4. DataFrame should be sorted oldest first (index ascending)
         5. For best results, use at least 100 bars of daily data
         """
         # Create a copy to avoid modifying the original DataFrame
@@ -1891,7 +1895,10 @@ class ScreeningStatistics:
                 except Exception as ex:
                     if self.default_logger:
                         self.default_logger.debug(f"Error recovering from missing dependencies: {ex}", exc_info=True)
-            
+            except Exception as e:
+                vectorbt_available = False
+                if self.default_logger:
+                    self.default_logger.debug(f"VectorBT import failed, falling back to pandas: {e}")
             if vectorbt_available:
                 # if self.default_logger:
                 #     self.default_logger.debug(f"Processing {len(df)} rows with VectorBT")
@@ -3644,6 +3651,7 @@ class ScreeningStatistics:
         data = df.copy()
         data = data.fillna(0)
         data = data.replace([np.inf, -np.inf], 0)
+        data = data[::-1]  # Reverse the dataframe so that its the oldest date first
         atr1 = pktalib.ATR(data["high"],data["low"],data["close"], atr_period1)
         atr2 = pktalib.ATR(data["high"],data["low"],data["close"], atr_period2)
         # on the day before the breakout, ATR(14) < 0.8 × ATR(50).
@@ -3804,8 +3812,7 @@ class ScreeningStatistics:
                 self.default_logger.debug(f"ATR calculation failed: {e}")
             return False, {}
         
-        # Reverse back to newest first for signal detection
-        data = data[::-1]
+        # data stays oldest first: the crossovers below compare a row with the one before it, and the last row is the latest.
         
         # # =========================================================================
         # # LEVEL 3: DIRECT PRICE VS STOP ANALYSIS (Pre-signal check)
@@ -6332,10 +6339,13 @@ class ScreeningStatistics:
     
     # Relative volatality measure
     def findRVM(self, df=None,screenDict={}, saveDict={}):
-        if df is None or len(df) == 0 or len(df) < 144:
+        if df is None or len(df) < 145:
+            return 0
+        data = df[["high", "low", "close"]].dropna()[::-1]  # Reverse the dataframe so that its the oldest date first
+        if len(data) < 145:  # ATR(144) needs one more candle
             return 0
         # RVM over the lookback period of 15 periods
-        rvm = pktalib.RVM(df["high"],df["low"],df["close"],15)
+        rvm = pktalib.RVM(data["high"],data["low"],data["close"],15)
         screenDict["RVM(15)"] = rvm
         saveDict["RVM(15)"] = rvm
         return rvm
@@ -6392,7 +6402,7 @@ class ScreeningStatistics:
         try:
             from pkscreener.classes.screening.signals import TradingSignals
             signals = TradingSignals(self.configManager)
-            return signals.find_strong_buys(df, saveDict, screenDict)
+            return signals.find_strong_buys(df[::-1], saveDict, screenDict)  # oldest date first
         except Exception as e:
             if self.default_logger:
                 self.default_logger.debug(f"findStrongBuySignals error: {e}")
@@ -6416,7 +6426,7 @@ class ScreeningStatistics:
         try:
             from pkscreener.classes.screening.signals import TradingSignals
             signals = TradingSignals(self.configManager)
-            return signals.find_strong_sells(df, saveDict, screenDict)
+            return signals.find_strong_sells(df[::-1], saveDict, screenDict)  # oldest date first
         except Exception as e:
             if self.default_logger:
                 self.default_logger.debug(f"findStrongSellSignals error: {e}")
@@ -6469,7 +6479,7 @@ class ScreeningStatistics:
         try:
             from pkscreener.classes.screening.signals import TradingSignals
             signals = TradingSignals(self.configManager)
-            return signals.find_buy_signals(df, saveDict, screenDict)
+            return signals.find_buy_signals(df[::-1], saveDict, screenDict)  # oldest date first
         except Exception as e:
             if self.default_logger:
                 self.default_logger.debug(f"findAllBuySignals error: {e}")
@@ -6493,7 +6503,7 @@ class ScreeningStatistics:
         try:
             from pkscreener.classes.screening.signals import TradingSignals
             signals = TradingSignals(self.configManager)
-            return signals.find_sell_signals(df, saveDict, screenDict)
+            return signals.find_sell_signals(df[::-1], saveDict, screenDict)  # oldest date first
         except Exception as e:
             if self.default_logger:
                 self.default_logger.debug(f"findAllSellSignals error: {e}")
@@ -7311,6 +7321,7 @@ class ScreeningStatistics:
         assert isinstance(df, pd.DataFrame)
         data = df.copy()
         data = data[::-1]  # Reverse the dataframe so that its the oldest date first for technical indicator calculations
+        data = data.rename(columns=str.lower)
         # Discard rows with dates later than the calculated cutoff
         if recentDaysToDiscard > 0:
             cutoff_date_str = PKDateUtilities.nthPastTradingDateStringFromFutureDate(recentDaysToDiscard)
@@ -7393,12 +7404,6 @@ class ScreeningStatistics:
         # Need at least 20 rows for SMA20 calculation
         if len(data) < 20:
             return False
-        # Ensure data is sorted with oldest date first for SMA calculation
-        if not data.empty and hasattr(data.index, 'sort_values'):
-            try:
-                data = data.sort_index(ascending=True)
-            except:
-                pass
         data = data[::-1]  # Reverse the dataframe so that its the oldest date first
         data["SMA20"] = pktalib.SMA(data["close"], 20)
         data["SMA20V"] = pktalib.SMA(data["volume"], 20)
@@ -8613,7 +8618,7 @@ class ScreeningStatistics:
                     "volume": "volume",
                 }
             )
-            ichi = pktalib.ichimoku(df_ichi, 9, 26, 52, 26)
+            ichi = pktalib.ichimoku(df_ichi, 9, 26, 52)
             if ichi is None:
                 return False
             df_new = pd.concat([df_new, ichi], axis=1)
@@ -8646,8 +8651,9 @@ class ScreeningStatistics:
             if fk > 20 and recent["RSI"].iloc[0] > 50:
                 # condition of crossing the StochRSI main signal line from bottom to top
                 if (
-                    data["FASTD"].iloc[100] < data["FASTK"].iloc[100]
-                    and data["FASTD"].iloc[101] > data["FASTK"].iloc[101]
+                    len(data) >= 2
+                    and data["FASTD"].iloc[0] < data["FASTK"].iloc[0]
+                    and data["FASTD"].iloc[1] >= data["FASTK"].iloc[1]
                 ):
                     # close > 50 period SMA/EMA and 200 period SMA/EMA
                     if (
@@ -8752,7 +8758,8 @@ class ScreeningStatistics:
             # STEP 2: DETECT LOCAL PEAKS AND TROUGHS
             # =========================================================================
             percentageFromTop /= 100
-            data_reset = data.reset_index(drop=False)
+            # Reverse to chronological (oldest-first) so peak1/trough1 are earliest and peak4/trough3 are latest
+            data_reset = data[::-1].reset_index(drop=False)
             
             if 'index' in data_reset.columns:
                 data_reset.rename(columns={"index": "Date"}, inplace=True)
@@ -8771,11 +8778,11 @@ class ScreeningStatistics:
             data_reset["tops"] = 0
             data_reset["bots"] = 0
             
-            for idx in top_indices[:8]:
+            for idx in top_indices[-8:]:
                 if idx < len(data_reset):
                     data_reset.loc[idx, "tops"] = data_reset.loc[idx, "high"]
             
-            for idx in bot_indices[:8]:
+            for idx in bot_indices[-8:]:
                 if idx < len(data_reset):
                     data_reset.loc[idx, "bots"] = data_reset.loc[idx, "low"]
             
@@ -8797,7 +8804,7 @@ class ScreeningStatistics:
             for idx, val in troughs_found:
                 all_points.append((idx, val, 'trough'))
             
-            all_points.sort(key=lambda x: x[0], reverse=True)
+            all_points.sort(key=lambda x: x[0])
             
             sequence = []
             last_was_peak = None
@@ -8819,17 +8826,17 @@ class ScreeningStatistics:
             if len(peaks_in_sequence) < 4 or len(troughs_in_sequence) < 3:
                 return False
             
-            recent_peaks = peaks_in_sequence[:4]
-            recent_troughs = troughs_in_sequence[:3]
+            recent_peaks = peaks_in_sequence[-4:]
+            recent_troughs = troughs_in_sequence[-3:]
             
-            peak4_idx, peak4_val, _ = recent_peaks[0] if len(recent_peaks) >= 1 else (0, 0, 'peak')
-            peak3_idx, peak3_val, _ = recent_peaks[1] if len(recent_peaks) >= 2 else (0, 0, 'peak')
-            peak2_idx, peak2_val, _ = recent_peaks[2] if len(recent_peaks) >= 3 else (0, 0, 'peak')
-            peak1_idx, peak1_val, _ = recent_peaks[3] if len(recent_peaks) >= 4 else (0, 0, 'peak')
+            peak1_idx, peak1_val, _ = recent_peaks[0] if len(recent_peaks) >= 1 else (0, 0, 'peak')
+            peak2_idx, peak2_val, _ = recent_peaks[1] if len(recent_peaks) >= 2 else (0, 0, 'peak')
+            peak3_idx, peak3_val, _ = recent_peaks[2] if len(recent_peaks) >= 3 else (0, 0, 'peak')
+            peak4_idx, peak4_val, _ = recent_peaks[3] if len(recent_peaks) >= 4 else (0, 0, 'peak')
             
-            trough3_idx, trough3_val, _ = recent_troughs[0] if len(recent_troughs) >= 1 else (0, 0, 'trough')
+            trough1_idx, trough1_val, _ = recent_troughs[0] if len(recent_troughs) >= 1 else (0, 0, 'trough')
             trough2_idx, trough2_val, _ = recent_troughs[1] if len(recent_troughs) >= 2 else (0, 0, 'trough')
-            trough1_idx, trough1_val, _ = recent_troughs[2] if len(recent_troughs) >= 3 else (0, 0, 'trough')
+            trough3_idx, trough3_val, _ = recent_troughs[2] if len(recent_troughs) >= 3 else (0, 0, 'trough')
             
             if any(v == 0 for v in [peak1_val, peak2_val, peak3_val, peak4_val, 
                                     trough1_val, trough2_val, trough3_val]):
@@ -8844,9 +8851,9 @@ class ScreeningStatistics:
             # =========================================================================
             # STEP 4: PROXIMITY TO ALL-TIME HIGH
             # =========================================================================
-            all_time_high = peak1_val
-            current_price = data_reset["close"].iloc[0] if len(data_reset) > 0 else 0
-            
+            all_time_high = max(peak1_val, peak2_val, peak3_val, peak4_val)
+            current_price = data["close"].iloc[0] if len(data) > 0 else 0
+
             max_distance_allowed = 20
             if hasattr(self, 'configManager') and self.configManager:
                 max_distance_allowed = getattr(self.configManager, 'vcpRangePercentageFromTop', 20)
@@ -8923,7 +8930,8 @@ class ScreeningStatistics:
             if enable_filters:
                 try:
                     # Calculate RVM(15) - FIXED to handle Series return
-                    rvm_result = pktalib.RVM(data["high"], data["low"], data["close"], 15)
+                    reversedData = data[::-1]  # Reverse the dataframe so that its the oldest date first
+                    rvm_result = pktalib.RVM(reversedData["high"], reversedData["low"], reversedData["close"], 15)
                     
                     # Extract scalar value from Series if needed
                     if isinstance(rvm_result, pd.Series):
@@ -9143,24 +9151,21 @@ class ScreeningStatistics:
         from scipy.signal import argrelextrema
         import numpy as np
         
-        highs = data['high'].values
-        lows = data['low'].values
-        closes = data['close'].values
+        # Last 90 days in chronological (oldest-first) order for swing & pullback detection
+        recent_90 = data.head(90)[::-1].reset_index(drop=True)
+        highs_90 = recent_90['high'].values
+        lows_90 = recent_90['low'].values
         
         # Find local maxima (peaks) over 10-day window
         window = 10
-        peak_indices = argrelextrema(highs, np.greater_equal, order=window)[0]
-        trough_indices = argrelextrema(lows, np.less_equal, order=window)[0]
-        
-        # Filter to last 90 days only
-        peak_indices = [i for i in peak_indices if i < 90]
-        trough_indices = [i for i in trough_indices if i < 90]
+        peak_indices = argrelextrema(highs_90, np.greater_equal, order=window)[0]
+        trough_indices = argrelextrema(lows_90, np.less_equal, order=window)[0]
         
         if len(peak_indices) < 3:
             return False
         
-        # Get most recent 4 peaks
-        peaks = [(idx, highs[idx]) for idx in peak_indices[-4:]]
+        # Get most recent 4 peaks in chronological (oldest -> newest) order
+        peaks = [(idx, highs_90[idx]) for idx in peak_indices[-4:]]
         
         # Measure pullback percentages between peaks
         pullbacks = []
@@ -9172,7 +9177,7 @@ class ScreeningStatistics:
             start_idx = peaks[i-1][0]
             end_idx = peaks[i][0]
             if start_idx < end_idx:
-                lowest_in_between = min(lows[start_idx:end_idx+1])
+                lowest_in_between = min(lows_90[start_idx:end_idx+1])
                 pullback_pct = ((prev_peak_price - lowest_in_between) / prev_peak_price) * 100
                 pullbacks.append(pullback_pct)
         
@@ -9209,17 +9214,18 @@ class ScreeningStatistics:
         
         # Get average volume on up days vs down days in recent pullback
         last_peak_idx = peaks[-1][0]
-        if last_peak_idx + 10 < len(data):
+        if len(recent_90) >= 10:
             # Check volume in last pullback
             pullback_start = peaks[-2][0] if len(peaks) >= 2 else 0
             pullback_end = last_peak_idx
             
             if pullback_start < pullback_end:
-                pullback_volumes = data['volume'].iloc[pullback_start:pullback_end+1]
+                pullback_volumes = recent_90['volume'].iloc[pullback_start:pullback_end+1]
                 avg_pullback_volume = pullback_volumes.mean()
                 
                 # Get average volume on up days in last 10 days
-                up_day_volumes = data['volume'].iloc[:10][data['close'].iloc[:10] > data['close'].shift(1).iloc[:10]]
+                last_10 = recent_90.tail(10)
+                up_day_volumes = last_10['volume'][last_10['close'] > last_10['close'].shift(1)]
                 avg_up_volume = up_day_volumes.mean() if len(up_day_volumes) > 0 else avg_pullback_volume
                 
                 if avg_pullback_volume and avg_up_volume:
@@ -9237,16 +9243,17 @@ class ScreeningStatistics:
         # =========================================================
         # PART 6: PRICE POSITION (near recent high, not extended)
         # =========================================================
-        recent_high = max(highs[:20])  # Highest in last 20 days
+        recent_high = float(data['high'].iloc[:20].max())  # Highest in last 20 days
         price_position = (current_price / recent_high) * 100 if recent_high > 0 else 0
         
         # Price should be within 10% of recent high (not extended)
         is_near_high = price_position > 90
         
         # Price should be above key moving averages
-        sma_50 = pktalib.SMA(data['close'], timeperiod=50).tail(1).iloc[0]
-        sma_150 = pktalib.SMA(data['close'], timeperiod=150).tail(1).iloc[0]
-        sma_200 = pktalib.SMA(data['close'], timeperiod=200).tail(1).iloc[0]
+        oldestFirst = data['close'][::-1]  # Reverse so that its the oldest date first
+        sma_50 = pktalib.SMA(oldestFirst, timeperiod=50).tail(1).iloc[0]
+        sma_150 = pktalib.SMA(oldestFirst, timeperiod=150).tail(1).iloc[0]
+        sma_200 = pktalib.SMA(oldestFirst, timeperiod=200).tail(1).iloc[0]
         
         above_key_ma = current_price > sma_50 > sma_150 > sma_200
         

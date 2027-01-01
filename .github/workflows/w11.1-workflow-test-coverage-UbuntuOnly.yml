@@ -84,14 +84,9 @@ jobs:
               sudo find /tmp/ -name "*.py" -exec rm -rf {} \;
               find . -name ".coverage.*" -exec rm -rf {} \;
             DEP_BUILD: |
-              cd .github/dependencies/
-              pwd
-              sudo dpkg -i ta-lib_0.6.4_amd64.deb
-              cd /home/runner/work/PKScreener/PKScreener/
               python3 -m pip install --upgrade pip
               pip3 install -r requirements.txt
               pip3 install -r requirements-dev.txt
-              pip3 install ta-lib==0.6.4
               pip3 install .
               # note: the following also installs "coverage"
               python3 -m pip install coveralls
@@ -185,6 +180,8 @@ jobs:
           TURSO_TOKEN: ${{ secrets.TURSO_TOKEN }}
           TDU: ${{ secrets.TDU }}
           TAT: ${{ secrets.TAT }}
+          PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+          PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
           MCU: ${{ secrets.MCU }}
           MCAP: ${{ secrets.MCAP }}
           MCL: ${{ secrets.MCL }}
@@ -218,6 +215,7 @@ jobs:
           TURSO_TOKEN='$TURSO_TOKEN'
           TDU='$TDU'
           TAT='$TAT'
+          PK_BACKUP_KEY='$PK_BACKUP_KEY'
           MCU='$MCU'
           MCAP='$MCAP'
           MCL='$MCL'

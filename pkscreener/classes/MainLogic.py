@@ -440,11 +440,11 @@ def handle_mdilf_menus(
     launcher = _get_launcher()
     
     if menuOption == "M":
-        _handle_monitor_menu(launcher)
+        _handle_monitor_menu(launcher, userPassedArgs)
         return (True, listStockCodes, None, None)
     
     elif menuOption == "D":
-        result = _handle_download_menu(launcher, m0, m1, m2, configManager, fetcher)
+        result = _handle_download_menu(launcher, m0, m1, m2, configManager, fetcher, userPassedArgs)
         return (result, listStockCodes, None, None)
     
     elif menuOption == "L":
@@ -490,8 +490,17 @@ def _get_launcher() -> str:
     return launcher
 
 
-def _handle_monitor_menu(launcher: str):
+def _handle_monitor_menu(launcher: str, userPassedArgs=None):
     """Handle Monitor menu"""
+    from pkscreener.classes import tui
+    if tui.queue_monitor(userPassedArgs):
+        # Multi-window UI: the CLI loop runs the monitor in this process once the menu has returned, exactly as
+        # ``-m`` does (progress, logs and live results in their windows). Stop / Ctrl+C brings the menu back.
+        PKAnalyticsService().send_event("monitor_M")
+        OutputControls().printOutput(
+            f"{colorText.GREEN}  [+] Starting the market monitor in the windows. "
+            f"Progress is in the Progress window; Stop or Ctrl+C returns to the menu.{colorText.END}")
+        return
     OutputControls().printOutput(
         f"{colorText.GREEN}Launching PKScreener in monitoring mode. "
         f"If it does not launch, please try with the following:{colorText.END}\n"
@@ -499,11 +508,48 @@ def _handle_monitor_menu(launcher: str):
         f"{colorText.WARN}Press Ctrl + C to exit monitoring mode.{colorText.END}"
     )
     PKAnalyticsService().send_event("monitor_M")
+    from pkscreener.classes import tui
+    # Multi-window UI: the dashboard runs inside the Final Results window (Stop / Ctrl+C returns to the
+    # menu); the UI is not suspended and the terminal is not handed over.
+    # The child must not start a multi-window UI of its own inside our window: it runs classic, and the
+    # dashboard it draws fits the width of this window (the pty has that size).
+    os.environ["PKSCREENER_CLASSIC"] = "1"
+    try:
+        ran = tui.run_in_windows(f"{launcher} --systemlaunched -a Y -m 'X'", "M · Market monitor  (Stop or Ctrl+C to leave)")
+    finally:
+        os.environ.pop("PKSCREENER_CLASSIC", None)
+    if ran is not None:
+        OutputControls().printOutput(f"{colorText.GREEN}  [+] Market monitor stopped.{colorText.END}")
+        return
     sleep(2)
     os.system(f"{launcher} --systemlaunched -a Y -m 'X'")
 
 
-def _handle_download_menu(launcher, m0, m1, m2, configManager, fetcher) -> bool:
+def _queue_download_in_window(userPassedArgs, configManager, intraday) -> bool:
+    """Multi-window UI: run the OHLC download here, in the usual windows (like the X: and P: scans)."""
+    from pkscreener.classes import tui
+    if not tui.is_active() or userPassedArgs is None:
+        return False
+    previous = configManager.duration
+    restore = None
+    if intraday:
+        try:
+            configManager.toggleConfig(candleDuration="1m", clearCache=False)
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+            return False
+        restore = lambda: configManager.toggleConfig(candleDuration=previous, clearCache=False)  # noqa: E731
+    if not tui.queue_download(userPassedArgs, intraday=intraday, restore=restore):
+        if restore:
+            restore()
+        return False
+    OutputControls().printOutput(
+        f"{colorText.GREEN}  [+] Downloading {'intraday' if intraday else 'daily'} OHLC data in this window. "
+        f"Progress is in the PKScreener Progress window; Ctrl+C stops it.{colorText.END}")
+    return True
+
+
+def _handle_download_menu(launcher, m0, m1, m2, configManager, fetcher, userPassedArgs=None) -> bool:
     """
     Handle Download menu.
     Returns True if caller should return early.
@@ -518,6 +564,8 @@ def _handle_download_menu(launcher, m0, m1, m2, configManager, fetcher) -> bool:
     
     if selDownloadOption.upper() == "D":
         PKAnalyticsService().send_event("D_D")
+        if _queue_download_in_window(userPassedArgs, configManager, intraday=False):
+            return True
         OutputControls().printOutput(
             f"{colorText.GREEN}Launching PKScreener to Download daily OHLC data.{colorText.END}\n"
             f"{colorText.FAIL}{launcher} -a Y -e -d{colorText.END}"
@@ -529,6 +577,8 @@ def _handle_download_menu(launcher, m0, m1, m2, configManager, fetcher) -> bool:
     
     elif selDownloadOption.upper() == "I":
         PKAnalyticsService().send_event("D_I")
+        if _queue_download_in_window(userPassedArgs, configManager, intraday=True):
+            return True
         OutputControls().printOutput(
             f"{colorText.GREEN}Launching PKScreener to Download intraday OHLC data.{colorText.END}\n"
             f"{colorText.FAIL}{launcher} -a Y -e -d -i 1m{colorText.END}"
@@ -632,6 +682,15 @@ def _handle_download_sector_info(m1, m2, configManager, fetcher) -> bool:
 def _handle_log_menu(launcher: str):
     """Handle Log menu - Cross-platform compatible"""
     PKAnalyticsService().send_event("L")
+    from pkscreener.classes import tui
+    try:
+        if tui.enable_logs():
+            OutputControls().printOutput(
+                f"{colorText.GREEN}  [+] Debug logging is on for this session.{colorText.END}\n"
+                f"{colorText.GREEN}  [+] Live logs are in the Debug Logs window (F3, or Ctrl+L to switch it with Live Results).{colorText.END}")
+            return
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
     OutputControls().printOutput(
         f"{colorText.GREEN}Launching PKScreener to collect logs.{colorText.END}\n"
         f"{colorText.FAIL}{launcher} -a Y -l{colorText.END}"
@@ -744,7 +803,12 @@ def handle_predefined_menu(
     
     if predefinedOption not in ["1", "2", "3", "4", "5"]:
         return (True, None, listStockCodes)
-    
+    from pkscreener.classes.PKUserRegistration import PKUserRegistration
+    from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+
+    if PKUserRegistration.isTrialMode() and predefinedOption != "1":
+        if not PKPremiumHandler.hasPremium(m0.find("P"), scanId=f"P_{predefinedOption}"):
+            return (True, None, listStockCodes)
     selectedChoice["1"] = predefinedOption
     update_hierarchy_cb()
     
@@ -804,6 +868,13 @@ def _handle_predefined_option_1_4(
     selectedChoice["2"] = selPredefinedOption
     update_hierarchy_cb()
     
+    from pkscreener.classes.PKUserRegistration import PKUserRegistration
+    from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+    if PKUserRegistration.isTrialMode():
+        idx = str(selIndexOption or configManager.defaultIndex)
+        if not PKPremiumHandler.hasPremium(m0.find("P"), scanId=f"P_1_{selPredefinedOption}_{idx}"):
+            return (True, None, listStockCodes)
+            
     if userPassedArgs.pipedmenus is not None:
         chosenOptions = scannerOption.split("-o ")[1]
         userPassedArgs.options = chosenOptions.replace("'", "")
@@ -855,7 +926,6 @@ def _handle_predefined_option_1_4(
     
     if userPassedArgs.monitor and "-e -o" in scannerOptionQuoted:
         scannerOptionQuoted = scannerOptionQuoted.replace("-e -o", "-m")
-    
     from pkscreener.classes import tui
     if tui.queue_piped_scan(userPassedArgs, f"{launcher} {scannerOptionQuoted}"):
         # Multi-window UI: the CLI loop runs this chain in this process, so progress, live results and
@@ -1029,7 +1099,9 @@ def handle_secondary_menu_choices_impl(
             show_help_info_cb(defaultAnswer, user)
     
     elif menuOption == "U":
-        OTAUpdater.checkForUpdate(VERSION, skipDownload=testing)
+        from pkscreener.classes import tui
+        with tui.report("U · Software update"):   # the outcome gets the full-width window
+            OTAUpdater.checkForUpdate(VERSION, skipDownload=testing)
         if defaultAnswer is None:
             OutputControls().takeUserInput("Press <Enter> to continue...")
     
@@ -1041,12 +1113,26 @@ def handle_secondary_menu_choices_impl(
     
     elif menuOption == "E":
         configManager.setConfig(ConfigManager.parser)
+        _show_saved_config(configManager)
     
     elif menuOption == "Y":
         if show_config_info_cb:
             show_config_info_cb(defaultAnswer, user)
     
     return None
+
+
+def _show_saved_config(configManager):
+    """Multi-window UI: after a change, show the resulting configuration in the full-width window so the
+    effect of the change can be checked (the prompts themselves stay in the Command window)."""
+    from pkscreener.classes import tui
+    if not tui.is_active():
+        return
+    try:
+        with tui.report("Configuration now in effect"):
+            configManager.showConfigFile(defaultAnswer="Y")
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
 
 
 def _handle_period_menu(
@@ -1125,9 +1211,11 @@ def _handle_long_short_period(m1, m2, configManager, periodOption, toggle_config
         configManager.duration = period_durations[1]
         configManager.setConfig(ConfigManager.parser, default=True, showFileCreatedText=False)
         configManager.deleteFileWithPattern(rootDir=Archiver.get_user_data_dir(), pattern="*stock_data_*.pkl*")
+        _show_saved_config(configManager)
     elif durationOption.upper() == "5":
         configManager.setConfig(ConfigManager.parser, default=False, showFileCreatedText=True)
         configManager.deleteFileWithPattern(rootDir=Archiver.get_user_data_dir(), pattern="*stock_data_*.pkl*")
+        _show_saved_config(configManager)
     
     return None
 

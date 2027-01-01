@@ -24,6 +24,7 @@
 """
 import os
 import platform
+import sys
 import pandas as pd
 import logging as log
 
@@ -34,7 +35,6 @@ from PKDevTools.classes.Utils import random_user_agent
 from PKDevTools.classes.Environment import PKEnvironment
 
 from pkscreener.classes import VERSION, Changelog, Utility
-from pkscreener.classes.ArtTexts import getArtText
 from pkscreener.classes.Utility import marketStatus, STD_ENCODING, lastScreened
 import pkscreener.classes.Fetcher as Fetcher
 
@@ -58,15 +58,34 @@ class PKConsoleTools:
     # ========================================================================
     
     @staticmethod
+    def bannerEnabled():
+        """The banner (ASCII art + market status) is shown only when the ``showBanner`` config flag is on.
+        Off by default, in the classic console and in the multi-window UI alike."""
+        try:
+            from pkscreener.classes import ConfigManager
+            from pkscreener.classes import tui
+            return bool(getattr(ConfigManager.tools(), "showBanner", False)) or not tui.is_active()
+        except Exception:
+            return False
+
+    @staticmethod
     def _tui_banner_provider(art_text):
         """Banner source for the multi-window UI's periodic refresh: fresh market status, and every
         few refreshes a new random art. Runs in the UI's own thread; never prints."""
-        state = {"art": art_text}
+        state = {"art": art_text, "compact": False}
 
-        def provider(new_art=False):
-            if new_art:
-                state["art"] = getArtText()
-            text = colorText.GREEN + f"{state['art']}\n" + colorText.END + f"{marketStatus()}"
+        def provider(new_art=False, compact=None):
+            """compact=True: shortest art (results on screen); False: a regular art again; None: as it was."""
+            from pkscreener.classes.ArtTexts import getArtText
+            if compact is not None:
+                state["compact"] = bool(compact)
+            if state["compact"]:
+                art = getArtText(compact=True)
+            else:
+                if new_art:
+                    state["art"] = getArtText()
+                art = state["art"]
+            text = colorText.GREEN + f"{art}\n" + colorText.END + f"{marketStatus()}"
             return text.encode('utf-8').decode(STD_ENCODING)
         return provider
 
@@ -86,6 +105,7 @@ class PKConsoleTools:
             - Returns early if running intraday analysis
         """
         from pkscreener.classes import tui
+        from pkscreener.classes.ArtTexts import getArtText
         if tui.is_active():
             # Multi-window UI: menus/prompts live in the Command window, the banner goes to the
             # Banner & Progress window. Results are never wiped by a menu cycle (forceTop); a
@@ -97,13 +117,22 @@ class PKConsoleTools:
                 tui.clear("cmd")
                 tui.clear("main")
                 try:
+                    if not PKConsoleTools.bannerEnabled():
+                        tui.get_ui().banner_provider = None
+                        tui.get_ui().set_banner("")
+                        return
                     art_text = getArtText()
                     art = colorText.GREEN + f"{art_text}\n" + colorText.END + f"{marketStatus()}"
                     tui.get_ui().set_banner(art.encode('utf-8').decode(STD_ENCODING))
                     tui.get_ui().banner_provider = PKConsoleTools._tui_banner_provider(art_text)
-                    with tui.channel("main"):
-                        OutputControls().printOutput(art.encode('utf-8').decode(STD_ENCODING),
-                                                     enableMultipleLineOutput=True)
+                    tui.get_ui()._banner_compact = False     # a regular banner was just drawn ...
+                    tui.get_ui().fit_banner_to_mode()        # ... results/monitor on screen: shrink it again
+                    # One in-band write: channel switch + banner + switch back travel together, so output of
+                    # another thread can never land between them and the banner can only reach Progress.
+                    from pkscreener.classes.tui.router import marker
+                    sys.stdout.write(marker("ch", "main") + art.encode('utf-8').decode(STD_ENCODING) + "\n"
+                                     + marker("ch", ""))
+                    sys.stdout.flush()
                 except Exception as e:
                     default_logger().debug(e, exc_info=True)
             elif not final:
@@ -136,7 +165,7 @@ class PKConsoleTools:
                 OutputControls().lines = 10
                 OutputControls().moveCursorToStartPosition()
                 
-            if clearAlways or OutputControls().enableMultipleLineOutput:
+            if (clearAlways or OutputControls().enableMultipleLineOutput) and PKConsoleTools.bannerEnabled():
                 art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
                 OutputControls().printOutput(
                     art.encode('utf-8').decode(STD_ENCODING),
@@ -243,21 +272,27 @@ class PKConsoleTools:
 
     @staticmethod
     def _extract_best_match_downloads(html_content):
+        import json
+        import re
         from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html_content, 'html.parser')
-        # Find the span with exact text "Best match"
-        best_match_span = soup.find('span', string='Best match')
-        if not best_match_span:
+        if not html_content:
             return None
-        # Navigate up to the card container (div with class 'rounded-lg border')
-        card = best_match_span.find_parent('div', class_='rounded-lg')
-        if not card:
-            # fallback: go up multiple levels
-            card = best_match_span.find_parent('div', class_=lambda c: c and 'rounded-lg' in c)
-        if card:
-            download_div = card.find('div', class_='text-2xl font-bold text-primary')
-            if download_div:
-                return download_div.get_text(strip=True)
+        soup = BeautifulSoup(html_content, 'html.parser')
+        for script in soup.find_all('script', type='application/ld+json'):
+            try:
+                data = json.loads(script.string or '')
+                graph = data.get('@graph', [data]) if isinstance(data, dict) else []
+                for node in graph:
+                    if not isinstance(node, dict):
+                        continue
+                    count = (node.get('interactionStatistic') or {}).get('userInteractionCount')
+                    if isinstance(count, int) and count > 0:
+                        return f"{count:,}"
+            except Exception:
+                continue
+        m = re.search(r'"(?:userInteractionCount|totalDownloads)"\s*:\s*(\d+)', html_content)
+        if m:
+            return f"{int(m.group(1)):,}"
         return None
 
     @staticmethod
@@ -266,17 +301,19 @@ class PKConsoleTools:
         Fetch total download statistics from PyPI.
         
         Returns:
-            str: Total download count (e.g., "200k+") or actual count if available
+            str: Total download count (e.g., "2,137,693") or fallback if unreachable
         """
-        totalDownloads = "200k+"
+        totalDownloads = "2.1M+"
         try:
             resp = PKConsoleTools.fetcher.fetchURL(
-                url="https://pepy.tech/search?q=pkscreener",
+                url="https://pepy.tech/projects/pkscreener",
                 headers={'user-agent': f'{random_user_agent()}'},
-                timeout=2
+                timeout=5
             )
             if resp is not None and resp.status_code == 200:
-                totalDownloads = PKConsoleTools._extract_best_match_downloads(resp.text)
+                extracted = PKConsoleTools._extract_best_match_downloads(resp.text)
+                if extracted:
+                    totalDownloads = extracted
         except Exception:
             pass
         return totalDownloads

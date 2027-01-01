@@ -617,6 +617,7 @@ def update_menu_choice_hierarchy_impl(
     
     if len(run_option_name) >= 5:
         PKAnalyticsService().send_event(run_option_name)
+        PKAnalyticsService().track_menu_choice(run_option_name, menu_choice_hierarchy)
     
     piped_suffix = ""
     if user_passed_args is not None and user_passed_args.pipedmenus is not None:

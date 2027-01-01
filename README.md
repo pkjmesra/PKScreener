@@ -29,10 +29,22 @@
 
 🆓 **Free & open source** · 🇮🇳 **Made in India** · 💻 **Windows · macOS · Linux · Docker** · 🔧 **Fully configurable**
 
+Funding
+=======
+
+PKScreener is an independent open source project, but we rely on patronage and funded development in order to maintain that independence.  The easiest way
+to ensure that PKScreener remains community-focused and free of any one organization's agenda is to
+[sponsor our project through GitHub](https://github.com/sponsors/pkjmesra).
+All sponsorship money goes directly toward funding the labor necessary to maintain PKScreener, support the user community, and implement bug fixes and
+strategically important features.
+
+[![Sponsor PKScreener](https://img.shields.io/github/sponsors/pkjmesra?label=Sponsors&logo=GitHub)](https://github.com/sponsors/pkjmesra)
+
+
 ## ⚡ Quick start
 
 ```bash
-pip install pkscreener   # TA-Lib is optional (falls back to pandas_ta_classic)
+pip install pkscreener
 pkscreener               # launch the menu
 ```
 
@@ -143,24 +155,47 @@ When PKScreener is started interactively in a terminal of at least 100x26, it op
 | Window | Key | Shows |
 | --- | --- | --- |
 | **Command** (top-left) | `F1` | every menu, prompt and its instruction/precursor text. Arrow-navigable menus (`↑/↓` move, `Enter` selects, typing a key such as `12` or `X` jumps to it; `←/→` pick Yes/No). Free-form answers use an input field with its default. While a scan runs the window shrinks to a strip with **Pause/Resume** (`P`) and **Stop** (`S`, same as Ctrl+C). **Time travel** (`←/→` ±1 minute, `↑/↓` ±candle duration, `Enter` to launch) is drawn here too. |
-| **Banner & Progress** (top-middle) | `F2` | the banner, data-load messages and the scan progress bar |
+| **PKScreener Progress** (top-middle; title carries the app version and, when logged in, user / plan / alerts) | `F2` | the banner, data-load messages and the scan progress bar |
 | **Debug Logs** *or* **Live Results** (top-right) | `F3` | with `-l` (debug logging) the compact log lines; otherwise every stock found by the scan, one row at a time, as `StockScreener` results arrive in `runScanners`. `Ctrl+L` switches between the two |
-| **Final Results** (bottom, full width) | `F4` | only the "You chose…" line and the result tables, top-anchored and never cut at the window edge - scroll sideways for wide tables. Messages that follow a menu choice ("You chose…", "saved to Excel", "screening completed", the next menus) stay in the Command window as static text; scan status stays in Banner & Progress |
+| **Final Results** (bottom, full width) | `F4` | only the "You chose…" line and the result tables, top-anchored and never cut at the window edge - scroll sideways for wide tables. Messages that follow a menu choice ("You chose…", "saved to Excel", "screening completed", the next menus) stay in the Command window as static text; scan status stays in PKScreener Progress |
 
-Headers stay put while you scroll: Live Results keeps its column header, Banner & Progress keeps the banner / NSE-BSE status / version lines above the progress messages, and Final Results keeps the "You chose…" summary and the result table's header rows pinned (in a very small window only the table header is pinned). When results arrive, the Command, Banner & Progress and Live Results windows collapse to the banner's height so the results get most of the screen; the next scan expands them again. A piped scan looks like a regular scan - `-o 'X:12:9:2.5:>|X:0:31:>|...'`, `-o P:1:1:12`, or a P menu choice, with or without `--systemlaunched`. The chain runs in the same process (no child PKScreener is launched any more, so nothing is hidden from the UI): each step shows its own progress and live results, and the Final Results window is filled only after the last step has run. During the login only "Stop login" is offered, since there is nothing to pause. When a scan ends, the overall progress and metrics (found / scanned, duration, stocks per second) are added below the banner. For a piped scan, "scanned" is the stock universe the first scan started from, the duration covers the whole chain and "found" is the last scan's count. The Banner & Progress window is sized to fit each newly rendered banner; resize it however you like - the next banner fits it again. A UPI payment QR code for `PKScreener@APL` (`upi://pay?pa=PKScreener@APL`, no amount) is always shown at the right of that window (27 columns x 14 rows including its white border). When the banner is shorter than the code the window is made slightly taller to hold it; only a terminal under about 32 rows, or a window you narrowed yourself, hides it, so results keep priority. The banner refreshes itself every 60 seconds (`PKSCREENER_BANNER_REFRESH=<seconds>` changes that): the market status line is re-read in place, and every 5th refresh a new random banner art is picked, which refits the window like any new banner. The `UPI: PKScreener@APL` text in the banner always remains.
+Headers stay put while you scroll: Live Results keeps its column header, PKScreener Progress keeps the banner / NSE-BSE status / version lines above the progress messages, and Final Results keeps the "You chose…" summary and the result table's header rows pinned (in a very small window only the table header is pinned). When results arrive, the Command, PKScreener Progress and Live Results windows collapse to exactly the banner (art, UPI id, NSE/BSE status, version line) plus their borders - never shorter than the QR code beside it, which is 17 rows - so the results get the rest of the screen; the next scan expands them again. The overall scan summary (found / scanned, duration) then stays visible in the header line. The same full-width Final Results window is used by every menu that has an outcome to show: the scans X, P, F, C, G and B, and the information menus H (help / about), Y (configuration), U (software update check), plus the configuration now in effect after T / E. The data download D and the debug-log switch L no longer start a second PKScreener (whose output no window could show): D runs in this process with its progress in PKScreener Progress, and L turns logging on for the session and shows it in the Debug Logs window. The market monitor `-m` now starts the multi-window UI as well (unless `--classic`, `--telegram`, `--bot`, a cron interval or a runner/CI environment says otherwise): the Live Results window is not shown, because live and final results merge into the Final window, titled Market Monitor, which holds the dashboard. While a scan runs, the stocks found so far fill that scan's widget live (at most twice a second, with the dashboard's own headers: Stock, LTP, Ch%, 52WkH, RSI/i, Vol), and the finished scan repaints it; progress stays in PKScreener Progress. Only scans that have at least one result get a widget: a scan that finishes empty is simply not shown (and a live widget it had is removed). The monitor runs unattended: once its first scan has started, a question a scan would ask (RSI limits, volume ratio, a sub-menu) is answered with its default instead of waiting for a keypress (a question that keeps coming back ends that scan instead of spinning); terms, login and OTP prompts before that still wait for you. In a chain of piped scans (`A:>|B:>|C`) only the last scan's stocks stream live into the widget, because the earlier ones are only candidates for the next step. Widgets already on the dashboard are kept - a new result inserts or updates only its own widget, and each new frame is put into the window in one step directly by the monitor (not through the scan's output stream, so clears or redraws made by a starting scan cannot wipe it, and the window is restored if it is ever found empty). The widget rendered last is the one in focus: it gets a thick bright border and the window scrolls (both ways) to bring it into view. A symbol that appears in a widget for the first time blinks (for `monitorNewArrivalBlinkSeconds`) and rings the terminal bell (once per batch of new symbols). Widgets that have no results yet are not drawn at all, rows that stay empty are left out, and empty cells are blank (no `-`). Rest the mouse pointer on a scan code (e.g. `P_1_1_12`, `X_12_9_2.5`) in the Final window to see what it means in a tooltip, or simply click it (consoles that do not report plain pointer moves - this may include the classic Windows console - still show the tooltip on a click; `python -m pkscreener.classes.tui.wincheck` reports whether hover reaches your console); any key, the wheel or a click elsewhere hides it. The tooltip spells out the settings in words (`X_12_9_2.5`: volume at least 2.5x the 20-day average; `X_12_7_4`: VCP; `X:12:7:3:0.008:4`: moving averages within 0.8% of each other, Super-Confluence; every step of a piped `P_1_n_idx` scan is explained). The same pointer also explains short codes and headers that are not industry standard, in result tables and monitor widgets alike: `BO: x R: y` (breakout level / resistance), a volume ratio such as `2.5x`, `Ch%`, `52WkH`, `RSI/i`, `Vol`, `Strong Up` / `Weak Down`, `NR4`, `TTM-SQZ-Buy`, `T:▲`, `MA-Signal` values, deal markers and so on (the table is `tui/glossary.py`; each entry is checked against what the scanner actually computes, e.g. the volume ratio is today's volume divided by the average daily volume of the previous 7 sessions, and the report legend `ImageUtility.getLegendHelpText` says the same; keep them in step with `ScreeningStatistics` when a rule changes). Plain values such as stock names and prices have no tooltip. Each scan is a widget; widgets are laid out in rows of at most `maxDashboardWidgetsPerRow` (config) - and always so that no line is wider than the window: if the window is too narrow, fewer widgets go in a row and the rest wrap to the next row (re-fitted whenever the window is resized and refreshed, and widened again when there is room), so the console font never has to change. The same fitting applies to the classic console, using the terminal width. The market monitor (M) runs in this process exactly like `-m` does (no child process any more): progress in the Progress window, live and final results in the Market Monitor window, the controls offer "Stop scan" (or Ctrl+C), and stopping returns you to the menu with the windows still on screen. Beside the QR code the banner window shows the UPI id and, when you are logged in and the data is known, your user id, your subscription plan and your alerts balance in rupees (Indian digit grouping, e.g. `₹ 12,34,567.50`). The user id and plan come from the login; the balance is read from the alerts database in the background (cached for 5 minutes, never blocking the UI) and is simply left out when that database is not configured or reachable. On a narrow window the text block is dropped before the QR code. The app version and the same login facts are always shown on one line in the header at the top, in place of the old "multi-window console" text (`PKScreener  v<version> · User 123 · Plan Premium · Alerts ₹ 1,234.50`) - nothing but the version is shown for a guest. The Progress window's title is just "Progress". A piped scan looks like a regular scan - `-o 'X:12:9:2.5:>|X:0:31:>|...'`, `-o P:1:1:12`, or a P menu choice, with or without `--systemlaunched`. The chain runs in the same process (no child PKScreener is launched any more, so nothing is hidden from the UI): each step shows its own progress and live results, and the Final Results window is filled only after the last step has run. During the login only "Stop login" is offered, since there is nothing to pause. When a scan ends, the overall progress and metrics (found / scanned, duration, stocks per second) are added below the banner. For a piped scan, "scanned" is the stock universe the first scan started from, the duration covers the whole chain and "found" is the last scan's count. The PKScreener Progress window is sized to fit each newly rendered banner until you resize it yourself; from then on your size wins (see *Window sizes are remembered* below). A UPI payment QR code for `PKScreener@APL` (`upi://pay?pa=PKScreener@APL&pn=PKScreener&cu=INR`, no amount: Amazon Pay, PayTM and similar apps need the payee name and currency as well as the id) is always shown at the right of that window (33 columns x 17 rows including its 2-module white border). It is drawn in fixed black and white that the readability/theme layer never touches (recolouring its half blocks used to corrupt it, so phones could not read it); `scripts/make_upi_qr.py` regenerates the embedded matrix and `test/QrCode_test.py` decodes it with an independent decoder. When the banner is shorter than the code the window is made slightly taller to hold it; only a terminal under about 32 rows, or a window you narrowed yourself, hides it, so results keep priority. The banner refreshes itself every 60 seconds (`PKSCREENER_BANNER_REFRESH=<seconds>` changes that): the market status line is re-read in place, and every 5th refresh a new random banner art is picked, which refits the window like any new banner. The `UPI: PKScreener@APL` text in the banner always remains.
 
 Every window scrolls vertically **and** horizontally: click it (or `Tab`/`Shift+Tab`/`F1`-`F4`) and use `↑↓←→`, the **mouse wheel** (`Shift`+wheel scrolls sideways), `PgUp/PgDn/Home/End`, or the Mac-friendly `j`/`k`/`h`/`l`, `g`/`G`, `Ctrl+U`/`Ctrl+D` (and `Fn`+arrows). Press `F5` (or `?` outside text prompts) for the full list of navigation keys. `Esc` returns to the Command window. Resize windows by dragging their borders with the mouse, or with `Shift`/`Alt`+arrow keys (or `<` `>` `+` `-`) on the focused window. Hold `Shift` while dragging to select text with the terminal's own selection.
 
 The UI starts before the first prompt (login / terms), so *every* question is answered in the Command window: menus built by the app, Yes/No questions, lists of `key > label` choices and "press any key" pauses are arrow-navigable. Results are kept while menus cycle, redraws are throttled and the live table that scans repaint is never shown half-erased. After a run with `-e` the windows stay on screen ("Finished") until you press `Enter`/`Q`.
 
-Use `--classic` (or `PKSCREENER_CLASSIC=1`) for the old single-window console. The classic console is also used automatically for non-interactive modes (`-m`, `-p`, bot/telegram, systemlaunched, testbuild, cron, piped output) and small terminals. Pause uses SIGSTOP/SIGCONT on worker processes, on macOS/Linux and `NtSuspendProcess` on Windows.
+**Window sizes are remembered.** When you drag a border or use the resize keys, the Command width, the Banner | Live Results split and the height of the top windows are saved to `tui_layout.json` in the user data folder (`results/Data` for a source checkout; override the file with `PKSCREENER_TUI_LAYOUT`) and applied at every later launch. A new banner, a new scan or a new menu no longer resets them. The top windows keep two heights - one for menus/scans and one for results - so enlarging the progress view for a scan never shrinks your results view and vice versa. A saved size that does not fit the current terminal is clamped. Delete the file to go back to automatic sizing.
 
-**Windows (experimental, opt-in).** The classic console stays the default on Windows. To try the multi-window UI, run with `--tui` or set `PKSCREENER_WINDOWS_TUI=1` (needs Windows Terminal, or Windows 10 1809+ conhost, and at least 80x24). On Windows, output is captured through anonymous pipes (there is no `pty`) so spinners may look plainer, and the keyboard/mouse use the console's ANSI input mode. If the console cannot do ANSI, the app falls back to the classic console by itself. To check a Windows VM before relying on it:
+**Results get the screen.** While results (scan tables, `-m` monitor, `C:` scans, help/config reports) are on screen the banner uses the shortest listed art (`artText_Standard`, 5 rows; UPI id and flag unchanged) so the Final Results window gets the height; the next scan brings back the regular random art. The classic (single-window) console is unchanged.
+
+**Usage analytics (Google Analytics 4).** Enabled by `enableUsageAnalytics` in `pkscreener.ini` (default `y`; set `n` to switch **everything** below off). Collection is silent: no prompts, background threads, every failure ignored. GA4 accepts at most 25 parameters per event, so a lean base (session id, engagement time, session duration, user id, version, OS, geo country/region/city) goes with every event and the static facts are sent once per session as profile events (`Sys_profile_machine`, `_runtime`, `_network`, `_user`; `App_launch`):
+
+| What | Where it comes from |
+|---|---|
+| OS, version, architecture, CPU model/cores/MHz, RAM, free disk, battery, screen size (Windows), locale, time zone (+UTC offset), Python version | `platform`, `psutil`, `time` |
+| Public IP, country, region, city, postal code, coordinates, ISP, IP time zone | ipinfo.io (HTTPS) |
+| OS account name, Telegram user id of the logged-in user, premium flag | OS / `userid` in the config |
+| Install/app path, executable, working dir, arguments (anything containing token/secret/password is dropped), terminal program, shell, terminal columns x rows, CI/Docker/venv/one-file flags | process environment |
+| Launch time (UTC + local), delay from process start to ready, start-up time, console/native splash shown or not, interface (`classic`/`tui`/`tui_monitor`) | `splash.info()`, `psutil` |
+| Scan requested (`Scan_request`), time to the first live result (`Scan_first_result`), total time, result count, stocks scanned per second (`Scan_final_result`) | `globals.py` hooks |
+| Menu choices (`Feat_menu_choice`), window/terminal size changes and the saved layout (`Sys_window`) | `MenuNavigation`, `PKTui.save_layout` |
+| Errors: uncaught exceptions, everything the code logs and swallows, HTTP failures with their status code, non-zero exit codes - scrubbed, de-duplicated, as `Err_*` events with `error_code` / `error_origin` | `PKAnalyticsService.report_error` and hooks |
+| Console: Windows Terminal / classic conhost (cmd, PowerShell) / VS Code / iTerm2 / GNOME Terminal ..., the shell, SSH/WSL/tmux, colour support, install kind, whether the multi-window UI started and why not, whether mouse hover/click/wheel reach the console (`Sys_profile_console`, `Sys_console_ui`, `Sys_console_input`) | `AnalyticsCollectors.console_profile`, `PKTui` |
+| Memory, CPU, threads, window size every 60 s (`Sys_ping`); usage duration, scans, menu choices and errors on exit (`App_exit`) | `psutil` |
+
+Notes: the login is a Telegram user id + OTP, so PKScreener never learns an e-mail address and none is sent (`AnalyticsCollectors.user_profile` would include one if the application ever knew it). For GA4 to show these as dimensions, register them as custom dimensions/metrics in the GA4 admin; the exact list (49 dimensions, 39 metrics) is in [docs/ANALYTICS.md](docs/ANALYTICS.md). The IP address, account name and paths are personal data: if you distribute the app, mention this in your privacy notice.
+
+Use `--classic` (or `PKSCREENER_CLASSIC=1`) for the old single-window console. The classic console is also used automatically for non-interactive modes (`-p`, bot/telegram, systemlaunched, testbuild, cron, piped output) and small terminals. Pause uses SIGSTOP/SIGCONT on worker processes, on macOS/Linux and `NtSuspendProcess` on Windows.
+
+**Banner and logs.** The ASCII-art banner (art + NSE/BSE market status) is hidden by default in both the classic console and the multi-window UI; set `showBanner = y` in `pkscreener.ini` to show it. Logging is off by default as well: it is switched on only by `-l`, by menu `L`, or the first time you show the Debug Logs window (`D`, `L`, `Ctrl+L` or `F3` with Debug Logs selected); until then nothing is written to the Debug window or the log file.
+
+**Windows.** The multi-window UI is the default on Windows too (needs Windows Terminal, or Windows 10 1809+ conhost, and at least 80x24); use `--classic` or set `PKSCREENER_WINDOWS_TUI=0` for the classic console (`--tui` is still accepted). On Windows, output is captured through anonymous pipes (there is no `pty`) so spinners may look plainer, and the keyboard/mouse use the console's ANSI input mode. If the console cannot do ANSI, the app falls back to the classic console by itself. To check a Windows VM before relying on it:
 
 ```bash
 python -m pkscreener.classes.tui.wincheck            # environment, ANSI modes, output capture, pause/resume, key + mouse test
 python -m pkscreener.classes.tui.wincheck --no-keys  # same without the interactive key test
-python pkscreener\pkscreenercli.py --tui -a Y -e -o X:12:1
+python pkscreener\pkscreenercli.py -a Y -e -o X:12:1
 ```
 
 The self-check prints PASS/FAIL/SKIP per item and exits non-zero on a failure. It was written and unit-tested on macOS; it has not yet been run on Windows.
@@ -247,6 +282,13 @@ Followin scanners are already implemented.
      42 > Show Last Screened Results   
            	
 ```
+## Web scan launcher (GitHub Pages)
+
+`scans/index.html` is a static, PKScreener-branded page published at <https://pkjmesra.github.io/PKScreener/scans/> by the `gh-pages deployment` workflow (it copies `scans/` from `main` into the Pages artifact). The first tab offers the same choices as the CLI: `X:<index>:<scan>…` (including the `X:12` series), `P:1:n` predefined piped scanners, `P:5:n`, `X:N` and a custom `-o` string. **Run** opens a new tab that dispatches the `8. Generic runner for scan workflows` GitHub Action, follows it, and shows the output there when the job ends.
+
+- Scans run on GitHub Actions, not in the browser. Starting one needs a fine-grained GitHub token with *Actions: Read and write* on the repository, entered under "GitHub connection" (kept in `sessionStorage`, or `localStorage` if you tick "Remember"); it is only sent to `api.github.com`.
+- The menu data is generated from `pkscreener/classes/MenuOptions.py`; after changing menus run `python3 scripts/generate_scans_menu.py` (`test/ScansPage_test.py` fails if the page is stale).
+
 ## Running Piped Scanners
 
 https://github.com/pkjmesra/PKScreener/assets/1358101/9e579371-1035-400a-9f65-139d8407f6c7
@@ -291,6 +333,38 @@ While the analysis runs, the morning-simulated candles are written over `results
 byte-for-byte baseline (`stock_data_<date>.pkl.premorningsim`) is taken. The real file is restored when the analysis ends,
 whether it succeeds, finds nothing or fails; if a run is killed, the next run restores it before doing anything else.
 If you ever see a `.premorningsim` file next to the daily pkl, it means a run was interrupted and will be repaired automatically.
+
+### Analysing any past day (classic console, TUI and `--analysisdate`)
+
+Intraday analysis is not limited to the latest session. It can replay **any earlier trading day for which the encrypted
+`intraday_stock_data_<DDMMYYYY>.pkl.enc` still exists on the `actions-data-download` branch** (one file per day is kept;
+the workflows never delete an earlier day's intraday file).
+
+- Interactively (classic console *and* the multi-panel TUI, menu `C` -> Intraday Analysis) you pick the day with the arrow
+  keys, in IST: **Left/Right** = previous/next trading day, **Up/Down** = one week later/earlier, **Enter** confirms, any other key
+  analyses the latest session. Weekends are skipped and the day cannot be in the future.
+- From the command line: `--analysisdate YYYY-MM-DD` (typed entry exists only here and as the fallback when there is no terminal).
+- The day's daily candle and morning window are rebuilt from that day's data only; an analysis never silently falls back
+  to another day's file. If the day's file is missing or cannot be decrypted, the run says so and stops.
+- Decrypting a past day needs that day's key. Paid users' OTP PDF carries a **key ring of the last 90 calendar days**
+  (not only today's key), and the date picker offers at most 90 days back, so every selectable day has a key. Only days
+  that have a `datakeys` row can be in the ring. The owner/maintainers read keys straight from the key store.
+  A PDF issued before the 90-day ring holds fewer days (or only its own day): request `/otp` again to refresh it.
+  If a chosen day is not in your plan file the run says exactly that (and why) instead of a generic error, and a
+  missing day is never decrypted with another day's key.
+- The historical load never depends on `data_manifest.json` (that file only describes the latest day).
+
+### Alert log and alert-time analysis
+
+Every alert is recorded in the `alertlog` table: category (scan id), when it was **generated**, when it was **sent** to
+Telegram, the recipient and the symbols. Rows older than **3 months are deleted automatically** by the daily reset
+(`DBManager.purgeOldAlertLog`). Per subscriber, `alertssummary` records one row for each alert actually sent.
+
+When the analysis runs for a day that has alert records, each scan is simulated **at the time its alert was actually sent
+(IST)** instead of the fixed `morninganalysiscandlenumber` (about 09:43) from `pkscreener.ini`; scans without a record keep
+the configured time. Per stock the result shows `Outcome` (`WORKED` = end-of-day price above the alert price, `PARTIAL` =
+the day high was above it but the close was not, `NOT WORKED`), `HighWorked` and `EoDWorked` (Y/N). The BASKET row shows
+how many stocks worked (`n/m worked`), and the final cross-scan summary adds `Worked@High`, `Worked@EoD` and `Outcome` per scan id.
 
 ### Final cross-scan summary
 
@@ -340,17 +414,7 @@ The story is similar for other low severity vulnerabilities that docker might sh
 
 # Installing the latest version from PyPi.
 * Go ahead and install using `pip install pkscreener`. The releases page also has the latest wheels for multiple platforms.
-* This should install all of the major dependencies, except maybe, TA-Lib.
-* This app can still run without TA-Lib, but if you need to install TA-Lib for technical indicators (which otherwise is used from `pandas_ta_classic` in the absence of TA-Lib), you can do this: Head to `.github/dependencies/` under this repo. Download the respective TA-Lib file/whl file and install either from the .whl file or from source. Check out any of the workflow files for steps to install TA-Lib.
-
-For example:
-
-For `Windows`: See https://github.com/pkjmesra/PKScreener/blob/c1e94ba3137915cb781161fa2d5fb69129940fd3/.github/workflows/w1-workflow-build-matrix.yml#L91-L101 
-
-For `Mac`: Run `brew install ta-lib` assuming you have homebrew installed.
-
-For `Ubuntu/Linux`: See https://github.com/pkjmesra/PKScreener/blob/main/.github/workflows/w1-workflow-build-matrix.yml#L121-L132
-
+* This should install all of the major dependencies.
 * Now launch your favorite command line CLI and issue `pkscreener`. This will launch the pkscreener executable.
 
 # Building from source repo
@@ -374,9 +438,20 @@ python -m pip install --no-deps -e ../pknsetools/pknsetools
 python -m pip install --no-deps -e ../PKBrokers
 ```
 
-The paths above assume the repositories are siblings under the same `codes` directory. The regular CLI runs without Kite or Telegram credentials. Broker features and a personal Telegram bot need their respective credentials; keep credentials in a local environment file and never commit them. TA-Lib is optional for some indicators; consult the OS-specific build workflow before installing it. For the installed console command use `pkscreener`; `python pkscreener/pkscreenercli.py -h` lists CLI options.
+The paths above assume the repositories are siblings under the same `codes` directory. The regular CLI runs without Kite or Telegram credentials. Broker features and a personal Telegram bot need their respective credentials; keep credentials in a local environment file and never commit them. For the installed console command use `pkscreener`; `python pkscreener/pkscreenercli.py -h` lists CLI options.
 
 # Running the executables
+**Short version** (the full, plain-text walkthrough is [docs/USER_GUIDE.txt](docs/USER_GUIDE.txt); the same file is inside every `*_onedir.zip` as `USER_GUIDE.txt`):
+
+| You downloaded | Do this |
+| :-- | :-- |
+| `pkscreenercli_windows_x64_onedir.zip` | Extract all, open a terminal in the `pkscreenercli` folder, run `pkscreenercli.exe`. SmartScreen: *More info > Run anyway*. |
+| `pkscreenercli_linux_x64_onedir.zip` / `..._arm64_onedir.zip` | `unzip` it, `cd pkscreenercli`, `chmod +x pkscreenercli`, `./pkscreenercli` |
+| macOS | macOS binaries are not published right now: `python3 -m pip install pkscreener`, then `pkscreener`. (If a macOS zip appears: `xattr -dr com.apple.quarantine .`, `chmod +x pkscreenercli`, `./pkscreenercli`.) |
+| `pkscreenercli.exe` / `pkscreenercli_x64.bin` / `_arm64.bin` (single file) | Same, without extracting. It unpacks itself on every start, so it starts slower than the zipped folder. |
+
+Start it from a terminal, pick **X** (Scanners) > an index such as **12** (all stocks) > a scan such as **9** (Volume gainers). The same choice typed at once is `X:12:9`, and `pkscreenercli -o X:12:9 -e` runs it and exits. A *piped* scan `X:12:9:2.5:>|X:0:31:>|X:0:27:` feeds each step's result into the next (`>` passes the result on, `|` separates steps, index `0` means "the stocks left by the previous step"). Menu `P` has ready-made piped scans; `P_1_<n>_<index>` in a result is predefined chain *n* on that index. Colours and notation such as `Sideways`, `Strong Up`, `BO: x R: y`, `2.5x`, `Ⓑ`, `(B)(1M)` and the `Time` column are explained in the guide, and as tooltips when you rest the mouse pointer on them in the multi-window screen. `scripts/make_user_guide.py` regenerates the guide from the program's own menus and glossary (the workflow does that for every zip).
+
 * Download the suitable file according to your OS.
 * Linux & Mac users should make sure that the `pkscreenercli_x64.bin or pkscreenercli_x64.run` is having `execute` permission. (`chmod +x pkscreenercli_x64.run`)
 
@@ -405,6 +480,8 @@ It also shows you how the chosen scan option has fared in the past. 1-Pd, 2-Pd m
 
 ![results](https://raw.githubusercontent.com/pkjmesra/PKScreener/main/screenshots/result_analysis.png)
 * Once done, you can also save the results in an excel file.
+
+Release binaries are signed where the platform allows it (Windows Authenticode via SignPath, Sigstore on all platforms) - see [docs/SIGNING.md](docs/SIGNING.md).
 
 ## Growth of 10k
 
@@ -465,6 +542,8 @@ onlystagetwostocks = y
 useema = n
 showunknowntrends = y
 logsenabled = n
+showqrcode = n         # y shows the UPI QR code in the multi-window UI (--tui); default n hides it
+showbanner = n         # y shows the ASCII-art banner and market status, in the classic console and the multi-window UI; default n hides it
 generaltimeout = 2.0
 longtimeout = 4.0
 maxnetworkretrycount = 10
@@ -526,6 +605,10 @@ ruff check pkscreener test
 
 The main code is under `pkscreener/`, automated tests under `test/`, and user/developer documentation is in [`docs/`](docs/). Useful starting points are the [developer guide](docs/DEVELOPER_GUIDE.md), [architecture](docs/ARCHITECTURE.md), [scan workflows](docs/SCAN_WORKFLOWS.md), and [testing guide](docs/docs/book/src/TESTING.md).
 
+See Developer documentation: https://pkjmesra.github.io/PKScreener/help/
+Instrument data lookup: https://pkjmesra.github.io/PKScreener/
+Scans: https://pkjmesra.github.io/PKScreener/scans/
+
 ### GitHub Actions
 
 **Release version sync:** `w1-workflow-build-matrix.yml` runs [`syncReleaseVersion.py`](.github/workflows/syncReleaseVersion.py), which writes the new version into this README and `pkscreener/release.md` and fails if a download link has another version or names an asset the build matrix does not produce (currently `pkscreenercli.exe`, `_x64.bin`, `_arm64.bin`; macOS = `pip install`). Run `python3 .github/workflows/syncReleaseVersion.py --check` locally. Re-enable the macOS matrix entries and you can link their `.run` files again.
@@ -548,11 +631,11 @@ If you are a 3rd year or final year engineering graduate or pursuing masters in 
 [MADE-IN-INDIA-badge]: https://img.shields.io/badge/MADE%20WITH%20%E2%9D%A4%20IN-INDIA-orange
 [MADE-IN-INDIA]: https://en.wikipedia.org/wiki/India
 [Windows-badge]: https://img.shields.io/badge/Windows-0078D6?logo=windows&logoColor=white
-[Windows]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20261226.963/pkscreenercli.exe
+[Windows]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270101.997/pkscreenercli.exe
 [Linux-badge_x64]: https://img.shields.io/badge/Linux(x64)-FCC624?logo=linux&logoColor=black
-[Linux_x64]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20261226.963/pkscreenercli_x64.bin
+[Linux_x64]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270101.997/pkscreenercli_x64.bin
 [Linux-badge_arm64]: https://img.shields.io/badge/Linux(arm64)-FCC624?logo=linux&logoColor=black
-[Linux_arm64]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20261226.963/pkscreenercli_arm64.bin
+[Linux_arm64]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270101.997/pkscreenercli_arm64.bin
 [macOS-badge]: https://img.shields.io/badge/macOS-pip%20install-D3D3D3?logo=apple&logoColor=000000
 [GitHub release (latest by date)-badge]: https://img.shields.io/github/v/release/pkjmesra/PKScreener
 [GitHub release (latest by date)]: https://github.com/pkjmesra/PKScreener/releases/latest
@@ -599,3 +682,107 @@ If you are a 3rd year or final year engineering graduate or pursuing masters in 
 -->
 
 <!--      |                                                                                                                    Discussions []                                                                                                                     | https://t.me/PKScreeners > For any discussion related to PKScreener, you may like to join this related Telegram group                            | <img src="https://raw.githubusercontent.com/pkjmesra/PKScreener/main/screenshots/PKScreeners_Group.jpg" alt="Telegram Group" width="100"/> | --> 
+
+
+## Binary (onefile) builds: developer tools, splash and startup time
+
+- **Developer tools are skipped in frozen builds.** In a PyInstaller binary (`.exe`, Linux `.run`) PKDevTools' `RuntimeMode` turns off git/GitHub based helpers (backup/commit/push), so a machine without `git` starts normally. `GIT_PYTHON_REFRESH=quiet` is also set before anything imports GitPython. `PK_DEVELOPER_TOOLS=1` forces them on, `0` off. This needs a PKDevTools that contains `RuntimeMode` to be installed when the binary is built.
+- **Splash.** A console logo banner is printed on the first line PKScreener runs (interactive terminals only; `PKSCREENER_NO_SPLASH=1` hides it). On Windows and Linux the build also adds PyInstaller's native splash image (`scripts/make_splash.py` draws `screenshots/splash.png`; `scripts/pyi_splash_args.py` adds `--splash` only when Tcl/Tk is available). macOS gets only the console banner, because PyInstaller has no native splash there. Nothing can be shown while a onefile binary is still unpacking itself, before Python starts; the native splash covers that gap where it exists.
+- **Startup time.** A onefile binary unpacks its whole bundle into a temporary folder on every launch and deletes it on exit; PyInstaller has no way to reuse that folder (`--runtime-tmpdir` only moves it), so this cost can be reduced - by a smaller bundle, no UPX (`--noupx`), and fewer imports at start - but not removed. PKDevTools no longer imports PKBrokers (about 0.4 s) until live candle data is first requested. To see where import time goes: `python -X importtime -c "import pkscreener.pkscreenercli" 2> imports.txt`.
+
+
+## Monitor alerts and console colours (`pkscreener.ini`, section `[config]`)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `monitorAutoFocusLatestWidget` | `y` | the widget rendered last has a thick border and is scrolled into view |
+| `monitorAlertOnNewArrivals` | `y` | a symbol new to a widget blinks (the row) and beeps |
+| `monitorNewArrivalBeeps` | `3` | beeps per batch of new symbols (`0` = silent) |
+| `monitorNewArrivalBlinkSeconds` | `5` | how long a new symbol's row blinks (`0` = no blinking) |
+| `consoleBackground` | `black` | background of the console: a colour name, `#rrggbb` or `rgb(r,g,b)` |
+
+The multi-window UI paints its whole screen in `consoleBackground`; the classic console asks the terminal for it (OSC 10/11 - terminals that ignore these, e.g. macOS Terminal.app, keep their own background) and puts it back on exit. On any background other than black, text colours are adjusted until they have a contrast ratio of at least 4.5 against the background they are drawn on (also for highlights: text on a coloured background), so the white/yellow/cyan that suit a dark console become dark equivalents on a light one. Blinking rows are shown as alternating reverse video, because many terminals never blink.
+
+In `RUNNER` (CI / unattended) runs there is no blinking and no beeping, and the dashboard skips its width-fitting passes: results matter there, rendering does not.
+
+Any number of scans can be monitored: the dashboard grows by as many rows of widgets as it needs (`maxNumResultRowsInMonitor` no longer limits it), and widgets always sit where the grid puts them. A widget keeps the place it got when its first results arrived (arrival order), so later results never move the widgets already on screen, and the number of widgets per row only grows when the window gets wider or a new widget needs a place - it does not flip back and forth with every refresh.
+
+
+## Talking to the bot in plain words (Telegram bot)
+
+Users do not have to remember commands. Any message that is not a `/command` is mapped onto what PKScreener offers, as far as that can be done reliably, and the bot answers with what it understood and a **tappable command**:
+
+> *you:* show me high volume breakouts in nifty 50  
+> *bot:* 🧠 I understood: **Volume gainers** on **Nifty 50**. Tap /X_1_9 to run it.
+
+* **What is understood:** every scan in the menus (the X scans, their sub-options such as VCP / Bollinger squeeze / candlestick patterns / reversal types / fund ownership / news, and the P predefined scans), an index (`nifty 50`, `next 50`, `nifty 100/200/500`, `smallcap`, `midcap`, `f&o`, `newly listed`; "all stocks" is the default), individual stocks (`analyse RELIANCE and TCS` -> `/X_0 RELIANCE,TCS`, `which scanners have INFY` -> `/F_0 INFY`), the bot's own functions (`subscribe` / `plans` -> `/start`, `otp` / `login` -> `/otp`, `I have paid, utr ...` -> `/check`, `help`) and `what is the free scan today?` (today's free scans). Common misspellings are tolerated.
+* **Nothing runs by itself.** The user taps the suggested command, which then goes through the normal command handler - entitlements, free scans of the day and rate limits apply exactly as for a typed command - so a wrong guess costs nothing. When the request is ambiguous ("breakout", "best stocks to buy") the bot lists the closest 2-3 matches instead of guessing.
+* **Only real commands are suggested:** each suggestion is checked against the commands the bot has registered. Values a command cannot carry (a custom volume ratio such as `3x`, RSI limits, an index like Bank Nifty that has no command) are said out loud and the default is used.
+* **Not an LLM, on purpose:** it is a deterministic matcher over the menu texts plus hand-written synonyms (`classes/NaturalLanguageCommands.py`): instant (about 3 ms), free, offline, the user's text never leaves the process, and the same text always gives the same answer. Text it cannot map gets the normal help. A user in the middle of the owner's multi-step entry is not intercepted. To teach it a new phrase, add it to `_SYNONYMS` there (scan key `9`, or `7:4` for scan 7 sub-option 4); `test/NaturalLanguageCommands_test.py` shows the expected mappings and checks them against the bot's real command registration.
+
+## Free scans of the day (Telegram bot)
+
+While subscriptions are enabled, every free-plan user gets two scans free each calendar day - weekends and market holidays included: one regular scan from the `X:12` or `X:14` series and one predefined piped scan from the `P:1` series (`P_1_<n>_12`). The pick is a seeded random choice from the date (`classes/FreeScanOfTheDay.py`), so it is the same for everyone and on every restart for the whole day, needs no stored state, and never equals the previous day's pick. `ScanEntitlements.canRequestScan` allows the day's free scans (with any parameters; for the piped one, any index) and nothing else about plans changes. Free-plan users are told about them on `/start`, in their subscription info and in the `/otp` reply; paying users are not, and nothing is shown when subscriptions are off (everything is free then). `X:1` is not in the pool: its scans are already free as basic scans.
+
+## Database failover (Turso -> encrypted SQLite backup)
+
+Workflows that talk to the database pass `PK_BACKUP_KEY` (GitHub secret) next to `TDU`/`TAT`. The bot and
+the alert-scanner job workflows also set `PK_DB_PROVIDER=auto`: Turso is used while reachable, otherwise the
+database restored from the encrypted backup on `actions-data-download` serves reads. The backup itself is
+produced daily by PKBrokers (`w5-workflow-db-backup.yml`); see the PKBrokers and PKDevTools READMEs.
+
+
+## Owner: live plan prices in the bot
+
+The owner sees **Plan Prices** in the bot's housekeeping buttons: each plan (`DAILY`, `PIPED`, `ALL_1D`, `ALL_1W`, `ALL_1M`,
+`ALL_6M`, `ALL_1Y`) with its live price and validity. Tap a plan, then send `price`, `price days`, `- days` (days only) or
+`RESET`; **Reset all** restores the defaults. `/setplan` still works. The values live in the `planconfig` table and every
+place that shows or charges a price reads them: `/otp` and `/start` plan lists, subscribe buttons and confirmations, the
+auto-renew text, charging, the validity of new purchases, and matching a payment amount to a plan. Changes apply at once
+in the bot process that made them and within about 5 seconds in other processes. A plan's stored model id stays its
+original number (31, 40, 130...), so existing subscribers are not affected by a price change.
+
+### GitHub SQLite is the primary database
+* The provider is taken from the repo variable `PK_DB_PROVIDER`, else the secret of the same name, else **`sqlite`**
+  (`pkscreener.ini` `dbprovider` is only the local-development default). With `sqlite`, users, subscriptions, alert
+  summaries, plan config and data keys live in the encrypted `pkscreener_data.db.enc` on the `actions-data-download`
+  branch (key: `PK_BACKUP_KEY`); Turso is not contacted, including the direct data-key lookup in `AssetsManager`.
+* `w3-workflow-bot.yml` (PKScreener bot): one run at a time (`concurrency`, `cancel-in-progress: false`). After the bot
+  exits, **whatever the exit reason**, a `Publish database to GitHub` step applies every queued write and commits the
+  database; the self-trigger for the next run starts only if that step succeeded. The bot is a prebuilt binary, so
+  it is given `PK_DB_PROVIDER` and `PK_BACKUP_KEY` in its real environment, and the publish step installs
+  PKDevTools from the repository's `main` branch (falling back to PyPI) and refuses to pass without
+  `DBManager.publishAtExit`.
+* The plan PDF's key ring covers up to 90 days, and intraday analysis can go back at most 90 days (see above).
+
+### OTP PDFs follow the daily data keys
+
+The plan PDF (`<userid>.pdf` on `SubData`, password = OTP) carries the base key, the paid key and (paid plans) the key ring of
+the last 90 days. A new day key makes older PDFs stale, so `OTPKeyRefresh.refresh_stale_pdfs` rebuilds every still-valid PDF
+**with the same OTP** (OTP windows are never touched; PDFs that cannot be opened with the recorded OTP, or runs without keys,
+are skipped). It runs
+
+- right after a key changes: PKBrokers dispatches `18. Sub Data` with `subtype=refreshkeys`
+  (`python3 .github/workflows/subworkflows.py --branchname SubData --refreshkeys`), and
+- on every hourly Sub Data `update` run, which also covers users whose PDF was simply *kept* (they used to wait up to a week).
+
+Rebuilt PDFs always keep the key ring, otherwise historical intraday analysis would stop working.
+`OTPKeyRefresh.py` and `subworkflows.py` must be present on the `SubData` branch like `OTPMetadata.py` is; when the module is
+missing the hourly update still runs and only skips the refresh.
+
+### Publishing rules for workflows
+
+- Market data is published only as `*.pkl.enc` / `*.db.zip.enc`. Every workflow that can stage `.pkl`/`.db` files
+  (`w9`, `w15`, `w18`, `w-data-publisher`, `w-local-candle-sync`) runs a **PLAINTEXT GUARD** before `git commit` that
+  unstages any plaintext `.pkl`, `.db` or `.db.zip`.
+- Nothing deletes past intraday files or dated candle snapshots. `test/WorkflowDataPublishing_test.py` enforces both rules.
+
+### Data branches follow `main` automatically
+
+`w21-workflow-sync-data-branches.yml` runs on every push to `main` (and on demand) and merges `main` into `SubData` and `actions-data-download`, one after the other, using `scripts/sync_main_into_data_branch.sh`.
+
+- **Conflicts:** `main` wins for every source file, whatever the kind of conflict (same-line edit, modify/delete, added on both sides).
+- **Protected paths:** `results/` and `actions-data-download/` keep the branch's own files. The merge never changes, deletes or renames a file the branch already has there, even if `main` edits or deletes it. Files `main` adds there are kept. The script checks this before and after committing, and fails the run if it would be violated.
+- **Safety:** no force-push. If another workflow pushes to the branch mid-sync, the merge is redone on the new tip (up to 4 times).
+- **Needs:** the `CI_PAT` secret with `contents` and `workflow` scope. `GITHUB_TOKEN` cannot push changes under `.github/workflows`.
+- **Tests:** `test/SyncDataBranches_test.py` runs the script against throwaway local git repos.

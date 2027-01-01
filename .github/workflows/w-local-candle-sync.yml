@@ -203,8 +203,8 @@ jobs:
               fi
             elif [[ "$pkl_file" == *"intraday"* ]]; then
               if [ "$file_size" -lt "$INTRADAY_PKL_MIN_SIZE" ]; then
-                echo "Removing undersized intraday pkl: $(basename "$pkl_file") ($((file_size/1024/1024)) MB)"
-                rm -f "$pkl_file"
+                # Intraday files are never deleted (past days must stay available for intraday analysis).
+                echo "Keeping undersized intraday pkl (not deleted, not published): $(basename "$pkl_file") ($((file_size/1024/1024)) MB)"
               fi
             fi
           fi
@@ -273,6 +273,18 @@ jobs:
             DB_SIZE=$(stat -c%s "$DB_FILE" 2>/dev/null || stat -f%z "$DB_FILE")
             DB_MB=$((DB_SIZE/1024/1024))
           fi
+          
+          # PLAINTEXT GUARD: market data is published only as *.pkl.enc / *.db.zip.enc (plus json manifests).
+          
+          # Unstage any plaintext .pkl / .db / .db.zip so it can never reach the public branch.
+          
+          for _plain in $(git diff --cached --name-only --diff-filter=AM | grep -E '\.(pkl|db|db\.zip)$' || true); do
+          
+            git reset -q HEAD -- "$_plain" || true
+          
+            echo "⛔ Not publishing plaintext market data: $_plain"
+          
+          done
           
           git commit -m "Update local candle databases $(date +%Y-%m-%d) - daily:${DAILY_MB:-0}MB intraday:${INTRADAY_MB:-0}MB db:${DB_MB:-0}MB"
           

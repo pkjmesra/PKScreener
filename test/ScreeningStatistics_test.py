@@ -37,6 +37,7 @@ from PKDevTools.classes.log import default_logger as dl
 from PKDevTools.classes.ColorText import colorText
 import pkscreener.classes.ConfigManager as ConfigManager
 import pkscreener.classes.Utility as Utility
+from pkscreener.classes.Pktalib import pktalib
 from pkscreener.classes.ScreeningStatistics import ScreeningStatistics
 from PKDevTools.classes.PKDateUtilities import PKDateUtilities
 
@@ -426,7 +427,6 @@ def test_dataframe_with_inf_findBreakingoutNow(tools_instance):
         "close": [55, 65, np.inf, 85, 95, 105]
     })
     assert tools_instance.findBreakingoutNow(df,df,{},{}) == False
-
 
 # Positive test case for findBreakoutValue function
 def test_findBreakoutValue_positive(tools_instance):
@@ -4845,3 +4845,113 @@ class TestFindCandlePatterns(unittest.TestCase):
     
 
 
+class TestLatestFirstData(unittest.TestCase):
+    """The scans get the latest candle first; an indicator needs the oldest one first."""
+
+    def setUp(self):
+        self.stats = ScreeningStatistics(create_mock_config(), dl())
+
+    def candles(self, close, spread):
+        close, spread = np.asarray(close, dtype=float), np.asarray(spread, dtype=float)
+        df = pd.DataFrame(
+            {"open": close, "high": close + spread, "low": close - spread, "close": close, "volume": 100000.0},
+            index=pd.bdate_range("2025-01-01", periods=len(close)),
+        )
+        return df[::-1]
+
+    def test_atrCompressionValid(self):
+        quiet_now = self.candles([100] * 200, [5] * 180 + [1] * 20)
+        wild_now = self.candles([100] * 200, [1] * 180 + [5] * 20)
+        self.assertTrue(self.stats.atrCompressionValid(quiet_now))
+        self.assertFalse(self.stats.atrCompressionValid(wild_now))
+
+    def test_findRVM(self):
+        calm = self.candles([100] * 300, [1] * 285 + list(np.linspace(1, 5, 15)))
+        self.assertAlmostEqual(self.stats.findRVM(calm, {}, {}).iloc[-1], 100.0)
+
+    def test_buy_and_sell_signals(self):
+        rising = self.candles(np.linspace(100, 200, 250), [1] * 250)
+        falling = self.candles(np.linspace(200, 100, 250), [1] * 250)
+        for name, df in (("rising", rising), ("falling", falling)):
+            with patch("pkscreener.classes.screening.signals.TradingSignals.analyze") as analyze:
+                self.stats.findStrongBuySignals(df, {}, {})
+                self.stats.findStrongSellSignals(df, {}, {})
+                self.stats.findAllBuySignals(df, {}, {})
+                self.stats.findAllSellSignals(df, {}, {})
+            self.assertEqual(analyze.call_count, 4)
+            for call in analyze.call_args_list:
+                self.assertTrue(call.args[0].index.is_monotonic_increasing, name)
+
+    def test_market_regime(self):
+        rising = self.candles(np.linspace(100, 200, 250), [1] * 250)
+        self.assertEqual(self.stats._detect_market_regime(rising[::-1]), "trend")
+
+    def test_findRVM_needs_145_complete_candles(self):
+        df = self.candles([100] * 300, [1] * 285 + list(np.linspace(1, 5, 15)))
+        self.assertEqual(self.stats.findRVM(df.head(144), {}, {}), 0)
+        df.iloc[30, df.columns.get_loc("high")] = np.nan
+        self.assertAlmostEqual(self.stats.findRVM(df, {}, {}).iloc[-1], 100.0)
+
+    def test_validate15MinutePriceVolumeBreakout(self):
+        df = self.candles([100] * 58 + [102, 104], [1] * 60)
+        df["volume"] = [300000.0, 200000.0] + [100000.0] * 58
+        self.assertTrue(self.stats.validate15MinutePriceVolumeBreakout(df))
+        self.assertFalse(self.stats.validate15MinutePriceVolumeBreakout(df.iloc[2:]))
+
+    def test_atr_trailing_stop_scan_reads_the_latest_candle(self):
+        close = [100.0] * 40 + list(np.linspace(100, 80, 120)) + [92.0]  # a jump over the stop on the latest day
+        df = self.candles(close, [1] * 161)
+        df["volume"] = [900000.0] + [300000.0] * 160
+        self.stats.configManager.minVolume = 1
+        self.stats.configManager.strictMode = False
+        with patch.dict("pkscreener.classes.ScreeningStatistics.Imports", {"vectorbt": False}):
+            found, _ = self.stats.findATRTrailingStops(df, buySellAll=1, min_confidence=0, use_scoring=False)
+            found_the_day_before, _ = self.stats.findATRTrailingStops(df.iloc[1:], buySellAll=1, min_confidence=0, use_scoring=False)
+        self.assertTrue(found)
+        self.assertFalse(found_the_day_before)
+
+    def test_validateShortTermBullish_checks_latest_stochrsi_cross(self):
+        # Build 120 rising candles (newest-first) where Ichimoku & MAs are bullish
+        # and StochRSI crosses on today's candle (iloc[0]), NOT 100 candles ago.
+        n = 120
+        close = np.linspace(100.0, 220.0, n)
+        df = self.candles(close, [1.0] * n)
+        df["RSI"] = 60.0
+        df["SSMA"] = df["close"] - 5.0
+        df["SMA"] = df["close"] - 10.0
+        df["LMA"] = df["close"] - 20.0
+        df["FASTK"] = 50.0
+        df["FASTD"] = 50.0
+        # Today (iloc[0]): FASTK > FASTD; Yesterday (iloc[1]): FASTD >= FASTK
+        df.iloc[0, df.columns.get_loc("FASTK")] = 65.0
+        df.iloc[0, df.columns.get_loc("FASTD")] = 55.0
+        df.iloc[1, df.columns.get_loc("FASTK")] = 45.0
+        df.iloc[1, df.columns.get_loc("FASTD")] = 50.0
+        self.assertTrue(self.stats.validateShortTermBullish(df, {}, {}))
+
+        # No cross today -> must return False even if iloc[100]/iloc[101] crossed
+        df.iloc[0, df.columns.get_loc("FASTK")] = 40.0
+        df.iloc[100, df.columns.get_loc("FASTK")] = 65.0
+        df.iloc[100, df.columns.get_loc("FASTD")] = 55.0
+        df.iloc[101, df.columns.get_loc("FASTK")] = 45.0
+        df.iloc[101, df.columns.get_loc("FASTD")] = 55.0
+        self.assertFalse(self.stats.validateShortTermBullish(df, {}, {}))
+
+    def test_validateVCP_accepts_contracting_and_rejects_expanding(self):
+        def build_vcp(pullbacks_pct):
+            # Oldest-first synthetic 3-leg VCP around 100 -> 3 troughs -> current price 98.
+            # validateVCP needs at least 120 candles, so the flat base is long enough for that.
+            pts = [100.0] * 80
+            for pb in pullbacks_pct:
+                trough = 100.0 * (1.0 - pb / 100.0)
+                pts += list(np.linspace(100.0, trough, 8))
+                pts += list(np.linspace(trough, 100.0, 8))[1:]
+            pts += [99.0, 98.5, 98.0]
+            return self.candles(pts, [0.5] * len(pts))
+
+        self.stats.configManager.enableAdditionalVCPFilters = False
+        self.stats.configManager.enableAdditionalVCPEMAFilters = False
+        contracting = build_vcp([20.0, 12.0, 6.0])
+        expanding = build_vcp([6.0, 12.0, 20.0])
+        self.assertTrue(self.stats.validateVCP(contracting, {}, {}, window=3))
+        self.assertFalse(self.stats.validateVCP(expanding, {}, {}, window=3))

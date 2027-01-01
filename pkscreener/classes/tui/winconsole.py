@@ -1,10 +1,11 @@
 """
-Windows console support for the multi-window UI (opt-in; the classic console stays the default).
+Windows console support for the multi-window UI (the default on Windows; ``--classic`` or
+``PKSCREENER_WINDOWS_TUI=0`` selects the classic console).
 
 Everything here is a no-op off Windows, and every ctypes call is wrapped so a missing or
 refused console API makes the caller fall back to the classic console instead of crashing.
 
-Opt in with ``PKSCREENER_WINDOWS_TUI=1`` (or ``--tui`` on the command line).
+Opt out with ``PKSCREENER_WINDOWS_TUI=0`` (or ``--classic`` on the command line).
 Check a machine first with ``python -m pkscreener.classes.tui.wincheck``.
 """
 import os
@@ -18,6 +19,7 @@ STD_ERROR_HANDLE = -12
 ENABLE_PROCESSED_INPUT = 0x0001
 ENABLE_QUICK_EDIT_MODE = 0x0040
 ENABLE_EXTENDED_FLAGS = 0x0080
+ENABLE_MOUSE_INPUT = 0x0010
 ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
 ENABLE_PROCESSED_OUTPUT = 0x0001
 ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
@@ -32,6 +34,12 @@ def opted_in(environ=None):
     """True when the user explicitly asked for the multi-window UI on Windows."""
     environ = os.environ if environ is None else environ
     return str(environ.get(ENV_SWITCH, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def opted_out(environ=None):
+    """True when the user explicitly asked for the classic console on Windows (the multi-window UI is the default)."""
+    environ = os.environ if environ is None else environ
+    return str(environ.get(ENV_SWITCH, "")).strip().lower() in ("0", "false", "no", "off")
 
 
 def _kernel32():  # pragma: no cover - windows only
@@ -69,7 +77,7 @@ def enable_vt():  # pragma: no cover - windows only
         state = {"in": old_in, "out": old_out, "cp": k32.GetConsoleOutputCP(), "hin": hin, "hout": hout}
         if not k32.SetConsoleMode(hout, old_out | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING):
             return False, None
-        new_in = (old_in | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS) & ~ENABLE_QUICK_EDIT_MODE
+        new_in = (old_in | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT) & ~ENABLE_QUICK_EDIT_MODE
         state["vt_in"] = bool(k32.SetConsoleMode(hin, new_in))   # False: keys fall back to msvcrt codes
         k32.SetConsoleOutputCP(CP_UTF8)
         return True, state

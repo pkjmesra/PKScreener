@@ -688,6 +688,10 @@ jobs:
         Tel_Phone_Number: ${{ secrets.Tel_Phone_Number }}
         TEL_SESSION_DATA: ${{ secrets.TEL_SESSION_DATA }}
         SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
+        PK_PLAN_PUBLIC_KEY: ${{ secrets.PK_PLAN_PUBLIC_KEY }}
+        PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
+        PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+        PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
       run: |
         # Quote all values to handle spaces properly
         cat > .env.dev << EOF
@@ -721,6 +725,9 @@ jobs:
         Tel_Phone_Number='$Tel_Phone_Number'
         TEL_SESSION_DATA='$TEL_SESSION_DATA'
         SUBSCRIPTION_ENABLED='$SUBSCRIPTION_ENABLED'
+        PK_PLAN_PUBLIC_KEY='$PK_PLAN_PUBLIC_KEY'
+        PK_PLAN_SIGNING_KEY='$PK_PLAN_SIGNING_KEY'
+        PK_BACKUP_KEY='$PK_BACKUP_KEY'
         EOF
         
         echo "Created .env.dev file with secrets (values quoted)"
