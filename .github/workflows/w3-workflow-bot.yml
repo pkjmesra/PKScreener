@@ -226,6 +226,7 @@ jobs:
         PK_PLAN_PUBLIC_KEY: ${{ secrets.PK_PLAN_PUBLIC_KEY }}
         PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
         PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+        PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || 'auto' }}
       run: |
         # Quote all values to handle spaces properly
         cat > .env.dev << EOF
@@ -262,6 +263,7 @@ jobs:
         PK_PLAN_PUBLIC_KEY='$PK_PLAN_PUBLIC_KEY'
         PK_PLAN_SIGNING_KEY='$PK_PLAN_SIGNING_KEY'
         PK_BACKUP_KEY='$PK_BACKUP_KEY'
+        PK_DB_PROVIDER='$PK_DB_PROVIDER'
         EOF
         
         echo "Created .env.dev file with secrets (values quoted)"

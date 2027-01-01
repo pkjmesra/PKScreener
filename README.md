@@ -691,3 +691,10 @@ Users do not have to remember commands. Any message that is not a `/command` is 
 ## Free scans of the day (Telegram bot)
 
 While subscriptions are enabled, every free-plan user gets two scans free each calendar day - weekends and market holidays included: one regular scan from the `X:12` or `X:14` series and one predefined piped scan from the `P:1` series (`P_1_<n>_12`). The pick is a seeded random choice from the date (`classes/FreeScanOfTheDay.py`), so it is the same for everyone and on every restart for the whole day, needs no stored state, and never equals the previous day's pick. `ScanEntitlements.canRequestScan` allows the day's free scans (with any parameters; for the piped one, any index) and nothing else about plans changes. Free-plan users are told about them on `/start`, in their subscription info and in the `/otp` reply; paying users are not, and nothing is shown when subscriptions are off (everything is free then). `X:1` is not in the pool: its scans are already free as basic scans.
+
+## Database failover (Turso -> encrypted SQLite backup)
+
+Workflows that talk to the database pass `PK_BACKUP_KEY` (GitHub secret) next to `TDU`/`TAT`. The bot and
+the alert-scanner job workflows also set `PK_DB_PROVIDER=auto`: Turso is used while reachable, otherwise the
+database restored from the encrypted backup on `actions-data-download` serves reads. The backup itself is
+produced daily by PKBrokers (`w5-workflow-db-backup.yml`); see the PKBrokers and PKDevTools READMEs.

@@ -263,7 +263,8 @@ PROGRESS_RESPONSE_TIMEOUT = 1
 def applyDatabaseProvider():
     """
     Pick the database for users/subscriptions from the ``dbProvider`` ini setting
-    ("turso" or "sqlite"). An already-set PK_DB_PROVIDER environment variable wins.
+    ("turso", "sqlite", or "auto" = Turso with guarded failover to the encrypted SQLite
+    backup). An already-set PK_DB_PROVIDER environment variable wins.
     Must run before the first DBManager() is created.
     """
     try:
