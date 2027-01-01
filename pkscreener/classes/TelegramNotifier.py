@@ -37,6 +37,7 @@ from PKDevTools.classes.Telegram import (
 )
 
 from pkscreener.classes import ImageUtility
+from pkscreener.classes.AlertSubscriptions import quickSubscribeButtons
 
 
 class TelegramNotifier:
@@ -294,9 +295,7 @@ class TelegramNotifier:
                         from pkscreener.classes import TelegramUI
                         price = '40' if str(scan_id).upper().startswith('P') else '31'
                         reply_markup = {
-                            "inline_keyboard": [
-                                [{"text": "Yes! Subscribe", "callback_data": f"SUB_{scan_id}"}]
-                            ],
+                            "inline_keyboard": quickSubscribeButtons(scan_id),
                         }
                         send_message(
                             message=TelegramUI.card(
@@ -306,7 +305,8 @@ class TelegramNotifier:
                                     TelegramUI.kv("💸", "1-day charge", f"₹ {price} (one-time)"),
                                     "⏰ Alerts run during NSE market hours (IST) for the day of subscription.",
                                     "⚠️ Check your current alerts &amp; balance with /OTP first.",
-                                    "<i>Tapping Yes deducts the charge from your alerts balance.</i>",
+                                    "🔁 After tapping Yes you choose: this day only, or renew automatically on each market day while your alerts balance lasts.",
+                            "<i>The charge is deducted from your alerts balance when you choose.</i>",
                                 ],
                             ),
                             userID=int(user),

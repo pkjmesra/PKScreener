@@ -350,10 +350,15 @@ if __name__ == '__main__':
         now = otpMeta.now_utc()
         doc = otpMeta.load(metadataPath())
         dbManager = DBManager()
-        # Renew any due auto-renewing plans BEFORE checking expirations
+        # Renew due auto-renewing plans and charge credits days BEFORE checking expirations. This job runs
+        # every hour of every day, so it is also the backup for a bot that is down at the open. It is safe
+        # because DBManager never charges on a weekend or NSE holiday (nse-holidays.json) and charges each
+        # day exactly once. The bot still tells the user when it is the one that renews.
         try:
             if hasattr(dbManager, "restoreStandingSubscriptions"):
-                dbManager.restoreStandingSubscriptions(charge=True)
+                outcome = dbManager.restoreStandingSubscriptions(charge=True)
+                if outcome.get("failed"):
+                    print(f"Could not renew yet (will retry on the next run): {outcome['failed']}")
         except Exception as renew_err:
             print(f"Auto-renewal check skipped: {renew_err}")
         users = dbUsersOrNone(dbManager)

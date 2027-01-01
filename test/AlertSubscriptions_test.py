@@ -4,6 +4,7 @@ The real PKDevTools DBManager SQL runs against an in-memory SQLite database that
 remote schema (users, alertsubscriptions, scannerjobs, alertssummary), so the charge, the
 subscriber registration and the "survives a restart" behaviour are exercised for real.
 """
+import re
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -34,6 +35,13 @@ class SqliteDBManager(DBManager):
 
     def connection(self):
         return self.conn
+
+
+@pytest.fixture(autouse=True)
+def every_day_is_a_trading_day(monkeypatch):
+    """These tests use dates relative to today, which can be a weekend or holiday when they run.
+    DBManager skips charging on such days (tested in PKDevTools); here every day may charge."""
+    monkeypatch.setattr(DBManager, "_isTradingDay", staticmethod(lambda ymd: True), raising=False)
 
 
 @pytest.fixture
@@ -425,7 +433,7 @@ def test_end_of_subscription_notices():
 
 
 def test_activate_without_plan_support_is_a_noop():
-    assert A.activateStandingSubscriptions(object()) == {"restored": [], "expired": [], "lapsed": [], "renewed": []}
+    assert A.activateStandingSubscriptions(object()) == {"restored": [], "expired": [], "lapsed": [], "renewed": [], "failed": []}
 
 
 def test_activate_delegates_with_charge():
@@ -789,3 +797,38 @@ def test_has_active_subscription_uses_db_once_per_minute():
     assert db.scannerJobsWithActiveUsers.call_count == 2
     db.scannerJobsWithActiveUsers.side_effect = RuntimeError("db down")
     assert A.hasActiveSubscription(db, 42, now=2000.0) is False
+
+
+# ---- the prompt under an alert message must offer auto-renew, not only a one-day plan ------------
+def test_yes_subscribe_opens_the_once_or_renew_question_for_one_scan():
+    rows = A.quickSubscribeButtons("P_1_1_12")
+    assert rows == [[{"text": "Yes! Subscribe", "callback_data": "SUBQ_P_1_1_12"}]]
+    assert re.match(A.CALLBACK_PATTERN, "SUBQ_P_1_1_12")            # the bot routes it
+    choice = A.parseRenewChoiceRequest("SUBQ_P_1_1_12")
+    assert choice == (A.DAILY, "P_1_1_12")                          # asks, does NOT subscribe yet
+    assert A.parseSubscribeRequest("SUBQ_P_1_1_12") is None
+    buttons = A.renewChoiceButtons(*choice)
+    callbacks = [r[0]["callback_data"] for r in buttons]
+    assert callbacks == ["SUB_P_1_1_12", "SUBC_P_1_1_12"]
+    assert A.parseSubscribeRequest(callbacks[0]) == (A.DAILY, "P_1_1_12", False)      # just today
+    assert A.parseSubscribeRequest(callbacks[1]) == (A.CREDITS, "P_1_1_12", True)     # stored as auto-renew
+    assert "/day" in buttons[1][0]["text"] and all(len(c.encode()) <= 64 for c in callbacks)
+    assert all(re.match(A.CALLBACK_PATTERN, c) for c in callbacks)
+
+
+def test_the_all_scans_renew_question_is_unchanged():
+    buttons = A.renewChoiceButtons(A.ALL_1M, A.ALL_SCANS_ID)
+    assert [r[0]["callback_data"] for r in buttons] == ["SUBA1M_ALL", "SUBRA1M_ALL"]
+
+
+def test_every_alert_message_prompt_uses_the_shared_yes_subscribe_button():
+    """All four places that ask 'subscribe to this alert?' must use the shared helper; a hand-made
+    'Yes! Subscribe' with callback SUB_ can only ever create a non-renewing one-day plan."""
+    import pathlib
+    root = pathlib.Path(A.__file__).resolve().parents[1]
+    for path in root.rglob("*.py"):
+        src = path.read_text(encoding="utf-8", errors="ignore")
+        if path.name != "AlertSubscriptions.py":
+            assert "Yes! Subscribe" not in src, path
+    for name, uses in (("NotificationService.py", 2), ("TelegramNotifier.py", 1), ("MenuManager.py", 1)):
+        assert (root / "classes" / name).read_text(encoding="utf-8").count("quickSubscribeButtons(scan_id)") == uses, name

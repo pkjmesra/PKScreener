@@ -113,6 +113,7 @@ from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalys
 from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
 from pkscreener.classes.AssetsManager import PKAssetsManager
 from pkscreener.classes.PKAnalytics import PKAnalyticsService
+from pkscreener.classes.AlertSubscriptions import quickSubscribeButtons
 
 if __name__ == '__main__':
     multiprocessing.freeze_support()
@@ -1532,12 +1533,10 @@ class TelegramNotifier:
                     
                     if alert_user is None or len(alert_user.scannerJobs) == 0 or str(scan_id) not in alert_user.scannerJobs:
                         reply_markup = {
-                            "inline_keyboard": [
-                                [{"text": f"Yes! Subscribe", "callback_data": f"SUB_{scan_id}"}]
-                            ],
+                            "inline_keyboard": quickSubscribeButtons(scan_id),
                         }
                         
-                        send_message(message=f"🔴 <b>Please check your current alerts, balance and subscriptions using /OTP before subscribing for alerts</b>.🔴 If you are not already subscribed to this alert, would you like to subscribe to this ({scan_id}) automated scan alert for a day during market hours (NSE - IST timezone)? You will need to pay ₹ {'40' if str(scan_id).upper().startswith('P') else '31'} (One time) for automated alerts to {scan_id} all day on the day of subscription. 🔴 If you say <b>Yes</b>, the corresponding charges will be deducted from your alerts balance!🔴",
+                        send_message(message=f"🔴 <b>Please check your current alerts, balance and subscriptions using /OTP before subscribing for alerts</b>.🔴 If you are not already subscribed to this alert, would you like to subscribe to this ({scan_id}) automated scan alert for a day during market hours (NSE - IST timezone)? You will need to pay ₹ {'40' if str(scan_id).upper().startswith('P') else '31'} for automated alerts to {scan_id} all day - after <b>Yes</b> you can choose to renew it automatically on each market day while your alerts balance lasts. 🔴 If you say <b>Yes</b>, the corresponding charges will be deducted from your alerts balance!🔴",
                             userID=int(user),
                             reply_markup=reply_markup)
                     elif alert_user is not None and len(alert_user.scannerJobs) > 0 and str(scan_id) in alert_user.scannerJobs:
