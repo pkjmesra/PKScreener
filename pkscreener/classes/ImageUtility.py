@@ -46,7 +46,6 @@ from PKDevTools.classes.PKDateUtilities import PKDateUtilities
 
 from pkscreener.classes import Utility, ConfigManager
 from pkscreener.classes.Utility import marketStatus
-from pkscreener.classes.ArtTexts import getArtText
 import pkscreener.classes.Fetcher as Fetcher
 
 
@@ -446,6 +445,7 @@ class PKImageTools:
     def _calculateImageDimensions(table, styledTable, label, backtestSummary, 
                                    backtestDetail, addendum, artfont, stdfont):
         """Calculate required image dimensions based on content."""
+        from pkscreener.classes.ArtTexts import getArtText
         startColValue = 100
         
         # Get text dimensions
@@ -512,6 +512,7 @@ class PKImageTools:
                             detailLabel, legendPrefixText, artfont, stdfont,
                             dimensions, bgColor, gridColor, artColor, menuColor):
         """Render all content onto the image."""
+        from pkscreener.classes.ArtTexts import getArtText
         startColValue = dimensions['startColValue']
         rowPixelRunValue = 9
         

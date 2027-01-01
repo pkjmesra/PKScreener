@@ -35,7 +35,6 @@ from PKDevTools.classes.Utils import random_user_agent
 from PKDevTools.classes.Environment import PKEnvironment
 
 from pkscreener.classes import VERSION, Changelog, Utility
-from pkscreener.classes.ArtTexts import getArtText
 from pkscreener.classes.Utility import marketStatus, STD_ENCODING, lastScreened
 import pkscreener.classes.Fetcher as Fetcher
 
@@ -77,6 +76,7 @@ class PKConsoleTools:
 
         def provider(new_art=False, compact=None):
             """compact=True: shortest art (results on screen); False: a regular art again; None: as it was."""
+            from pkscreener.classes.ArtTexts import getArtText
             if compact is not None:
                 state["compact"] = bool(compact)
             if state["compact"]:
@@ -105,6 +105,7 @@ class PKConsoleTools:
             - Returns early if running intraday analysis
         """
         from pkscreener.classes import tui
+        from pkscreener.classes.ArtTexts import getArtText
         if tui.is_active():
             # Multi-window UI: menus/prompts live in the Command window, the banner goes to the
             # Banner & Progress window. Results are never wiped by a menu cycle (forceTop); a

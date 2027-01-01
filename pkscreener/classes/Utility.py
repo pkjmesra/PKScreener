@@ -59,8 +59,6 @@ from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher
 from pkscreener.classes.MarketStatus import MarketStatus
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.Utils import random_user_agent
-
-from pkscreener.classes.ArtTexts import getArtText
 from PKDevTools.classes.NSEMarketStatus import NSEMarketStatus
 
 import PIL.Image

@@ -306,9 +306,11 @@ def getArtText(compact=False, force=False) -> str:
 
     # The console banner is opt-in (config showBanner, off by default): print nothing when it is off.
     # (The start-up splash of a frozen build is separate - see splash.py - and is not affected.)
-    if not force and not _bannerEnabled():
+    if not force:
         return ""
-
+    elif not _bannerEnabled():
+        if not force:
+            return ""
     if compact and _bannerEnabled():
         # The shortest listed art (5 rows, UPI id and flag included as-is): used while results are on
         # screen so the Final Results window gets the height. Same version/system suffix.
@@ -349,4 +351,4 @@ def getArtText(compact=False, force=False) -> str:
     sysName, _, _, _, _ = PKSystem.get_platform()
     
     # Return a random art text with system info and version number
-    return f"{random.choice(artTexts)}{sysName} | v{VERSION}" if not force else f"{sysName} | v{VERSION}"
+    return f"{random.choice(artTexts)}{sysName} | v{VERSION}" if force else f"{sysName} | v{VERSION}"
