@@ -1,0 +1,23 @@
+{
+  "created_at": "2027-01-01T14:03:26.213980+00:00",
+  "digest": "2a8001eca8f65f5900c6c878a3619441eb6d9f4792fb12ef72b5cc1b846b4900",
+  "enc_bytes": 82781,
+  "enc_file": "pkscreener_data.db.enc",
+  "enc_sha256": "f168257d27e20b98f64e41b4f52ef0f0b124a51fd5da2746192af8028e74c581",
+  "tables": {
+    "alertssummary": 352,
+    "alertsubscriptions": 7,
+    "datakeys": 2,
+    "instrument_history": 0,
+    "instrument_last_update": 0,
+    "instruments": 0,
+    "market_depth": 0,
+    "opennotices": 6,
+    "planconfig": 0,
+    "scannerjobs": 0,
+    "standingsubscriptions": 0,
+    "ticks": 0,
+    "users": 1253
+  },
+  "version": 1
+}
