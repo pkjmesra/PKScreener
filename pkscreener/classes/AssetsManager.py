@@ -114,6 +114,7 @@ class PKAssetsManager:
     _stock_code_cache = {}
     _stock_code_cache_time = {}
     _encrypted_manifest_cache = None
+    _encrypted_failure_reason = None  # why the last encrypted load failed (shown to the user)
     _encrypted_manifest_time = 0.0
     _encrypted_data_cache = {} 
     # Historical intraday analysis: "YYYY-MM-DD" of the trading day to analyse (None = latest session).
@@ -1974,7 +1975,13 @@ class PKAssetsManager:
 
     @staticmethod
     def _fetch_datakeys_turso_http(key_date: str = None):
-        """Query (baseKey, paidKey) for key_date (or latest) from Turso over HTTPS."""
+        """Query (baseKey, paidKey) for key_date (or latest) from Turso over HTTPS.
+
+        Returns ``(None, None)`` without any network call when ``PK_DB_PROVIDER=sqlite`` (the encrypted
+        SQLite file is then the primary database and Turso must not be contacted).
+        """
+        if str(os.environ.get("PK_DB_PROVIDER", "")).strip().lower() == "sqlite":
+            return None, None
         try:
             from PKDevTools.classes.Environment import PKEnvironment
             secrets = PKEnvironment().allSecrets or {}
@@ -2034,8 +2041,11 @@ class PKAssetsManager:
             return base_k, paid_k, False
         base_k, paid_k = PKUserRegistration.getDataKeys()
         if paid_k and key_date:
-            # The plan PDF carries one paid key per recent day (historical intraday files).
-            paid_k = PKUserRegistration.getPaidKeyForDate(key_date) or paid_k
+            # The plan PDF carries one paid key per recent day (historical intraday files).  A PDF
+            # issued before key rings existed has none: only then may the single latest key stand in.
+            # Otherwise a missing day must stay missing - another day's key can never decrypt it.
+            ring = getattr(PKUserRegistration(), "_paidKeyring", None) or {}
+            paid_k = PKUserRegistration.getPaidKeyForDate(key_date) or (None if ring else paid_k)
         if base_k or paid_k:
             return base_k, paid_k, PKUserRegistration.isTrialMode()
         # Local developer / maintainer fallback when admin keys or .env.dev TDU/TAT are explicitly present
@@ -2091,7 +2101,13 @@ class PKAssetsManager:
             if not base_key and not paid_key:
                 return stockDict, False
             now = time.time()
-            if (
+            PKAssetsManager._encrypted_failure_reason = None
+            historical_intraday = bool(isIntraday and PKAssetsManager.analysisDate)
+            if historical_intraday:
+                # A past day is addressed by its own dated file and key: the manifest describes only
+                # the LATEST day and may be absent/stale, so it must never gate a historical load.
+                manifest = {}
+            elif (
                 not forceRedownload
                 and PKAssetsManager._encrypted_manifest_cache is not None
                 and (now - PKAssetsManager._encrypted_manifest_time) < 300
@@ -2162,18 +2178,25 @@ class PKAssetsManager:
 
                 stockData = None
                 last_err = None
+                file_seen = False
+                no_key_for_day = False
                 refresh_blob = bool(forceRedownload or isTrading)
                 for enc_name, aad_date in candidates:
                     for attempt_refresh in ([True] if refresh_blob else [False, True]):
                         blob = PKAssetsManager._fetch_encrypted_blob(enc_name, forceRedownload=attempt_refresh)
                         if not blob:
                             break
+                        file_seen = True
                         try:
                             key_to_use = paid_key
                             if aad_date != latest_date:
                                 _, date_paid, _ = PKAssetsManager._resolve_session_data_keys(key_date=aad_date)
                                 if date_paid:
                                     key_to_use = date_paid
+                                elif historical_intraday:
+                                    no_key_for_day = True
+                                    last_err = f"{enc_name}: no key for {aad_date} in your plan"
+                                    break
                             raw = PKDataCrypto.decryptBytes(
                                 blob, key_to_use, aad=f"{aad_date}:intraday:minute".encode("utf-8")
                             )
@@ -2189,6 +2212,20 @@ class PKAssetsManager:
                 if stockData is None:
                     if last_err:
                         default_logger().warning(f"Intraday encrypted data decrypt failed: {last_err}")
+                    if no_key_for_day:
+                        PKAssetsManager._encrypted_failure_reason = (
+                            f"your plan file has no key for {candidates[0][1]} (it carries the last 90 days of keys). "
+                            "Log in again or send /otp to the bot to refresh your plan file"
+                        )
+                    elif candidates and not file_seen:
+                        PKAssetsManager._encrypted_failure_reason = (
+                            f"{candidates[0][0]} was not found on the actions-data-download branch"
+                        )
+                    elif last_err:
+                        PKAssetsManager._encrypted_failure_reason = (
+                            "the file exists but could not be decrypted with your key for that day "
+                            "(your plan PDF may not carry that day's key: re-issue it with /otp)"
+                        )
                     return stockDict, False
             else:
                 if not base_key:
@@ -2396,8 +2433,10 @@ class PKAssetsManager:
         if isIntraday and PKAssetsManager.analysisDate and not stockDataLoaded:
             OutputControls().printOutput(
                 colorText.FAIL
-                + f"\n  [+] Encrypted intraday data for {PKAssetsManager.analysisDate} is not available "
-                + "(file missing, or your plan has no key for that day)."
+                + f"\n  [+] Encrypted intraday data for {PKAssetsManager.analysisDate} is not available: "
+                + (PKAssetsManager._encrypted_failure_reason
+                   or "file missing, or your plan has no key for that day")
+                + "."
                 + colorText.END
             )
             return stockDict  # never substitute another day's data for a historical analysis

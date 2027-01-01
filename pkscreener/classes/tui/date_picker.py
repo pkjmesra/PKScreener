@@ -7,7 +7,7 @@ Enter = confirm, any other key = cancel (latest session is analysed).
 """
 from datetime import timedelta
 
-MAX_DAYS_BACK = 364
+MAX_DAYS_BACK = 90  # matches the 90-day paid key ring carried in the plan PDF
 
 
 def _weekday_on_or_before(d):
@@ -28,7 +28,7 @@ def latest_session(now):
 
 
 def step_date(current, direction, latest, max_days_back=MAX_DAYS_BACK):
-    """Return the new day after one arrow press, skipping weekends and clamped to [latest-364d, latest]."""
+    """Return the new day after one arrow press, skipping weekends and clamped to [latest-90d, latest]."""
     floor = _weekday_on_or_after(latest - timedelta(days=max_days_back))
     if direction == "LEFT":
         new = _weekday_on_or_before(current - timedelta(days=1))

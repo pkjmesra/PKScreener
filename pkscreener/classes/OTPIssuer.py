@@ -115,7 +115,7 @@ def data_keys_for_model(model, db_manager=None):
 
 
 
-KEYRING_DAYS = 30
+KEYRING_DAYS = 90  # calendar days of paid keys carried in the plan PDF = how far back historical analysis can go
 
 
 def data_keyring_for_model(model, db_manager=None, days=KEYRING_DAYS):

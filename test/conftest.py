@@ -7,10 +7,17 @@ Test-suite-wide isolation so unit tests stay fast and deterministic.
 * time.sleep is capped so retry/back-off/spinner code cannot stall a test.
 """
 import os
+import platform
 import socket
 import time
 
 import pytest
+
+# platform.platform() reads /System/Library/CoreServices/SystemVersion.plist on its first call and caches
+# the result. Warm it once here so that first call can never land inside a test that patches
+# builtins.open (and asserts on its calls), which made several tests randomly flaky on macOS.
+platform.platform()
+platform.system()
 
 _LOCAL = {"localhost", "127.0.0.1", "::1", "0.0.0.0", ""}
 _real_getaddrinfo = socket.getaddrinfo

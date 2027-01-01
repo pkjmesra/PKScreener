@@ -346,9 +346,13 @@ the workflows never delete an earlier day's intraday file).
 - From the command line: `--analysisdate YYYY-MM-DD` (typed entry exists only here and as the fallback when there is no terminal).
 - The day's daily candle and morning window are rebuilt from that day's data only; an analysis never silently falls back
   to another day's file. If the day's file is missing or cannot be decrypted, the run says so and stops.
-- Decrypting a past day needs that day's key. Paid users' OTP PDF now carries a **key ring of the last 30 days** (not only
-  today's key), so their console can open recent days; the owner/maintainers read keys straight from the key store.
-  A PDF issued before this change only opens the day it was issued for: request `/otp` again.
+- Decrypting a past day needs that day's key. Paid users' OTP PDF carries a **key ring of the last 90 calendar days**
+  (not only today's key), and the date picker offers at most 90 days back, so every selectable day has a key. Only days
+  that have a `datakeys` row can be in the ring. The owner/maintainers read keys straight from the key store.
+  A PDF issued before the 90-day ring holds fewer days (or only its own day): request `/otp` again to refresh it.
+  If a chosen day is not in your plan file the run says exactly that (and why) instead of a generic error, and a
+  missing day is never decrypted with another day's key.
+- The historical load never depends on `data_manifest.json` (that file only describes the latest day).
 
 ### Alert log and alert-time analysis
 
@@ -737,3 +741,16 @@ place that shows or charges a price reads them: `/otp` and `/start` plan lists, 
 auto-renew text, charging, the validity of new purchases, and matching a payment amount to a plan. Changes apply at once
 in the bot process that made them and within about 5 seconds in other processes. A plan's stored model id stays its
 original number (31, 40, 130...), so existing subscribers are not affected by a price change.
+
+### GitHub SQLite is the primary database
+* The provider is taken from the repo variable `PK_DB_PROVIDER`, else the secret of the same name, else **`sqlite`**
+  (`pkscreener.ini` `dbprovider` is only the local-development default). With `sqlite`, users, subscriptions, alert
+  summaries, plan config and data keys live in the encrypted `pkscreener_data.db.enc` on the `actions-data-download`
+  branch (key: `PK_BACKUP_KEY`); Turso is not contacted, including the direct data-key lookup in `AssetsManager`.
+* `w3-workflow-bot.yml` (PKScreener bot): one run at a time (`concurrency`, `cancel-in-progress: false`). After the bot
+  exits, **whatever the exit reason**, a `Publish database to GitHub` step applies every queued write and commits the
+  database; the self-trigger for the next run starts only if that step succeeded. The bot is a prebuilt binary, so
+  it is given `PK_DB_PROVIDER` and `PK_BACKUP_KEY` in its real environment, and the publish step installs
+  PKDevTools from the repository's `main` branch (falling back to PyPI) and refuses to pass without
+  `DBManager.publishAtExit`.
+* The plan PDF's key ring covers up to 90 days, and intraday analysis can go back at most 90 days (see above).

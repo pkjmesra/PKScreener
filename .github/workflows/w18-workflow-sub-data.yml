@@ -111,6 +111,7 @@ jobs:
           TDU: ${{ secrets.TURSO_DATABASE_URL }}
           TAT: ${{ secrets.TURSO_AUTH_TOKEN }}
           PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+          PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
           MCU: ${{ secrets.MCU }}
           MCAP: ${{ secrets.MCAP }}
           MCL: ${{ secrets.MCL }}

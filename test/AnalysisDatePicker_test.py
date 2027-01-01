@@ -18,8 +18,15 @@ def test_up_down_move_one_week_and_clamp_to_latest():
     assert step_date(MON, "DOWN", MON) == date(2026, 12, 21)
 
 
-def test_clamped_to_364_days_back():
-    assert step_date(date(2026, 1, 5), "DOWN", MON) >= date(2025, 12, 29)
+def test_clamped_to_90_days_back():
+    """Matches the 90-day paid key ring: the picker never offers a day the plan file has no key for."""
+    from datetime import timedelta
+    floor = MON - timedelta(days=90)
+    assert step_date(date(2026, 1, 5), "DOWN", MON) >= floor
+    day = MON
+    for _ in range(200):
+        day = step_date(day, "LEFT", MON)
+    assert floor <= day < floor + timedelta(days=5)
 
 
 def test_latest_session_on_weekend_is_friday():
