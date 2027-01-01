@@ -8782,7 +8782,7 @@ class ScreeningStatistics:
                 if idx < len(data_reset):
                     data_reset.loc[idx, "tops"] = data_reset.loc[idx, "high"]
             
-            for idx in top_indices[-8:]:
+            for idx in bot_indices[-8:]:
                 if idx < len(data_reset):
                     data_reset.loc[idx, "bots"] = data_reset.loc[idx, "low"]
             

@@ -4939,8 +4939,9 @@ class TestLatestFirstData(unittest.TestCase):
 
     def test_validateVCP_accepts_contracting_and_rejects_expanding(self):
         def build_vcp(pullbacks_pct):
-            # Oldest-first synthetic 3-leg VCP around 100 -> 3 troughs -> current price 98
-            pts = [100.0] * 60
+            # Oldest-first synthetic 3-leg VCP around 100 -> 3 troughs -> current price 98.
+            # validateVCP needs at least 120 candles, so the flat base is long enough for that.
+            pts = [100.0] * 80
             for pb in pullbacks_pct:
                 trough = 100.0 * (1.0 - pb / 100.0)
                 pts += list(np.linspace(100.0, trough, 8))

@@ -307,3 +307,113 @@ def test_macd_is_part_of_the_signal():
     score, reason = TradingSignals()._analyze_macd(pd.DataFrame({"close": close}), pktalib)
     assert score > 0.5
     assert reason.startswith("MACD")
+
+
+# --- Regression: f6a603b4c6 removed `weight = self.WEIGHTS.get(...)` so analyze() raised
+# NameError('weight') for every stock (all signal scans returned nothing). ---------------
+def _flat_df(n=260):
+    import numpy as np
+    import pandas as pd
+    c = 100 + np.sin(np.arange(n) / 7.0)
+    return pd.DataFrame(
+        {"open": c, "high": c * 1.01, "low": c * 0.99, "close": c, "volume": np.full(n, 1e6)},
+        index=pd.date_range("2025-01-01", periods=n, freq="B"),
+    )
+
+
+def test_analyze_does_not_raise_and_returns_a_result():
+    from pkscreener.classes.screening.signals import TradingSignals, SignalResult
+    res = TradingSignals().analyze(_flat_df())
+    assert isinstance(res, SignalResult)
+    assert 0 <= res.confidence <= 100
+
+
+def test_neutral_signals_score_exactly_50(monkeypatch):
+    """Every analyzer neutral (0.5) must give score 50 => NEUTRAL, confidence 0
+    (it was 55 = weak buy while death_cross had no weight)."""
+    from pkscreener.classes.screening.signals import TradingSignals, SignalStrength
+    ts = TradingSignals()
+    for name in ("_analyze_macd", "_analyze_atr_trailing", "_analyze_volume", "_analyze_ma_crossover",
+                 "_analyze_price_action", "_analyze_momentum", "_analyze_death_cross"):
+        monkeypatch.setattr(ts, name, lambda *a, **k: (0.5, None))
+    monkeypatch.setattr(ts, "_analyze_rsi", lambda *a, **k: (0.5, None, 50.0))
+    res = ts.analyze(_flat_df())
+    assert res.signal == SignalStrength.NEUTRAL
+    assert res.confidence == 0
+
+
+def test_every_scored_signal_has_a_weight():
+    from pkscreener.classes.screening.signals import TradingSignals
+    assert {"rsi", "macd", "atr_trailing", "volume", "ma_crossover",
+            "price_action", "momentum", "death_cross"} <= set(TradingSignals.WEIGHTS)
+
+
+# --- Strong Sell must be reachable --------------------------------------------------------
+def _trend_df(kind, n=260):
+    import numpy as np
+    import pandas as pd
+    t = np.arange(n)
+    c = {"up": 100 + t * 0.5, "down": 300 - t * 0.5}[kind].astype(float)
+    return pd.DataFrame(
+        {"open": c, "high": c * 1.005, "low": c * 0.995, "close": c, "volume": np.full(n, 1e6)},
+        index=pd.date_range("2025-01-01", periods=n, freq="B"),
+    )
+
+
+def test_atr_trailing_stop_is_bullish_in_uptrend_and_bearish_in_downtrend():
+    """The old test `close < (close - 2*ATR) * 0.98` could never be true => never a sell."""
+    from pkscreener.classes.screening.signals import TradingSignals
+    from pkscreener.classes.Pktalib import pktalib
+    ts = TradingSignals()
+    up, _ = ts._analyze_atr_trailing(_trend_df("up"), pktalib)
+    down, reason = ts._analyze_atr_trailing(_trend_df("down"), pktalib)
+    assert up > 0.5
+    assert down < 0.5 and "below" in reason
+
+
+def test_score_bands_and_strong_sell_cutoff():
+    from pkscreener.classes.screening.signals import TradingSignals, SignalStrength as S
+    ts = TradingSignals()
+    assert ts._score_to_signal(29.9) == S.STRONG_SELL
+    assert ts._score_to_signal(30.0) == S.SELL
+    assert ts._score_to_signal(34.9) == S.SELL
+    assert ts._score_to_signal(35.0) == S.WEAK_SELL
+    assert ts._score_to_signal(50.0) == S.NEUTRAL
+    assert ts.STRONG_SELL_MIN_CONFIDENCE == (50 - ts.STRONG_SELL_BELOW) * 2
+
+
+def test_find_strong_sells_agrees_with_the_band(monkeypatch):
+    """Every analyzer at its bearish extreme must be a Strong Sell (and pass the confidence gate)."""
+    from pkscreener.classes.screening.signals import TradingSignals
+    ts = TradingSignals()
+    for name in ("_analyze_macd", "_analyze_atr_trailing", "_analyze_volume", "_analyze_ma_crossover",
+                 "_analyze_price_action", "_analyze_momentum", "_analyze_death_cross"):
+        monkeypatch.setattr(ts, name, lambda *a, **k: (0.2, "bearish"))
+    monkeypatch.setattr(ts, "_analyze_rsi", lambda *a, **k: (0.2, "bearish", 75.0))
+    assert ts.find_strong_sells(_flat_df()) is True
+    assert ts.find_strong_buys(_flat_df()) is False
+
+
+def test_buy_bands_are_reachable_and_ordered():
+    from pkscreener.classes.screening.signals import TradingSignals, SignalStrength as S
+    ts = TradingSignals()
+    assert ts._score_to_signal(60.0) == S.STRONG_BUY
+    assert ts._score_to_signal(59.9) == S.BUY
+    assert ts._score_to_signal(57.0) == S.BUY
+    assert ts._score_to_signal(56.9) == S.WEAK_BUY
+    assert ts._score_to_signal(55.0) == S.WEAK_BUY
+    assert ts._score_to_signal(54.9) == S.NEUTRAL
+    # thresholds must stay ordered so no band can be swallowed by another
+    assert ts.WEAK_BUY_ABOVE < ts.BUY_ABOVE < ts.STRONG_BUY_ABOVE
+    assert ts.STRONG_BUY_MIN_CONFIDENCE == (ts.STRONG_BUY_ABOVE - 50) * 2
+
+
+def test_find_strong_buys_agrees_with_the_band(monkeypatch):
+    from pkscreener.classes.screening.signals import TradingSignals
+    ts = TradingSignals()
+    for name in ("_analyze_macd", "_analyze_atr_trailing", "_analyze_volume", "_analyze_ma_crossover",
+                 "_analyze_price_action", "_analyze_momentum", "_analyze_death_cross"):
+        monkeypatch.setattr(ts, name, lambda *a, **k: (0.8, "bullish"))
+    monkeypatch.setattr(ts, "_analyze_rsi", lambda *a, **k: (0.8, "bullish", 25.0))
+    assert ts.find_strong_buys(_flat_df()) is True
+    assert ts.find_strong_sells(_flat_df()) is False
