@@ -7,6 +7,7 @@ Rules locked in here:
   * a changed data key refreshes every still-valid OTP PDF (same OTP) and the rebuilt PDF keeps its key ring.
 """
 import ast
+import os
 import re
 from pathlib import Path
 
@@ -78,3 +79,25 @@ def test_key_refresh_module_is_standalone_so_the_workflow_can_load_it_by_path():
     source = (ROOT / "pkscreener/classes/OTPKeyRefresh.py").read_text()
     imported = {n.names[0].name.split(".")[0] for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Import)}
     assert imported <= {"importlib", "os"}                      # stdlib only
+
+
+def _calls_to_restore(path):
+    """(charge keyword value or None) for every restoreStandingSubscriptions(...) call in a file."""
+    tree = ast.parse(open(path).read())
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "restoreStandingSubscriptions":
+            kw = {k.arg: getattr(k.value, "value", None) for k in node.keywords}
+            found.append(kw.get("charge", True))      # the DB default is charge=True
+    return found
+
+
+def test_hourly_subscription_job_is_a_charging_backup_for_the_bot():
+    """w18 runs every hour: it renews on trading days when the bot is down at the open. That is safe only
+    because DBManager never charges on weekends/holidays (tested in PKDevTools) - so it must charge,
+    and the bot must charge too."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    job = _calls_to_restore(os.path.join(root, ".github", "workflows", "subworkflows.py"))
+    assert job and all(c is True for c in job), job
+    bot = _calls_to_restore(os.path.join(root, "pkscreener", "pkscreenerbot.py"))
+    assert bot == [True], bot

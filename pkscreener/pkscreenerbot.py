@@ -1580,15 +1580,20 @@ def subscriptionMonitorArgs(options):
 
 
 standing_plans_activated_on = None
+standing_plans_failed_attempts = 0
+# The watchdog calls this every minute. A renewal that hit a transient DB error is retried on the next
+# tick; after this many failed rounds (about half an hour) the day is closed so the DB is not hammered.
+STANDING_PLANS_MAX_RETRIES = 30
 
 
 def activateStandingPlansOncePerDay(dbManager):
     """
     First thing on a market day: bring back the weekly / monthly / credits subscriptions the
-    daily reset kept, charge each credits subscription its day, and tell users whose plan
-    ended or lapsed. Safe to call repeatedly (and after a bot restart): it acts once a day.
+    daily reset kept, charge each credits subscription its day, renew the auto-renew plans, and tell
+    users whose plan ended, renewed or lapsed. Safe to call repeatedly (and after a bot restart):
+    once a day has been handled it does nothing; a day with an unfinished renewal is retried.
     """
-    global standing_plans_activated_on
+    global standing_plans_activated_on, standing_plans_failed_attempts
     today = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
     if standing_plans_activated_on == today:
         return
@@ -1597,7 +1602,17 @@ def activateStandingPlansOncePerDay(dbManager):
     except Exception as e:  # pragma: no cover
         logger.error(f"activateStandingPlansOncePerDay failed (will retry): {e}")
         return
-    standing_plans_activated_on = today
+    failed = outcome.get("failed") or []
+    if failed:
+        standing_plans_failed_attempts += 1
+        logger.warning(f"{len(failed)} standing plan(s) could not be renewed yet "
+                       f"(attempt {standing_plans_failed_attempts}/{STANDING_PLANS_MAX_RETRIES}): {failed}")
+        if standing_plans_failed_attempts >= STANDING_PLANS_MAX_RETRIES:
+            standing_plans_activated_on = today   # give up for today
+            standing_plans_failed_attempts = 0
+    else:
+        standing_plans_activated_on = today
+        standing_plans_failed_attempts = 0
     from PKDevTools.classes.Telegram import send_message
     for userId, text in AlertSubs.endOfSubscriptionNotices(outcome):
         try:
