@@ -41,7 +41,7 @@ from PKDevTools.classes.multiprocessing_logging import LogQueueReader
 from PKDevTools.classes.SuppressOutput import SuppressOutput
 from PKDevTools.classes.FunctionTimeouts import exit_after
 
-from pkscreener.classes.PKAnalytics import AnalyticsCategory, track_event, track_performance
+from pkscreener.classes.PKAnalytics import AnalyticsCategory, track_event, track_performance, report_error
 from pkscreener.classes.StockScreener import StockScreener
 from pkscreener.classes.CandlePatterns import CandlePatterns
 from pkscreener.classes.ConfigManager import parser, tools
@@ -69,6 +69,22 @@ class PKScanRunner:
     _cached_results_queue = None
     _cached_logging_queue = None
     _cached_log_queue_reader = None
+    _cached_worker_signature = None
+    _cached_stock_keys = frozenset()
+
+    @staticmethod
+    def _ensure_fd_limit(min_soft=4096):
+        """Raise the POSIX soft open-file limit (macOS defaults to 256) to avoid EMFILE."""
+        if sys.platform.startswith("win"):
+            return
+        try:
+            import resource
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            target = min(min_soft, hard) if hard != resource.RLIM_INFINITY else min_soft
+            if soft < target:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        except Exception:
+            pass
 
     @staticmethod
     def cleanup():
@@ -85,6 +101,8 @@ class PKScanRunner:
             PKScanRunner._cached_consumers = None
             PKScanRunner._cached_tasks_queue = None
             PKScanRunner._cached_results_queue = None
+            PKScanRunner._cached_worker_signature = None
+            PKScanRunner._cached_stock_keys = frozenset()
             
     @staticmethod
     def initDataframes():
@@ -149,9 +167,12 @@ class PKScanRunner:
         Returns:
             tuple: (tasks_queue, results_queue, totalConsumers, logging_queue)
         """
+        PKScanRunner._ensure_fd_limit()
         tasks_queue = multiprocessing.JoinableQueue()
         results_queue = multiprocessing.Queue()
-        logging_queue = multiprocessing.Queue()
+        if PKScanRunner._cached_logging_queue is None:
+            PKScanRunner._cached_logging_queue = multiprocessing.Queue()
+        logging_queue = PKScanRunner._cached_logging_queue
         cpu_count = multiprocessing.cpu_count()
         # OPTIMIZATION: For specific stock scans with known stockCodes, use fewer consumers
         # Process creation overhead is significant; fewer consumers = faster startup
@@ -503,8 +524,11 @@ class PKScanRunner:
             stockDictSecondary (dict): Secondary stock data dictionary (intraday)
         """
         for worker in consumers:
-            worker.objectDictionaryPrimary = stockDictPrimary
-            worker.objectDictionarySecondary = stockDictSecondary
+            # DO NOT do: stockDictSecondary = manager.dict()
+            stockDictPrimary.clear()
+            stockDictPrimary.update(stockDictPrimary)
+            stockDictSecondary.clear()
+            stockDictSecondary.update(stockDictSecondary)
             worker.refreshDatabase = True
     
     @staticmethod
@@ -549,19 +573,11 @@ class PKScanRunner:
                 menuOption, keyboardInterruptEvent, screenCounter, screenResultsCounter,
                 stockDictPrimary, stockDictSecondary, items, executeOption, userPassedArgs)
             try:
-                if logging_queue is None:
-                    logging_queue = multiprocessing.Queue()
-                    default_logger().warning("logging_queue was None, created new one")
-                try:
-                    if logging_queue is not None:
-                        log_queue_reader = LogQueueReader(logging_queue)
-                        log_queue_reader.daemon = True
-                        log_queue_reader.start()
-                        default_logger().debug("LogQueueReader started successfully")
-                    else:
-                        default_logger().warning("logging_queue is None, log reader not started")
-                except Exception as e:
-                    default_logger().error(f"Failed to start LogQueueReader: {e}", exc_info=True)
+                if logging_queue is not None and PKScanRunner._cached_log_queue_reader is None:
+                    PKScanRunner._cached_log_queue_reader = LogQueueReader(logging_queue)
+                    PKScanRunner._cached_log_queue_reader.daemon = True
+                    PKScanRunner._cached_log_queue_reader.start()
+                    default_logger().debug("LogQueueReader started successfully")
             except:  # pragma: no cover
                 pass
 
@@ -639,30 +655,53 @@ class PKScanRunner:
         Returns:
             tuple: (tasks_queue, results_queue, consumers, logging_queue)
         """
-        # If we already have living consumers, reuse them
-        if (PKScanRunner._cached_consumers is not None and 
-            all(worker.is_alive() for worker in PKScanRunner._cached_consumers if hasattr(worker, 'is_alive'))):
-            
-            tasks_queue = PKScanRunner._cached_tasks_queue
-            results_queue = PKScanRunner._cached_results_queue
-            consumers = PKScanRunner._cached_consumers
-            logging_queue = PKScanRunner._cached_logging_queue
-            
-            # Update worker internal data (stock dictionaries, refresh flag)
-            for worker in consumers:
-                worker.objectDictionaryPrimary = stockDictPrimary
-                worker.objectDictionarySecondary = stockDictSecondary
-                worker.refreshDatabase = True   # force refresh of internal data
-                worker.paused = False           # ensure they are not paused
-            
-            # Clear any leftover results from previous scan
-            while not results_queue.empty():
-                try:
-                    results_queue.get_nowait()
-                except:
-                    break
-            
-            return tasks_queue, results_queue, consumers, logging_queue
+        in_intraday_analysis = bool(getattr(userPassedArgs, "runintradayanalysis", False))
+        current_signature = (
+            "INTRADAY_ANALYSIS" if in_intraday_analysis else str(menuOption).upper(),
+            PKScanRunner.configManager.period,
+            PKScanRunner.configManager.duration,
+            bool(stockDictSecondary),
+            in_intraday_analysis,
+        )
+        requested_keys = (
+            frozenset(stockDictPrimary.keys())
+            if hasattr(stockDictPrimary, "keys")
+            else frozenset()
+        )
+        is_piped_or_monitor = userPassedArgs is not None and (
+            userPassedArgs.monitor is not None
+            or (userPassedArgs.options is not None and "|" in str(userPassedArgs.options))
+            or in_intraday_analysis
+        )
+
+        # Reuse living consumers only if their forked data/timeframe still covers this scan
+        if PKScanRunner._cached_consumers is not None:
+            can_reuse = (
+                all(worker.is_alive() for worker in PKScanRunner._cached_consumers if hasattr(worker, "is_alive"))
+                and PKScanRunner._cached_worker_signature == current_signature
+                and requested_keys.issubset(PKScanRunner._cached_stock_keys)
+                and (is_piped_or_monitor or not PKDateUtilities.isTradingTime())
+            )
+            if can_reuse:
+                tasks_queue = PKScanRunner._cached_tasks_queue
+                results_queue = PKScanRunner._cached_results_queue
+                consumers = PKScanRunner._cached_consumers
+                logging_queue = PKScanRunner._cached_logging_queue
+                for worker in consumers:
+                    worker.paused = False
+                while not results_queue.empty():
+                    try:
+                        results_queue.get_nowait()
+                    except Exception:
+                        break
+                return tasks_queue, results_queue, consumers, logging_queue
+            # Different menu/universe/timeframe or stale live-market data: cleanly tear down old workers
+            PKScanRunner.terminateAllWorkers(
+                userPassedArgs=userPassedArgs,
+                consumers=PKScanRunner._cached_consumers,
+                tasks_queue=PKScanRunner._cached_tasks_queue,
+                testing=False,
+            )
         
         # Otherwise, create new workers (first time only)
         tasks_queue, results_queue, totalConsumers, logging_queue = PKScanRunner.initQueues(len(items), userPassedArgs)
@@ -681,8 +720,8 @@ class PKScanRunner:
                         logging_queue,
                         screenCounter,
                         screenResultsCounter,
-                        (stockDictPrimary if menuOption not in ["C"] else None),
-                        (stockDictSecondary if menuOption not in ["C"] else None),
+                        (stockDictPrimary if (menuOption not in ["C"] or stockDictPrimary) else None),
+                        (stockDictSecondary if (menuOption not in ["C"] or stockDictSecondary) else None),
                         PKScanRunner.fetcher.proxyServer,
                         keyboardInterruptEvent,
                         default_logger(),
@@ -690,8 +729,8 @@ class PKScanRunner:
                         PKScanRunner.configManager,
                         PKScanRunner.candlePatterns,
                         scr,
-                        (cache_file if (exists and menuOption in ["C"]) else None),
-                        (sec_cache_file if (exists and menuOption in ["C"]) else None),
+                        (cache_file if (exists and menuOption in ["C"] and not stockDictPrimary) else None),
+                        (sec_cache_file if (exists and menuOption in ["C"] and not stockDictSecondary) else None),
                         rs_strange_index=rs_score_index
                     )
                     for _ in range(totalConsumers)
@@ -712,7 +751,8 @@ class PKScanRunner:
         PKScanRunner._cached_tasks_queue = tasks_queue
         PKScanRunner._cached_results_queue = results_queue
         PKScanRunner._cached_logging_queue = logging_queue
-        
+        PKScanRunner._cached_worker_signature = current_signature
+        PKScanRunner._cached_stock_keys = requested_keys
         # Start the log reader once
         if logging_queue is not None and PKScanRunner._cached_log_queue_reader is None:
             PKScanRunner._cached_log_queue_reader = LogQueueReader(logging_queue)
@@ -777,6 +817,7 @@ class PKScanRunner:
                     future.result()  # This will raise any exception that occurred
                 except Exception as e:
                     default_logger().debug(f"Error starting worker: {e}", exc_info=True)
+                    report_error("PKScanRunner.startWorkersParallel", exc=e)
         
         # elapsed = time.time() - start_time
         # OutputControls().printOutput(f"Started all {total_workers} workers in {elapsed:.2f}s")
@@ -799,6 +840,7 @@ class PKScanRunner:
             except Exception as e:
                 default_logger().debug(f"Worker start attempt {attempt}/{attempts} failed: {e}")
                 if attempt == attempts:
+                    report_error("PKScanRunner._startWorkerWithRetry", exc=e, context=f"after {attempts} attempts")
                     raise
                 time.sleep(delay * attempt)
 
@@ -866,6 +908,14 @@ class PKScanRunner:
                             signal.signal(signal.SIGBREAK, PKScanRunner.shutdown)
                             sleep(1)
                     worker.terminate()
+                    try:
+                        worker.join(timeout=2)
+                    except Exception:
+                        pass
+                    try:
+                        worker.close()
+                    except Exception:
+                        pass
                     default_logger().debug("Worker terminated!")
                 except OSError as e:  # pragma: no cover
                     default_logger().debug(e, exc_info=True)
@@ -879,10 +929,33 @@ class PKScanRunner:
                     raise KeyboardInterrupt
                 except Exception as e:  # pragma: no cover
                     break
+        closed_ids = set()
+        for q in (
+            tasks_queue,
+            PKScanRunner.tasks_queue,
+            PKScanRunner._cached_tasks_queue,
+            PKScanRunner.results_queue,
+            PKScanRunner._cached_results_queue,
+        ):
+            if q is not None and id(q) not in closed_ids:
+                closed_ids.add(id(q))
+                try:
+                    q.cancel_join_thread()
+                except Exception:
+                    pass
+                try:
+                    q.close()
+                except Exception:
+                    pass
         PKScanRunner.tasks_queue = None
         PKScanRunner.results_queue = None
         PKScanRunner.scr = None
         PKScanRunner.consumers = None
+        PKScanRunner._cached_consumers = None
+        PKScanRunner._cached_tasks_queue = None
+        PKScanRunner._cached_results_queue = None
+        PKScanRunner._cached_worker_signature = None
+        PKScanRunner._cached_stock_keys = frozenset()
 
     @staticmethod
     def shutdown(frame, signum):

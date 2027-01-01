@@ -70,6 +70,8 @@ jobs:
         TURSO_TOKEN: ${{ secrets.TURSO_TOKEN }}
         TDU: ${{ secrets.TDU }}
         TAT: ${{ secrets.TAT }}
+        PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+        PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
         MCU: ${{ secrets.MCU }}
         MCAP: ${{ secrets.MCAP }}
         MCL: ${{ secrets.MCL }}
@@ -432,6 +434,18 @@ jobs:
           
           DAILY_MB=$((DAILY_SIZE/1024/1024))
           INTRADAY_MB=$((INTRADAY_SIZE/1024/1024))
+          
+          # PLAINTEXT GUARD: market data is published only as *.pkl.enc / *.db.zip.enc (plus json manifests).
+          
+          # Unstage any plaintext .pkl / .db / .db.zip so it can never reach the public branch.
+          
+          for _plain in $(git diff --cached --name-only --diff-filter=AM | grep -E '\.(pkl|db|db\.zip)$' || true); do
+          
+            git reset -q HEAD -- "$_plain" || true
+          
+            echo "⛔ Not publishing plaintext market data: $_plain"
+          
+          done
           
           git commit -m "GitHub-Action-Workflow-PKBrokers-Pickle-Save-$(date +%Y-%m-%d) - daily:${DAILY_MB}MB intraday:${INTRADAY_MB}MB [files:$FILES_TO_COMMIT]" || echo "No changes to commit"
           

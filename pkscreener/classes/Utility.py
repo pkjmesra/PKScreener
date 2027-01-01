@@ -59,8 +59,6 @@ from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher
 from pkscreener.classes.MarketStatus import MarketStatus
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes.Utils import random_user_agent
-
-from pkscreener.classes.ArtTexts import getArtText
 from PKDevTools.classes.NSEMarketStatus import NSEMarketStatus
 
 import PIL.Image
@@ -71,11 +69,11 @@ configManager.getConfig(ConfigManager.parser)
 nseFetcher = nseStockDataFetcher()
 fetcher = Fetcher.screenerStockDataFetcher()
 
-artText = f"{getArtText()}\n"
+# artText = f"{getArtText()}\n"   # getArtText is drawn into shareable images: the brand terms must stay
 
 STD_ENCODING=sys.stdout.encoding if sys.stdout is not None else 'utf-8'
 
-def marketStatus(instrument_id=256265, prefix=""):
+def marketStatus(instrument_id=256265, prefix="", forSharing=False):
     """
     Fetches market data directly from the ticks.json file and returns a formatted status string.
     
@@ -135,7 +133,7 @@ def marketStatus(instrument_id=256265, prefix=""):
     except Exception as e:
         return f"{prefix}{' | ' if len(prefix) > 0 else ''}"
 
-art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
+# art = colorText.GREEN + f"{getArtText()}\n" + colorText.END + f"{marketStatus()}"
 
 lastScreened = os.path.join(
     Archiver.get_user_data_dir(), "last_screened_results.pkl"
@@ -188,14 +186,19 @@ class tools:
     def tryFetchFromServer(cache_file,repoOwner="pkjmesra",repoName="PKScreener",directory="results/Data",hideOutput=False,branchName="refs/heads/actions-data-download", no_cache=False):
         if not hideOutput:
             if cache_file.endswith(".pdf"):
-                info_message = "[+] Logging in and validating user credentials..."
-                OutputControls().printOutput(colorText.GREEN + info_message + colorText.END)
+                info_message = colorText.GREEN + "[+] Logging in and validating user credentials..." + colorText.END
             else:
-                OutputControls().printOutput(
+                info_message = (
                     colorText.GREEN
                     + f"  [+] Downloading {colorText.END}{colorText.FAIL}{'Intraday' if configManager.isIntradayConfig() else 'Daily'}{colorText.END}{colorText.GREEN} cache from server ({'Primary' if repoOwner=='pkjmesra' else 'Secondary'}) for faster processing, Please Wait.."
                     + colorText.END
                 )
+            try:
+                OutputControls().printOutput(info_message)
+            except OSError as e:
+                # A console that rejects writes (e.g. "[WinError 1] Incorrect function" when stdout is not
+                # a real Windows console) must not abort the download: this is only a progress message.
+                default_logger().debug(f"Could not print download status: {e}")
         # Build URL with cache buster if no_cache is True
         cache_buster = f"?t={int(time.time())}" if no_cache else ""
         cache_url = f"https://raw.githubusercontent.com/{repoOwner}/{repoName}/{branchName}/{directory}/{cache_file}{cache_buster}"
@@ -276,6 +279,12 @@ class tools:
                 default_logger().debug(f"Fetching cache file: {cache_file} from fallback directory, status code: {resp.status_code}, file size: {filesize}")
         if (resp is None or (resp is not None and resp.status_code != 200) or filesize <= 10*1024*1024) and (repoOwner=="pkjmesra" and directory=="actions-data-download"):
             return tools.tryFetchFromServer(cache_file,repoOwner=repoName)
+        if resp is None or resp.status_code != 200:     # every fallback location failed: tell the usage analytics (code + host/path only)
+            try:
+                from pkscreener.classes.PKAnalytics import report_http_error
+                report_http_error(cache_url, None if resp is None else resp.status_code, "Utility.tryFetchFromServer")
+            except Exception:
+                pass
         return resp
 
     def getProgressbarStyle():

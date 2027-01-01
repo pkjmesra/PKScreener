@@ -848,7 +848,7 @@ class menu:
                 t = f"\t{self.keyTextLabel()}"
         if coloredValues is not None and str(self.menuKey) in coloredValues:
             t = f"{colorText.FAIL}{t}{colorText.END}"
-        self.isPremium = "₹/$" in t
+        self.isPremium = self.isPremium or ("₹/$" in t)
         if self.isPremium:
             t = t.replace("(₹/$)",f"{colorText.WHITE}({colorText.END}{colorText.FAIL}₹/${colorText.END}{colorText.WHITE}){colorText.END}")    
         return t
@@ -1055,7 +1055,8 @@ class menus:
             maxLengthOfItem = len(max(dictToRender.values(), key=len)) + 4
         else:
             maxLengthOfItem = 0
-            
+        from pkscreener.classes.PKUserRegistration import PKUserRegistration
+
         for key in rawDictionary:
             # Skip if key is in filtered_skip (already validated to exist in dictionary)
             if filtered_skip and key in filtered_skip:
@@ -1063,6 +1064,7 @@ class menus:
             
             m = menu()
             menuText = str(rawDictionary[key])
+            m.isPremium = (key in filtered_subOnly)
             
             # Handle substitutes (only if substitutes list has enough items)
             if "{0}" in menuText and substitutes and substituteIndex < len(substitutes):
@@ -1075,7 +1077,11 @@ class menus:
             
             # Handle subOnly keys (only if key is in filtered_subOnly, which is already validated)
             if key in filtered_subOnly:
-                menuText = f'{menuText}(₹/$)' if self.is_subscription_enabled else f'{menuText}'
+                menuText = (
+                    f'{menuText}(₹/$)'
+                    if (self.is_subscription_enabled or PKUserRegistration.isTrialMode())
+                    else f'{menuText}'
+                )
             
             menuText = menuText.ljust(maxLengthOfItem+7) if key in dictToRender.keys() else menuText
             

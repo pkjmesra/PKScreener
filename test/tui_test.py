@@ -92,7 +92,7 @@ def test_slide_time_window_drives_ui():
 
 
 def _ui():
-    return PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False)
+    return PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False, show_qr=True)
 
 
 def _ask(ui, prompt):
@@ -141,6 +141,8 @@ def test_focus_scroll_both_axes_and_side_toggle():
     ui.handle_key("TAB"); assert ui.focus == "main"
     ui.handle_key("BACKTAB"); assert ui.focus == "cmd"
     assert ui.side_name() == "jit"            # no debug logging -> live results
+    assert not ui.side_shown()                # the Debug/Live window starts hidden ...
+    ui.handle_key("CTRL_L"); assert ui.side_shown() and not ui.show_logs   # ... Ctrl+L shows it first
     ui.handle_key("CTRL_L"); assert ui.show_logs is True
     ui._console.print(ui.render())            # renders without error
 
@@ -181,7 +183,8 @@ def test_should_use_tui_gating():
     from pkscreener.pkscreenercli import _should_use_tui
     assert _should_use_tui(NS(), environ={}) is True
     assert _should_use_tui(NS(classic=True), environ={}) is False
-    assert _should_use_tui(NS(monitor="X"), environ={}) is False
+    assert _should_use_tui(NS(monitor="X"), environ={}) is True       # -m: the dashboard lives in the Final window
+    assert _should_use_tui(NS(monitor="X", telegram=True), environ={}) is False
     assert _should_use_tui(NS(), environ={"RUNNER": "1"}) is False
     assert _should_use_tui(NS(prodbuild=True), environ={}) is False
     # --systemlaunched (what predefined piped scans pass) no longer forces the classic console
@@ -395,6 +398,7 @@ def test_log_handler_is_one_compact_line_without_stack():
     import logging
     ui = _ui()
     from pkscreener.classes.tui.app import _LogHandler
+    ui.logs_enabled = True
     h = _LogHandler(ui)
     try:
         raise ValueError("boom")
@@ -404,6 +408,43 @@ def test_log_handler_is_one_compact_line_without_stack():
     h.emit(rec)
     lines = [l for l in ui.logs.snapshot() if l]
     assert len(lines) == 1 and "ValueError: boom" in lines[0] and "Traceback" not in lines[0]
+
+
+def test_log_handler_is_silent_until_logging_is_on():
+    import logging
+    ui = _ui()
+    from pkscreener.classes.tui.app import _LogHandler
+    _LogHandler(ui).emit(logging.LogRecord("x", logging.DEBUG, __file__, 1, "hello", None, None))
+    assert not [l for l in ui.logs.snapshot() if l]
+
+
+def test_debug_window_request_switches_logging_on_once():
+    ui = _ui()
+    calls = []
+    ui.on_logs_wanted = lambda: calls.append(1)
+    ui.active = True
+    ui._logs_if_wanted()                       # Live Results window (default): nothing is logged
+    assert not ui.logs_enabled and not calls
+    ui.set_side_visible(True)
+    ui._logs_if_wanted()                       # Live Results shown: still nothing
+    assert not calls
+    ui.side_mode = "logs"                      # the user picks the Debug Logs window
+    ui._logs_if_wanted()
+    for _ in range(100):
+        if ui.logs_enabled:
+            break
+        time.sleep(0.02)
+    ui._logs_if_wanted()
+    assert ui.logs_enabled and calls == [1]
+
+
+def test_banner_rows_without_banner_are_small_in_results_mode():
+    ui = PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False,
+               persist_layout=False, show_banner=False)
+    ui.results_mode = True
+    assert ui.metrics(160, 50)["top_h"] == 6
+    ui.show_banner = True
+    assert ui.metrics(160, 50)["top_h"] == 12
 
 
 def test_std_stream_handlers_refused_while_ui_active(monkeypatch):
@@ -452,6 +493,7 @@ def test_keyboard_resize_changes_the_boundaries():
     h = ui._geom["final_h"]
     ui.handle_key("MUP")                           # final focused: Up grows it
     assert ui.metrics(160, 50)["final_h"] > h
+    ui.mode = "busy"                               # the Debug/Live window can be opened only while something runs
     ui.handle_key("F3"); ui._geom = ui.metrics(160, 50)
     side = ui._geom["side_w"]
     ui.handle_key("MRIGHT")                        # side focused: Right shrinks it
@@ -508,9 +550,9 @@ def test_final_window_has_no_banner_and_results_collapse_the_top_windows(monkeyp
     assert sent == [("clear", "final"), ("phase", "command")] and written == []   # no banner in Final
     m = ui.metrics(180, 48)
     from pkscreener.classes.tui import upiqr
-    assert m["top_h"] == upiqr.size()[1] + 2 < auto and m["final_h"] > m["top_h"]   # results get the screen, QR kept
+    assert m["top_h"] == upiqr.size()[1] + 2 <= auto and m["final_h"] > m["top_h"]   # results get the screen, QR kept
     ui.banner_rows = 20
-    assert ui.metrics(180, 60)["top_h"] == 24                             # banner + borders + 2 lines
+    assert ui.metrics(180, 60)["top_h"] == 22                             # exactly the banner + its two borders
     ui.begin_scan(total=5)
     assert ui.metrics(180, 48)["top_h"] == auto                           # a new scan expands them again
 
@@ -613,21 +655,23 @@ def test_pins_fall_back_when_the_window_is_too_small():
     assert out[0].startswith("P---K") and st.total > 8      # only the column header is pinned
 
 
-def test_banner_window_fits_the_banner_and_user_resize_overrides_until_next_banner():
-    ui = _ui(); ui.active = True; ui.mode = "menu"
+def test_banner_window_fits_the_banner_and_a_user_resize_wins_over_every_later_banner():
+    ui = _ui(); ui.active = True; ui.mode = "menu"; ui.side_visible = True
     ui.set_banner(BANNER)
+    ui.cmd_w_user = 48                             # the width these assertions were written for (the default is now half)
     m = ui.metrics(180, 48)
     from pkscreener.classes.tui import upiqr
     qr = upiqr.size()[0] + 1                       # the UPI QR code always sits at the right of the window
-    assert m["main_w"] == len("NIFTY 50 (1 | 2) | SENSEX (3 | 4)") + 4 + qr
+    assert m["main_w"] == len("NIFTY 50 (1 | 2) | SENSEX (3 | 4)") + 4 + qr + ui._info_cols()   # + UPI/user/plan text beside the QR
     ui.main_w_user = None
-    ui.set_banner("X" * 60 + "\nstatus")
-    assert ui.metrics(180, 48)["main_w"] == 64 + qr
+    ui.set_banner("X" * 40 + "\nstatus")
+    assert ui.metrics(180, 48)["main_w"] == 44 + qr + ui._info_cols()
     ui.handle_key("F2"); ui._geom = ui.metrics(180, 48)
     ui.handle_key("MRIGHT")                       # the user resizes: their size wins
     assert ui.main_w_user is None
-    ui.set_banner(BANNER)                         # a new banner is rendered: fit again
-    assert ui.main_w_user == len("NIFTY 50 (1 | 2) | SENSEX (3 | 4)") + 4 + qr
+    frac = ui.main_frac
+    ui.set_banner(BANNER)                         # a new banner is rendered: the user's size is kept
+    assert ui.main_w_user is None and ui.main_user_sized and ui.main_frac == frac
 
 
 def test_scan_summary_reports_progress_and_metrics():
@@ -773,16 +817,16 @@ def test_piped_scan_summary_reports_the_full_universe_not_the_previous_stage(mon
 
 
 # ---------------------------------------------------------------- UPI QR code
-def test_upi_qr_matrix_is_a_well_formed_version_2_code():
+def test_upi_qr_matrix_is_a_well_formed_version_3_code():
     from pkscreener.classes.tui import upiqr
     m = upiqr.matrix()
-    assert len(m) == upiqr.MODULES == 25 and all(len(r) == 25 for r in m)
+    assert len(m) == upiqr.MODULES == 29 and all(len(r) == 29 for r in m)
     finder = ["1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111"]
-    for top, left in ((0, 0), (0, 18), (18, 0)):                      # the three position patterns
+    for top, left in ((0, 0), (0, 22), (22, 0)):                      # the three position patterns
         assert ["".join("1" if m[top + y][left + x] else "0" for x in range(7)) for y in range(7)] == finder
-    assert all(m[6][c] == (c % 2 == 0) for c in range(8, 17))         # timing patterns
-    assert all(m[r][6] == (r % 2 == 0) for r in range(8, 17))
-    assert m[17][8] is True                                           # the fixed dark module
+    assert all(m[6][c] == (c % 2 == 0) for c in range(8, 21))         # timing patterns
+    assert all(m[r][6] == (r % 2 == 0) for r in range(8, 21))
+    assert m[21][8] is True                                           # the fixed dark module
     assert "PKScreener@APL" in upiqr.UPI_URI and upiqr.UPI_URI.startswith("upi://pay?")
 
 
@@ -790,7 +834,7 @@ def test_upi_qr_renders_dark_on_light_half_blocks_with_a_quiet_zone():
     from pkscreener.classes.tui import upiqr
     cols, rows = upiqr.size()
     lines = upiqr.render_rows()
-    assert (cols, rows) == (27, 14) and len(lines) == rows and all(len(l.plain) == cols for l in lines)
+    assert (cols, rows) == (33, 17) and len(lines) == rows and all(len(l.plain) == cols for l in lines)
     assert all(set(l.plain) == {"\u2580"} for l in lines)
     first = lines[0].spans[0].style
     assert "#ffffff" in str(first) and "#000000" not in str(first)   # the quiet zone is white
@@ -832,15 +876,23 @@ def test_banner_window_shows_the_qr_code_when_there_is_room_and_it_survives_scro
 
 
 # ------------------------------------------------------------------ Windows support (runs anywhere)
-def test_can_run_windows_guard_keeps_classic_by_default(monkeypatch):
+def test_can_run_windows_defaults_to_the_multi_window_ui(monkeypatch):
     from pkscreener.classes.tui import app as tui_app, winconsole
     tty = type("T", (), {"isatty": lambda s: True, "fileno": lambda s: 1})()
     monkeypatch.setattr(tui_app.winconsole, "is_windows", lambda: True)
     monkeypatch.delenv(winconsole.ENV_SWITCH, raising=False)
-    assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is False
+    assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is True          # default on Windows now
+    monkeypatch.setenv(winconsole.ENV_SWITCH, "0")
+    assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is False         # explicit opt-out: classic console
     monkeypatch.setenv(winconsole.ENV_SWITCH, "1")
     assert tui_app.PKTui.can_run(tty, tty, size=(200, 50)) is True
     assert tui_app.PKTui.can_run(tty, tty, size=(60, 10)) is False
+
+
+def test_windows_opt_out_values():
+    from pkscreener.classes.tui import winconsole
+    assert winconsole.opted_out({winconsole.ENV_SWITCH: "0"}) and winconsole.opted_out({winconsole.ENV_SWITCH: "off"})
+    assert not winconsole.opted_out({}) and not winconsole.opted_out({winconsole.ENV_SWITCH: "1"})
 
 
 def test_windows_opt_in_values():
@@ -964,3 +1016,59 @@ def test_banner_loop_calls_the_provider_periodically(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     ui._banner_loop()
     assert calls == [False] * 4 and ui.banner_text == "ART\nstatus 3"   # the 4th call came as it stopped
+
+
+def test_ui_swaps_halo_for_noop_while_active_and_restores_it():
+    """Halo binds the original stdout the panels replaced (WinError 1 on Windows): no spinner while the UI is up."""
+    import PKDevTools.classes.PKHalo as pkHalo
+    from pkscreener.classes.tui.app import _NoSpinner, PKTui
+    ui = PKTui.__new__(PKTui)
+    ui._saved = {}
+    original = pkHalo.Halo
+    ui._disable_spinners()
+    try:
+        assert pkHalo.Halo is _NoSpinner
+        calls = []
+        wrapped = pkHalo.PKHalo(text="")(lambda: calls.append(1) or "ok")
+        assert wrapped() == "ok" and calls == [1]
+        assert pkHalo.ENABLE_SPINNER is True  # OutputControls would hide "[+]" lines otherwise
+    finally:
+        ui._restore_spinners()
+    assert pkHalo.Halo is original
+
+
+def test_fd_stream_follows_dup2():
+    """Streams bound to a descriptor keep working after dup2 re-points it (Windows WinError 1 regression)."""
+    import os
+    from pkscreener.classes.tui.app import _fd_stream
+    r1, w1 = os.pipe()
+    r2, w2 = os.pipe()
+    fd = os.dup(w1)
+    stream = _fd_stream(fd)
+    stream.write("a\n")
+    os.dup2(w2, fd)
+    stream.write("b\n")
+    stream.flush()
+    assert os.read(r1, 10) == b"a\n"
+    assert os.read(r2, 10) == b"b\n"
+    for x in (r1, w1, r2, w2, fd):
+        os.close(x)
+
+
+def test_predefined_progress_status_restores_the_p_code():
+    from pkscreener.classes.tui import predefined_progress_status as f
+    assert f("X:12:9:2.5:>|X:0:31:>|X:0:23:>|X:0:27:").startswith("  [+] P_1_1_12 ")
+    assert "P_1_4_1" in f("X:1:9:2.5:>|X:0:27:")
+    assert f("X:12:1") is None
+
+
+def test_scan_code_description_is_memoised():
+    from pkscreener.classes.tui import scandesc
+    assert scandesc.describe("P_1_1_12") is scandesc.describe("P_1_1_12")
+
+
+def test_qr_is_hidden_unless_the_config_flag_is_on():
+    from pkscreener.classes.tui.app import PKTui
+    off = PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False)
+    on = PKTui(console=Console(file=io.StringIO(), force_terminal=True, width=160, height=50), use_threads=False, show_qr=True)
+    assert off.qr_fits() is False and on.qr_fits() is True

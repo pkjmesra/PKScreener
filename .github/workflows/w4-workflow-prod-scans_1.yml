@@ -187,6 +187,8 @@ jobs:
         TURSO_TOKEN: ${{ secrets.TURSO_TOKEN }}
         TDU: ${{ secrets.TDU }}
         TAT: ${{ secrets.TAT }}
+        PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+        PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
         MCU: ${{ secrets.MCU }}
         MCAP: ${{ secrets.MCAP }}
         MCL: ${{ secrets.MCL }}
@@ -221,6 +223,7 @@ jobs:
         TURSO_TOKEN='$TURSO_TOKEN'
         TDU='$TDU'
         TAT='$TAT'
+        PK_BACKUP_KEY='$PK_BACKUP_KEY'
         MCU='$MCU'
         MCAP='$MCAP'
         MCL='$MCL'
@@ -314,6 +317,8 @@ jobs:
           TURSO_TOKEN: ${{ secrets.TURSO_TOKEN }}
           TDU: ${{ secrets.TDU }}
           TAT: ${{ secrets.TAT }}
+          PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+          PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
           MCU: ${{ secrets.MCU }}
           MCAP: ${{ secrets.MCAP }}
           MCL: ${{ secrets.MCL }}
@@ -347,6 +352,7 @@ jobs:
           TURSO_TOKEN='$TURSO_TOKEN'
           TDU='$TDU'
           TAT='$TAT'
+          PK_BACKUP_KEY='$PK_BACKUP_KEY'
           MCU='$MCU'
           MCAP='$MCAP'
           MCL='$MCL'

@@ -1,0 +1,1379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PKScreener · Scans</title>
+<link rel="icon" type="image/png" href="logo.png">
+<style>
+:root{
+  --green:#8aff7a; --green-d:#5fd150; --ink:#0b0f0b; --bg:#0e130e; --panel:#151c15; --panel2:#1b241b;
+  --line:#2a362a; --txt:#e6f0e4; --mut:#93a592; --bad:#ff6b6b; --warn:#ffd166; --info:#6bc5ff;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:14px;padding:10px 18px;background:var(--ink);border-bottom:2px solid var(--green)}
+header img{width:44px;height:44px;border-radius:50%}
+header h1{font-size:18px;margin:0;color:var(--green);letter-spacing:.3px}
+header small{display:block;color:var(--mut);font-size:12px}
+header .sp{flex:1}
+a{color:var(--green)}
+button{font:inherit;cursor:pointer}
+.btn{background:var(--green);color:var(--ink);border:0;border-radius:6px;padding:8px 16px;font-weight:700}
+.btn:hover{background:var(--green-d)} .btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.ghost{background:transparent;color:var(--green);border:1px solid var(--green)}
+.btn.sm{padding:4px 10px;font-size:12px}
+#tabs{display:flex;gap:2px;padding:8px 12px 0;background:var(--ink);overflow-x:auto;border-bottom:1px solid var(--line);scrollbar-width:thin}
+.tab{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--panel);color:var(--mut);border:1px solid var(--line);border-bottom:0;border-radius:8px 8px 0 0;white-space:nowrap;cursor:pointer;max-width:260px}
+.tab.active{background:var(--bg);color:var(--green);border-color:var(--green);font-weight:600}
+.tab .t{overflow:hidden;text-overflow:ellipsis}
+.tab .x{border:0;background:none;color:var(--mut);padding:0 2px;font-size:16px;line-height:1}
+.tab .x:hover{color:var(--bad)}
+.dot{width:9px;height:9px;border-radius:50%;flex:none;background:var(--mut)}
+.dot.queued,.dot.in_progress{background:var(--warn);animation:pulse 1s infinite}
+.dot.success{background:var(--green)} .dot.failure,.dot.error{background:var(--bad)}
+@keyframes pulse{50%{opacity:.25}}
+main{flex:1;overflow:auto;padding:18px}
+.view{display:none;max-width:1100px;margin:0 auto}.view.active{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}
+.card h2{margin:0 0 12px;font-size:15px;color:var(--green);text-transform:uppercase;letter-spacing:.8px}
+.modes{display:flex;gap:8px;flex-wrap:wrap}
+.mode{padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);cursor:pointer;flex:1;min-width:190px}
+.mode input{display:none}
+.mode.on{border-color:var(--green);box-shadow:inset 0 0 0 1px var(--green)}
+.mode b{display:block;color:var(--green)} .mode span{color:var(--mut);font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+label.f{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
+select,input[type=text],input[type=password]{width:100%;background:var(--ink);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit}
+select:focus,input:focus{outline:2px solid var(--green);outline-offset:-1px}
+.cmd{font-family:ui-monospace,Menlo,Consolas,monospace;background:var(--ink);border:1px dashed var(--green);border-radius:6px;padding:10px 12px;color:var(--green);word-break:break-all}
+.note{color:var(--mut);font-size:12px;margin-top:6px}
+.tier{font-size:11px;padding:0 5px;border-radius:3px;margin-left:4px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.warn{color:var(--warn)}
+.status{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pill{padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;background:var(--panel2);border:1px solid var(--line)}
+.pill.success{color:var(--green);border-color:var(--green)}.pill.failure,.pill.error{color:var(--bad);border-color:var(--bad)}
+.pill.queued,.pill.in_progress{color:var(--warn);border-color:var(--warn)}
+.steps{margin:0;padding:0;list-style:none;display:flex;gap:6px;flex-wrap:wrap}
+.steps li{font-size:12px;padding:2px 8px;border-radius:4px;background:var(--panel2);color:var(--mut)}
+.steps li.done{color:var(--green)} .steps li.cur{color:var(--warn)}
+pre.out{background:#050805;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:68vh;margin:10px 0 0;font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre;color:#d7e3d5}
+details.grp{margin:2px 0;color:var(--mut)} details.grp summary{cursor:pointer}
+.c30{color:#777}.c31{color:#ff6b6b}.c32{color:#8aff7a}.c33{color:#ffd166}.c34{color:#6bc5ff}.c35{color:#e08bff}.c36{color:#5eead4}.c37{color:#e6f0e4}
+.b{font-weight:700}
+dialog{background:var(--panel);color:var(--txt);border:1px solid var(--green);border-radius:10px;max-width:520px;width:92%}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+footer{padding:8px 18px;font-size:12px;color:var(--mut);border-top:1px solid var(--line);background:var(--ink)}
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.png" alt="PKScreener logo">
+  <div><h1>PKScreener</h1><small>#1 stock screener for NSE, India · Scans</small></div>
+  <div class="sp"></div>
+  <button class="btn ghost sm" id="btnSettings">⚙ GitHub connection <span id="connState"></span></button>
+</header>
+<nav id="tabs" role="tablist"></nav>
+<main>
+  <section class="view active" id="view-new">
+    <div class="card">
+      <h2>1 · What do you want to run?</h2>
+      <div class="modes" id="modes"></div>
+    </div>
+    <div class="card">
+      <h2>2 · Options</h2>
+      <div class="grid" id="opts"></div>
+      <div class="note" id="optNote"></div>
+    </div>
+    <div class="card">
+      <h2>3 · Command</h2>
+      <div class="cmd" id="cmd"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="btnRun">▶ Run in a new tab</button>
+        <span class="note" id="runNote"></span>
+      </div>
+    </div>
+    <div class="card note">
+      Scans run on GitHub Actions (workflow <code>8. Generic runner for scan workflows</code>), not in your browser,
+      because PKScreener is a Python application and this page is static. Each run opens its own tab here and shows the
+      output when the job finishes. Results are informational only, not investment advice —
+      see the <a href="https://github.com/pkjmesra/PKScreener/blob/main/Disclaimer.txt" target="_blank" rel="noopener">disclaimer</a>.
+    </div>
+  </section>
+</main>
+<footer>Menu data mirrors the CLI (<code>pkscreener/classes/MenuOptions.py</code>). Regenerate with <code>python3 scripts/generate_scans_menu.py</code>.</footer>
+
+<dialog id="dlgSettings">
+  <form method="dialog" id="frmSettings">
+    <h2 style="margin-top:0;color:var(--green)">GitHub connection</h2>
+    <p class="note">Starting a scan means dispatching a GitHub Actions workflow, which GitHub only allows with a token.
+      Create a fine-grained personal access token for the repository below with <b>Actions: Read and write</b>.
+      The token is sent only to <code>api.github.com</code>.</p>
+    <label class="f">Personal access token</label>
+    <input type="password" id="sToken" autocomplete="off" placeholder="github_pat_…">
+    <label class="f" style="margin-top:8px"><input type="checkbox" id="sRemember"> Remember on this device (otherwise kept only for this browser session)</label>
+    <div class="grid" style="margin-top:8px">
+      <div><label class="f">Repository</label><input type="text" id="sRepo"></div>
+      <div><label class="f">Branch / ref to run</label><input type="text" id="sRef"></div>
+    </div>
+    <label class="f" style="margin-top:8px">Workflow file</label><input type="text" id="sWf">
+    <div class="row" style="margin-top:14px;justify-content:flex-end">
+      <button class="btn ghost" value="cancel">Cancel</button>
+      <button class="btn" value="save" id="btnSave">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+/*MENU_DATA_START*/ const MENU = {
+ "indices": [
+  [
+   "1",
+   "Nifty 50"
+  ],
+  [
+   "2",
+   "Nifty Next 50"
+  ],
+  [
+   "3",
+   "Nifty 100"
+  ],
+  [
+   "4",
+   "Nifty 200"
+  ],
+  [
+   "5",
+   "Nifty 500"
+  ],
+  [
+   "6",
+   "Nifty Smallcap 50"
+  ],
+  [
+   "7",
+   "Nifty Smallcap 100"
+  ],
+  [
+   "8",
+   "Nifty Smallcap 250"
+  ],
+  [
+   "9",
+   "Nifty Midcap 50"
+  ],
+  [
+   "10",
+   "Nifty Midcap 100"
+  ],
+  [
+   "11",
+   "Nifty Midcap 150"
+  ],
+  [
+   "12",
+   "Nifty (All Stocks)"
+  ],
+  [
+   "13",
+   "Newly Listed (IPOs in last 1 Year)"
+  ],
+  [
+   "14",
+   "F&O Stocks Only"
+  ]
+ ],
+ "scans": {
+  "0": {
+   "label": "Full Screening (Shows Technical Parameters without any criterion)",
+   "tier": "",
+   "levels": []
+  },
+  "1": {
+   "label": "Probable Breakouts",
+   "tier": "B",
+   "levels": []
+  },
+  "2": {
+   "label": "Today's Breakouts",
+   "tier": "A",
+   "levels": []
+  },
+  "3": {
+   "label": "Consolidating stocks",
+   "tier": "B",
+   "levels": []
+  },
+  "4": {
+   "label": "Lowest Volume in last N-days (Early Breakout Detection)",
+   "tier": "C",
+   "levels": []
+  },
+  "5": {
+   "label": "RSI screening",
+   "tier": "B",
+   "levels": []
+  },
+  "6": {
+   "label": "Reversal Signals",
+   "tier": "B",
+   "levels": [
+    {
+     "label": "Reversal type",
+     "options": [
+      [
+       "1",
+       "Buy Signals (Bullish Reversal)"
+      ],
+      [
+       "2",
+       "Sell Signals (Bearish Reversal)"
+      ],
+      [
+       "3",
+       "Momentum Gainers (Rising Bullish Momentum)"
+      ],
+      [
+       "4",
+       "Reversal at Moving Average (Bullish/Bearish Reversal)"
+      ],
+      [
+       "5",
+       "Volume Spread Analysis (Bullish VSA Reversal)"
+      ],
+      [
+       "6",
+       "Narrow Range (NRx) Reversal"
+      ],
+      [
+       "7",
+       "Lorentzian Classifier (Machine Learning based indicator)"
+      ],
+      [
+       "8",
+       "PSAR and RSI reversal"
+      ],
+      [
+       "9",
+       "Rising RSI"
+      ],
+      [
+       "10",
+       "RSI MA Reversal"
+      ],
+      [
+       "11",
+       "RSI(14) Divergence (Bullish/Bearish)"
+      ]
+     ],
+     "then": {
+      "7": [
+       {
+        "label": "Lorentzian signal",
+        "options": [
+         [
+          "1",
+          "Buy"
+         ],
+         [
+          "2",
+          "Sell"
+         ],
+         [
+          "3",
+          "Any/All"
+         ]
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "7": {
+   "label": "Stocks making Chart Patterns",
+   "tier": "B",
+   "levels": [
+    {
+     "label": "Chart pattern",
+     "options": [
+      [
+       "1",
+       "Bullish Inside Bar (Flag) Pattern"
+      ],
+      [
+       "2",
+       "Bearish Inside Bar (Flag) Pattern(Sell)"
+      ],
+      [
+       "3",
+       "The Confluence (50 & 200 MA/EMA)"
+      ],
+      [
+       "4",
+       "VCP (Volatility Contraction Pattern)"
+      ],
+      [
+       "5",
+       "Buying at Trendline Support (Ideal for Swing/Mid/Long term)"
+      ],
+      [
+       "6",
+       "Bollinger Bands (TTM) Squeeze"
+      ],
+      [
+       "7",
+       "Candle-stick Patterns"
+      ],
+      [
+       "8",
+       "VCP (Mark Minervini)"
+      ],
+      [
+       "9",
+       "Moving Average Signals"
+      ]
+     ],
+     "then": {
+      "3": [
+       {
+        "label": "Confluence type",
+        "options": [
+         [
+          "1",
+          "Confluence up / GoldenCrossOver / DMA50 / DMA200"
+         ],
+         [
+          "2",
+          "Confluence Down / DeadCrossOver"
+         ],
+         [
+          "3",
+          "Any/All (Confluence up/down/Crossovers)"
+         ],
+         [
+          "4",
+          "8,21,55-EMA / 200-SMA Super-Confluence (BTST-Buy at close, Sell early next day)"
+         ]
+        ]
+       }
+      ],
+      "6": [
+       {
+        "label": "TTM squeeze",
+        "options": [
+         [
+          "1",
+          "TTM Squeeze-Buy"
+         ],
+         [
+          "2",
+          "TTM In-Squeeze"
+         ],
+         [
+          "3",
+          "TTM Squeeze-Sell"
+         ],
+         [
+          "4",
+          "Any/All"
+         ]
+        ]
+       }
+      ],
+      "7": [
+       {
+        "label": "Candlestick pattern",
+        "options": [
+         [
+          "1",
+          "Morning Star"
+         ],
+         [
+          "2",
+          "Morning Doji Star"
+         ],
+         [
+          "3",
+          "3 Inside Up"
+         ],
+         [
+          "4",
+          "Hammer"
+         ],
+         [
+          "5",
+          "3 White Soldiers"
+         ],
+         [
+          "6",
+          "Bullish Engulfing"
+         ],
+         [
+          "7",
+          "Dragonfly Doji"
+         ],
+         [
+          "8",
+          "Supply Drought"
+         ],
+         [
+          "9",
+          "Demand Rise"
+         ],
+         [
+          "10",
+          "Cup and Handle"
+         ],
+         [
+          "11",
+          "Evening Star"
+         ],
+         [
+          "12",
+          "Evening Doji Star"
+         ],
+         [
+          "13",
+          "3 Inside Down"
+         ],
+         [
+          "14",
+          "Inverted Hammer"
+         ],
+         [
+          "15",
+          "Hanging Man"
+         ],
+         [
+          "16",
+          "3 Black Crows"
+         ],
+         [
+          "17",
+          "Bearish Engulfing"
+         ],
+         [
+          "18",
+          "Shooting Star"
+         ],
+         [
+          "19",
+          "Gravestone Doji"
+         ]
+        ]
+       }
+      ],
+      "9": [
+       {
+        "label": "MA signal",
+        "options": [
+         [
+          "1",
+          "MA-Support"
+         ],
+         [
+          "2",
+          "Bearish Signals"
+         ],
+         [
+          "3",
+          "Bullish Signals"
+         ],
+         [
+          "4",
+          "BearCross MA"
+         ],
+         [
+          "5",
+          "BullCross MA"
+         ],
+         [
+          "6",
+          "MA-Resist"
+         ],
+         [
+          "7",
+          "BullCross VWAP"
+         ]
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "8": {
+   "label": "CCI outside of the given range",
+   "tier": "B",
+   "levels": []
+  },
+  "9": {
+   "label": "Volume gainers",
+   "tier": "A",
+   "levels": []
+  },
+  "10": {
+   "label": "Closing at least 2% up since last 3 days",
+   "tier": "C",
+   "levels": []
+  },
+  "11": {
+   "label": "Short term bullish (Ichimoku)",
+   "tier": "B",
+   "levels": []
+  },
+  "12": {
+   "label": "N-Minute Price & Volume breakout(Intraday)",
+   "tier": "C",
+   "levels": []
+  },
+  "13": {
+   "label": "Bullish RSI & MACD",
+   "tier": "A",
+   "levels": []
+  },
+  "14": {
+   "label": "NR4 Daily Today",
+   "tier": "C",
+   "levels": []
+  },
+  "15": {
+   "label": "52 week low breakout(today)(Sell)",
+   "tier": "C",
+   "levels": []
+  },
+  "16": {
+   "label": "10 days low breakout(Sell)",
+   "tier": "C",
+   "levels": []
+  },
+  "17": {
+   "label": "52 week high breakout(today)",
+   "tier": "A",
+   "levels": []
+  },
+  "18": {
+   "label": "Bullish Aroon(14) Crossover",
+   "tier": "B",
+   "levels": []
+  },
+  "19": {
+   "label": "MACD Histogram x below 0 (Sell)",
+   "tier": "B",
+   "levels": []
+  },
+  "20": {
+   "label": "Bullish for next day",
+   "tier": "B",
+   "levels": []
+  },
+  "21": {
+   "label": "MF/FIIs Popular Stocks",
+   "tier": "A",
+   "levels": [
+    {
+     "label": "Popular stocks",
+     "options": [
+      [
+       "1",
+       "Shares bought/sold by Mutual Funds/FIIs (M*)"
+      ],
+      [
+       "2",
+       "Shareholding by number of Mutual Funds/FIIs (M*)"
+      ],
+      [
+       "3",
+       "MF/FIIs Net Ownership Increased"
+      ],
+      [
+       "4",
+       "Dividend Yield (M*)"
+      ],
+      [
+       "5",
+       "Only MF Net Ownership Increased"
+      ],
+      [
+       "6",
+       "Only MF Net Ownership Decreased"
+      ],
+      [
+       "7",
+       "MF/FIIs Net Ownership Decreased"
+      ],
+      [
+       "8",
+       "Fair Value Buy Opportunities"
+      ],
+      [
+       "9",
+       "Fair Value Sell Opportunities"
+      ]
+     ]
+    }
+   ]
+  },
+  "22": {
+   "label": "View Stock Performance",
+   "tier": "C",
+   "levels": [
+    {
+     "label": "Horizon",
+     "options": [
+      [
+       "1",
+       "Short term"
+      ],
+      [
+       "2",
+       "Medium term"
+      ],
+      [
+       "3",
+       "Long term"
+      ]
+     ]
+    }
+   ]
+  },
+  "23": {
+   "label": "Breaking out now",
+   "tier": "A",
+   "levels": []
+  },
+  "24": {
+   "label": "Higher Highs,Lows & Close (SuperTrend)",
+   "tier": "B",
+   "levels": []
+  },
+  "25": {
+   "label": "Lower Highs,Lows (Watch for Rev.)",
+   "tier": "B",
+   "levels": []
+  },
+  "26": {
+   "label": "Stocks with stock-split/bonus/dividends",
+   "tier": "C",
+   "levels": []
+  },
+  "27": {
+   "label": "ATR Cross",
+   "tier": "A",
+   "levels": []
+  },
+  "28": {
+   "label": "Bullish Higher Opens",
+   "tier": "C",
+   "levels": []
+  },
+  "29": {
+   "label": "Intraday Bid/Ask Build-up",
+   "tier": "B",
+   "levels": []
+  },
+  "30": {
+   "label": "ATR Trailing Stops(Swing Paper Trading)",
+   "tier": "B",
+   "levels": []
+  },
+  "31": {
+   "label": "High Momentum(RSI,MFI,CCI)",
+   "tier": "A",
+   "levels": []
+  },
+  "32": {
+   "label": "Intraday Breakout/Breakdown setup",
+   "tier": "B",
+   "levels": []
+  },
+  "33": {
+   "label": "Potential Profitable setups",
+   "tier": "B",
+   "levels": [
+    {
+     "label": "Setup",
+     "options": [
+      [
+       "1",
+       "Frequent highs with bullish MAs"
+      ],
+      [
+       "2",
+       "Bullish Today for Previous Day Open/Close (PDO/PDC) with 1M Volume"
+      ],
+      [
+       "3",
+       "FnO Trades > 2% /Above 50MA/200MA(5Min)"
+      ]
+     ]
+    }
+   ]
+  },
+  "34": {
+   "label": "Bullish Anchored-VWAP",
+   "tier": "B",
+   "levels": []
+  },
+  "35": {
+   "label": "Perfect Short Sells (Futures)",
+   "tier": "C",
+   "levels": []
+  },
+  "36": {
+   "label": "Probable Short Sells (Futures)",
+   "tier": "C",
+   "levels": []
+  },
+  "37": {
+   "label": "Short Sell Candidates (Volume SMA)",
+   "tier": "C",
+   "levels": []
+  },
+  "38": {
+   "label": "Intraday Short Sell (PSAR / Volume SMA)",
+   "tier": "C",
+   "levels": []
+  },
+  "39": {
+   "label": "IPO-Lifetime First day bullish break",
+   "tier": "C",
+   "levels": []
+  },
+  "40": {
+   "label": "Price Action",
+   "tier": "B",
+   "levels": [
+    {
+     "label": "Price crosses",
+     "options": [
+      [
+       "1",
+       "Price Crosses From Above (Sell)"
+      ],
+      [
+       "2",
+       "Price Crosses From Below (Buy)"
+      ]
+     ]
+    },
+    {
+     "label": "Moving average",
+     "options": [
+      [
+       "1",
+       "SMA"
+      ],
+      [
+       "2",
+       "EMA"
+      ]
+     ]
+    }
+   ]
+  },
+  "41": {
+   "label": "Pivot Points",
+   "tier": "B",
+   "levels": [
+    {
+     "label": "Pivot level",
+     "options": [
+      [
+       "1",
+       "Pivot Point (PP)"
+      ],
+      [
+       "2",
+       "Support Level 1 (S1)"
+      ],
+      [
+       "3",
+       "Support Level 2 (S2)"
+      ],
+      [
+       "4",
+       "Support Level 3 (S3)"
+      ],
+      [
+       "5",
+       "Resistance Level 1 (R1)"
+      ],
+      [
+       "6",
+       "Resistance Level 2 (R2)"
+      ],
+      [
+       "7",
+       "Resistance Level 3 (R3)"
+      ]
+     ]
+    },
+    {
+     "label": "Price crosses",
+     "options": [
+      [
+       "1",
+       "Price Crosses From Above (Sell)"
+      ],
+      [
+       "2",
+       "Price Crosses From Below (Buy)"
+      ]
+     ]
+    }
+   ]
+  },
+  "42": {
+   "label": "Super Gainers",
+   "tier": "C",
+   "levels": []
+  },
+  "43": {
+   "label": "Super Losers",
+   "tier": "C",
+   "levels": []
+  },
+  "44": {
+   "label": "Strong Buy Signals (Multi-Indicator)",
+   "tier": "A",
+   "levels": []
+  },
+  "45": {
+   "label": "Strong Sell Signals (Multi-Indicator)",
+   "tier": "B",
+   "levels": []
+  },
+  "46": {
+   "label": "All Buy Signals (Any strength)",
+   "tier": "B",
+   "levels": []
+  },
+  "47": {
+   "label": "All Sell Signals (Any strength)",
+   "tier": "C",
+   "levels": []
+  },
+  "48": {
+   "label": "Bullish 10-day high breakout",
+   "tier": "A",
+   "levels": []
+  },
+  "49": {
+   "label": "52-week high approaching breakout",
+   "tier": "A",
+   "levels": []
+  },
+  "51": {
+   "label": "News Outlook",
+   "tier": "B",
+   "levels": [
+    {
+     "label": "Outlook",
+     "options": [
+      [
+       "1",
+       "Positive"
+      ],
+      [
+       "2",
+       "Negative"
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ "predefined": [
+  [
+   "1",
+   "Volume Scanners | High Momentum | Breaking Out Now | ATR Cross"
+  ],
+  [
+   "2",
+   "Volume Scanners | High Momentum | ATR Cross"
+  ],
+  [
+   "3",
+   "Volume Scanners | High Momentum"
+  ],
+  [
+   "4",
+   "Volume Scanners | ATR Cross"
+  ],
+  [
+   "5",
+   "Volume Scanners | High Bid/Ask Build Up"
+  ],
+  [
+   "6",
+   "Volume Scanners | ATR Cross | ATR Trailing Stops"
+  ],
+  [
+   "7",
+   "Volume Scanners | ATR Trailing Stops"
+  ],
+  [
+   "8",
+   "High Momentum | ATR Cross"
+  ],
+  [
+   "9",
+   "High Momentum | ATR Trailing Stop"
+  ],
+  [
+   "10",
+   "ATR Cross | ATR Trailing Stop"
+  ],
+  [
+   "11",
+   "TTM Sqeeze Buy | RSI b/w 0 to 54"
+  ],
+  [
+   "12",
+   "Volume Scanners | High Momentum | Breaking Out Now | ATR Cross | RSI b/w 0 to 54"
+  ],
+  [
+   "13",
+   "Volume Scanners | ATR Cross | RSI b/w 0 to 54"
+  ],
+  [
+   "14",
+   "VCP (Mark Minervini) | Chart Patterns | MA Support"
+  ],
+  [
+   "15",
+   "VCP | Chart Patterns | MA Support"
+  ],
+  [
+   "16",
+   "Already Breaking out | VCP (Minervini) | Chart Patterns | MA Support"
+  ],
+  [
+   "17",
+   "ATR Trailing Stops | VCP (Minervini)"
+  ],
+  [
+   "18",
+   "VCP | ATR Trailing Stops"
+  ],
+  [
+   "19",
+   "Nifty 50,Nifty Bank | VCP | ATR Trailing Stops"
+  ],
+  [
+   "20",
+   "Volume Scanners | High Momentum | Breaking Out Now | ATR Cross | VCP | ATR Trailing Stops"
+  ],
+  [
+   "21",
+   "BullCross-MA | Fair Value Buy Opportunities"
+  ],
+  [
+   "22",
+   "VCP | Chart Patterns | MA Support | Bullish AVWAP"
+  ],
+  [
+   "23",
+   "VCP (Mark Minervini) | Chart Patterns | MA Support | Bullish AVWAP"
+  ],
+  [
+   "24",
+   "BullCross-VWAP | Volume Scanners"
+  ],
+  [
+   "25",
+   "BullCross-VWAP | ATR Cross | ATR Trailing Stop"
+  ],
+  [
+   "26",
+   "Super-Confluence | ATR Trailing Stop"
+  ],
+  [
+   "27",
+   "BullCross-VWAP | Super-Confluence (BTST)"
+  ],
+  [
+   "28",
+   "VCP | Volume-Breakout"
+  ],
+  [
+   "29",
+   "VCP | Volume-Breakout | Price Breakout"
+  ],
+  [
+   "30",
+   "VCP | Super-Confluence"
+  ],
+  [
+   "31",
+   "Bullish Today x PDO/PDC | VCP"
+  ],
+  [
+   "32",
+   "Intraday(15m) VCP | Breaking out now"
+  ],
+  [
+   "33",
+   "ATR Cross | Low RSI (40 or lower)"
+  ],
+  [
+   "34",
+   "Bullish Today x PDO/PDC | High Momentum | ATR Cross"
+  ],
+  [
+   "35",
+   "Bullish Today x PDO/PDC | Breaking out now"
+  ],
+  [
+   "36",
+   "High Momentum | ATR Cross | Super Gainers"
+  ],
+  [
+   "37",
+   "Volume | Momentum | VCP | ATR Trailing Stop | Strong Buy"
+  ]
+ ],
+ "profitable": [
+  [
+   "1",
+   "Swing Entry – Volatility Contraction Breakout"
+  ],
+  [
+   "2",
+   "Breakout with Pullback Confirmation"
+  ],
+  [
+   "3",
+   "Oversold Reversal Setup"
+  ],
+  [
+   "4",
+   "Trend Continuation (Long)"
+  ],
+  [
+   "5",
+   "Short Sell (Bearish)"
+  ],
+  [
+   "6",
+   "Intraday Momentum Breakout"
+  ]
+ ]
+}; /*MENU_DATA_END*/
+
+// ---------------------------------------------------------------- settings
+const DEFAULTS = {repo:"pkjmesra/PKScreener", ref:"main", wf:"w8-workflow-alert-scan_generic.yml"};
+const $ = (s, r=document) => r.querySelector(s);
+const el = (tag, attrs={}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k,v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) e.append(c?.nodeType ? c : document.createTextNode(c ?? ""));
+  return e;
+};
+const store = {
+  get token(){ return sessionStorage.getItem("pks.token") || localStorage.getItem("pks.token") || ""; },
+  setToken(t, remember){ sessionStorage.removeItem("pks.token"); localStorage.removeItem("pks.token");
+    if (t) (remember ? localStorage : sessionStorage).setItem("pks.token", t); },
+  get cfg(){ try { return {...DEFAULTS, ...JSON.parse(localStorage.getItem("pks.cfg")||"{}")}; } catch { return {...DEFAULTS}; } },
+  set cfg(v){ localStorage.setItem("pks.cfg", JSON.stringify(v)); },
+  get runs(){ try { return JSON.parse(localStorage.getItem("pks.runs")||"[]"); } catch { return []; } },
+  set runs(v){ localStorage.setItem("pks.runs", JSON.stringify(v.slice(-25))); },
+};
+
+// ---------------------------------------------------------------- setup form
+const MODES = [
+  {id:"X", title:"X · Scanners", desc:"Pick an index, a scan and its sub-options (e.g. X:12:9:2.5)"},
+  {id:"P1", title:"P:1 · Predefined piped scanners", desc:"Chained scans such as P:1:5"},
+  {id:"P5", title:"P:5 · Profitable & realistic", desc:"Curated piped scanners, P:5:1 … P:5:6"},
+  {id:"N", title:"X:N · Nifty AI prediction", desc:"Gap-up / gap-down / BTST outlook"},
+  {id:"C", title:"Custom", desc:"Type any -o option string, incl. piped chains"},
+];
+const form = {mode:"X", index:"12", scan:"0", levels:{}, extra:"", pre:"1", preIndex:"", prof:"1", custom:""};
+const EXTRA_HINTS = {
+  "4":"N days, e.g. 5", "5":"RSI min:max, e.g. 0:54", "8":"CCI min:max, e.g. -100:100", "9":"Volume ratio, e.g. 2.5",
+  "12":"Minutes, e.g. 15", "30":"ATR trailing-stop type, e.g. 1", "7":"Further values the CLI would ask for, e.g. 0.008:2",
+};
+const SAFE = /^[A-Za-z0-9:.|<>_ ,\-]+$/;
+
+function levelsFor(scan){
+  // Flatten the sub-menu chain for the selected scan given current picks.
+  const out = []; let defs = MENU.scans[scan]?.levels || [], i = 0, key = scan;
+  while (defs.length) {
+    const d = defs[0], id = key + "/" + i;
+    out.push({id, def:d});
+    const pick = form.levels[id] ?? d.options[0][0];
+    const next = d.then?.[pick] || [];
+    defs = [...next, ...defs.slice(1)]; key = id + "=" + pick; i++;
+    if (i > 6) break;
+  }
+  return out;
+}
+function currentOptions(){
+  switch (form.mode) {
+    case "N": return "X:N";
+    case "C": return form.custom.trim();
+    case "P5": return `P:5:${form.prof}`;
+    case "P1": return `P:1:${form.pre}` + (form.preIndex ? `:${form.preIndex}` : "");
+    default: {
+      let o = `X:${form.index}:${form.scan}`;
+      for (const l of levelsFor(form.scan)) o += ":" + (form.levels[l.id] ?? l.def.options[0][0]);
+      const ex = form.extra.trim().replace(/^:+|:+$/g,"");
+      return ex ? `${o}:${ex}` : o;
+    }
+  }
+}
+function field(label, ctl, hint){ return el("div",{}, el("label",{class:"f"},label), ctl, hint ? el("div",{class:"note"},hint):""); }
+function select(opts, value, onch){
+  const s = el("select",{onchange:e=>onch(e.target.value)});
+  for (const [k,v,extra] of opts) { const o = el("option",{value:k}, extra ? `${v}  [${extra}]` : v); if (k===value) o.selected = true; s.append(o); }
+  return s;
+}
+function renderModes(){
+  const box = $("#modes"); box.replaceChildren();
+  for (const m of MODES) box.append(el("label",{class:"mode"+(form.mode===m.id?" on":""),onclick:()=>{form.mode=m.id;renderAll();}},
+    el("input",{type:"radio",name:"mode",checked:form.mode===m.id}), el("b",{},m.title), el("span",{},m.desc)));
+}
+function renderOpts(){
+  const g = $("#opts"); g.replaceChildren(); let note = "";
+  if (form.mode === "X") {
+    g.append(field("Index / universe", select(MENU.indices.map(([k,v])=>[k,`${k} · ${v}`]), form.index, v=>{form.index=v;renderPreview();})));
+    g.append(field("Scan", select(Object.entries(MENU.scans).map(([k,s])=>[k,`${k} · ${s.label}`,s.tier]), form.scan, v=>{form.scan=v;form.extra="";renderOpts();renderPreview();})));
+    for (const l of levelsFor(form.scan)) {
+      g.append(field(l.def.label, select(l.def.options, form.levels[l.id] ?? l.def.options[0][0], v=>{form.levels[l.id]=v;renderOpts();renderPreview();})));
+    }
+    g.append(field("Extra values (optional)", el("input",{type:"text",value:form.extra,placeholder:"colon-separated",oninput:e=>{form.extra=e.target.value;renderPreview();}}),
+      EXTRA_HINTS[form.scan] ? "Typical: " + EXTRA_HINTS[form.scan] : "Some scans ask for numbers (thresholds, periods). Add them here in the order the CLI asks; otherwise defaults are used."));
+    note = "Tier [A]/[B]/[C] is the CLI's own quality tag for each scan.";
+  } else if (form.mode === "P1") {
+    g.append(field("Predefined piped scanner", select(MENU.predefined.map(([k,v])=>[k,`${k} · ${v}`]), form.pre, v=>{form.pre=v;renderPreview();})));
+    g.append(field("Index (optional)", select([["","CLI default"],...MENU.indices.map(([k,v])=>[k,`${k} · ${v}`])], form.preIndex, v=>{form.preIndex=v;renderPreview();})));
+  } else if (form.mode === "P5") {
+    g.append(field("Profitable & realistic scanner", select(MENU.profitable.map(([k,v])=>[k,`${k} · ${v}`]), form.prof, v=>{form.prof=v;renderPreview();})));
+  } else if (form.mode === "N") {
+    note = "No further options: runs the Nifty AI prediction (installs TensorFlow on the runner, so it takes longer).";
+  } else {
+    g.append(field("Options string (-o)", el("input",{type:"text",value:form.custom,placeholder:"X:12:9:2.5:>|X:0:31:>|X:0:27:",oninput:e=>{form.custom=e.target.value;renderPreview();}}),
+      "Letters, digits and  : . | < > _ , - space only."));
+  }
+  $("#optNote").textContent = note;
+}
+function buildParams(o){ return `-a y -e -o '${o}'`; }
+function validate(o){
+  if (!o) return "Choose or type an option first.";
+  if (!SAFE.test(o)) return "Options contain characters that are not allowed.";
+  return "";
+}
+function renderPreview(){
+  const o = currentOptions(), err = validate(o);
+  $("#cmd").textContent = err ? "—" : `pkscreenercli ${buildParams(o)}`;
+  $("#btnRun").disabled = !!err; $("#runNote").textContent = err;
+}
+function renderAll(){ renderModes(); renderOpts(); renderPreview(); }
+
+// ---------------------------------------------------------------- GitHub API
+async function gh(path, opts={}){
+  const c = store.cfg;
+  const r = await fetch(`https://api.github.com/repos/${c.repo}${path}`, {...opts, headers:{
+    "Accept":"application/vnd.github+json","Authorization":`Bearer ${store.token}`,"X-GitHub-Api-Version":"2022-11-28",
+    ...(opts.body?{"Content-Type":"application/json"}:{}), ...(opts.headers||{})}});
+  return r;
+}
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+
+// ---------------------------------------------------------------- tabs / runs
+let runs = store.runs, active = "new";
+const pollers = new Set();
+function saveRuns(){ store.runs = runs; }
+function renderTabs(){
+  const nav = $("#tabs"); nav.replaceChildren();
+  nav.append(el("div",{class:"tab"+(active==="new"?" active":""),role:"tab",onclick:()=>show("new")},el("span",{class:"t"},"＋ New scan")));
+  for (const r of runs) nav.append(el("div",{class:"tab"+(active===r.id?" active":""),role:"tab",title:r.opts,onclick:()=>show(r.id)},
+    el("span",{class:"dot "+r.state}), el("span",{class:"t"},r.title),
+    el("button",{class:"x",title:"Close tab",onclick:e=>{e.stopPropagation();closeRun(r.id);}},"×")));
+}
+function show(id){
+  active = id; renderTabs();
+  document.querySelectorAll(".view").forEach(v=>v.classList.toggle("active", v.id === "view-"+id));
+}
+function closeRun(id){
+  runs = runs.filter(r=>r.id!==id); pollers.delete(id); saveRuns();
+  $("#view-"+id)?.remove(); if (active===id) active="new"; renderTabs(); show(active);
+}
+const STEPS = ["Dispatching","Queued","Running","Fetching output","Done"];
+function stepIndex(r){
+  if (r.state==="error") return -1;
+  return {dispatching:0,queued:1,in_progress:2,fetching:3,success:4,failure:4}[r.phase||r.state] ?? 0;
+}
+function viewFor(r){
+  let v = $("#view-"+r.id);
+  if (!v) {
+    v = el("section",{class:"view",id:"view-"+r.id});
+    v.append(el("div",{class:"card"},
+      el("h2",{},`Scan · ${r.title}`),
+      el("div",{class:"cmd"},`pkscreenercli ${buildParams(r.opts)}`),
+      el("div",{class:"status",style:"margin-top:12px"}, el("span",{class:"pill",id:"pill-"+r.id}), el("ul",{class:"steps",id:"steps-"+r.id}),
+        el("span",{class:"note",id:"msg-"+r.id})),
+      el("div",{class:"row",style:"margin-top:10px",id:"act-"+r.id})),
+      el("div",{class:"card",id:"res-"+r.id}, el("div",{class:"note"},"Output appears here when the job finishes.")));
+    $("main").append(v);
+  }
+  return v;
+}
+function paint(r){
+  viewFor(r);
+  const pill = $("#pill-"+r.id); pill.className = "pill "+r.state;
+  pill.textContent = {queued:"Queued",in_progress:"Running",success:"Completed",failure:"Failed",error:"Error"}[r.state] || r.state;
+  const si = stepIndex(r), ul = $("#steps-"+r.id); ul.replaceChildren();
+  STEPS.forEach((s,i)=>ul.append(el("li",{class:i<si||(i===si&&r.state==="success")?"done":i===si?"cur":""},s)));
+  $("#msg-"+r.id).textContent = r.msg || "";
+  const act = $("#act-"+r.id); act.replaceChildren();
+  if (r.url) act.append(el("a",{href:r.url,target:"_blank",rel:"noopener"},"Open run on GitHub ↗"));
+  if (["success","failure","error"].includes(r.state)) act.append(el("button",{class:"btn ghost sm",onclick:()=>startRun(r.opts)},"↻ Run again"));
+  renderTabs(); saveRuns();
+}
+async function startRun(opts){
+  const err = validate(opts); if (err) return alert(err);
+  if (!store.token) { openSettings("Add a GitHub token to run scans."); return; }
+  const id = "r"+Date.now().toString(36);
+  const tag = "pkweb-"+id;
+  const r = {id, opts, title:opts, state:"queued", phase:"dispatching", started:Date.now(), tag, msg:"Dispatching workflow…"};
+  runs.push(r); paint(r); show(id);
+  try {
+    const c = store.cfg;
+    const resp = await gh(`/actions/workflows/${c.wf}/dispatches`, {method:"POST", body:JSON.stringify({
+      ref:c.ref, inputs:{name:tag, params:buildParams(opts), ref:c.ref}})});
+    if (resp.status !== 204) throw new Error(await explain(resp));
+    r.phase = "queued"; r.msg = "Waiting for GitHub to start the run…"; paint(r);
+    follow(r);
+  } catch (e) { fail(r, e); }
+}
+async function explain(resp){
+  let m = ""; try { m = (await resp.json()).message; } catch {}
+  if (resp.status===401) return "GitHub rejected the token (401). Check it in ⚙ GitHub connection.";
+  if (resp.status===403||resp.status===404) return `GitHub answered ${resp.status}${m?": "+m:""}. The token needs Actions read/write on the repository.`;
+  return `GitHub answered ${resp.status}${m?": "+m:""}`;
+}
+function fail(r, e){ r.state="error"; r.phase="error"; r.msg = e.message || String(e); paint(r); }
+
+async function follow(r){
+  if (pollers.has(r.id)) return; pollers.add(r.id);
+  try {
+    // 1. find the run: its title carries our unique tag
+    while (!r.runId && pollers.has(r.id)) {
+      const resp = await gh(`/actions/runs?event=workflow_dispatch&per_page=30`);
+      if (!resp.ok) throw new Error(await explain(resp));
+      const hit = (await resp.json()).workflow_runs.find(w => (w.display_title||w.name||"").includes(r.tag));
+      if (hit) { r.runId = hit.id; r.url = hit.html_url; break; }
+      if (Date.now() - r.started > 180000) throw new Error("The run did not show up within 3 minutes. Check the Actions tab on GitHub.");
+      await sleep(4000);
+    }
+    // 2. wait for completion
+    while (pollers.has(r.id)) {
+      const resp = await gh(`/actions/runs/${r.runId}`);
+      if (!resp.ok) throw new Error(await explain(resp));
+      const w = await resp.json();
+      r.url = w.html_url;
+      if (w.status === "completed") { r.conclusion = w.conclusion; break; }
+      r.state = w.status === "in_progress" ? "in_progress" : "queued";
+      r.phase = r.state; r.msg = r.state==="queued" ? "Queued on GitHub…" : "Scan running on GitHub Actions…"; paint(r);
+      await sleep(8000);
+    }
+    if (!pollers.has(r.id)) return;
+    // 3. fetch output
+    r.phase = "fetching"; r.state = "in_progress"; r.msg = "Fetching output…"; paint(r);
+    const text = await fetchLog(r);
+    r.state = r.conclusion === "success" ? "success" : "failure"; r.phase = r.state;
+    r.msg = r.conclusion === "success" ? "" : `Run finished: ${r.conclusion}.`;
+    paint(r); renderResult(r, text);
+  } catch (e) { fail(r, e); } finally { pollers.delete(r.id); }
+}
+async function fetchLog(r){
+  const jr = await gh(`/actions/runs/${r.runId}/jobs`);
+  if (!jr.ok) throw new Error(await explain(jr));
+  const job = (await jr.json()).jobs[0];
+  if (!job) throw new Error("The run has no jobs.");
+  const lr = await gh(`/actions/jobs/${job.id}/logs`);
+  if (!lr.ok) throw new Error(await explain(lr));
+  return lr.text();
+}
+
+// ---------------------------------------------------------------- log rendering
+function ansiToNodes(line){
+  line = line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/,"");
+  if (line.includes("\r")) line = line.split("\r").filter(Boolean).pop() || "";
+  const out = []; let cls = [], last = 0; const re = /\x1b\[([0-9;]*)([A-Za-z])/g; let m;
+  const flush = t => { if (!t) return; out.push(cls.length ? el("span",{class:cls.join(" ")},t) : t); };
+  while ((m = re.exec(line))) {
+    flush(line.slice(last, m.index)); last = re.lastIndex;
+    if (m[2] !== "m") continue;
+    for (const code of (m[1]||"0").split(";")) {
+      const n = +code;
+      if (n === 0) cls = []; else if (n === 1) cls = [...cls.filter(c=>c!=="b"),"b"];
+      else if ((n>=30&&n<=37)) cls = [...cls.filter(c=>!/^c\d+$/.test(c)),"c"+n];
+      else if (n>=90&&n<=97) cls = [...cls.filter(c=>!/^c\d+$/.test(c)),"c"+(n-60)];
+      else if (n === 39) cls = cls.filter(c=>!/^c\d+$/.test(c));
+    }
+  }
+  flush(line.slice(last)); return out;
+}
+function renderResult(r, text){
+  const card = $("#res-"+r.id); card.replaceChildren(el("h2",{},"Result"));
+  const pre = el("pre",{class:"out"}); let grp = null, grpBody = null;
+  for (const raw of text.split("\n")) {
+    const plain = raw.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/,"");
+    if (plain.startsWith("##[group]")) {
+      grpBody = el("div"); grp = el("details",{class:"grp"}, el("summary",{}, plain.slice(9)), grpBody); pre.append(grp); continue;
+    }
+    if (plain.startsWith("##[endgroup]")) { grp = grpBody = null; continue; }
+    if (/^##\[(error|warning)\]/.test(plain)) { pre.append(el("span",{class:"c31"}, plain+"\n")); continue; }
+    const target = grpBody || pre;
+    target.append(...ansiToNodes(raw), "\n");
+  }
+  const dl = el("button",{class:"btn ghost sm",onclick:()=>{
+    const a = el("a",{href:URL.createObjectURL(new Blob([text],{type:"text/plain"})),download:`pkscreener-${r.opts.replace(/[^\w.-]+/g,"_")}.log`}); a.click();}},"⬇ Download full log");
+  card.append(el("div",{class:"row"},dl,el("span",{class:"note"},"Setup steps are collapsed; the scan output follows them.")), pre);
+  pre.scrollTop = pre.scrollHeight;
+}
+
+// ---------------------------------------------------------------- settings dialog
+function openSettings(msg){
+  const c = store.cfg;
+  $("#sToken").value = store.token; $("#sRemember").checked = !!localStorage.getItem("pks.token");
+  $("#sRepo").value = c.repo; $("#sRef").value = c.ref; $("#sWf").value = c.wf;
+  $("#dlgSettings").showModal(); if (msg) $("#runNote").textContent = msg;
+}
+function connLabel(){ $("#connState").textContent = store.token ? "· connected" : "· not connected"; }
+$("#btnSettings").onclick = () => openSettings();
+$("#frmSettings").addEventListener("submit", e => {
+  if (e.submitter?.value !== "save") return;
+  store.setToken($("#sToken").value.trim(), $("#sRemember").checked);
+  store.cfg = {repo:$("#sRepo").value.trim()||DEFAULTS.repo, ref:$("#sRef").value.trim()||DEFAULTS.ref, wf:$("#sWf").value.trim()||DEFAULTS.wf};
+  connLabel();
+});
+$("#btnRun").onclick = () => startRun(currentOptions());
+
+// ---------------------------------------------------------------- boot
+renderAll(); connLabel();
+const DONE = ["success","failure","error"];
+for (const r of runs) {
+  paint(r);
+  if (!DONE.includes(r.state)) {
+    if (store.token) follow(r);
+    else { r.state = "error"; r.msg = "Interrupted: no token after reload. Open the run on GitHub, or run again."; paint(r); }
+  } else if (r.runId && store.token) {
+    $("#res-"+r.id).replaceChildren(el("button",{class:"btn ghost sm",onclick:async e=>{
+      e.target.disabled = true; try { renderResult(r, await fetchLog(r)); } catch (x) { e.target.disabled = false; alert(x.message); } }},"Load output"));
+  }
+}
+renderTabs();
+</script>
+</body>
+</html>

@@ -407,3 +407,19 @@ class TestFreeLoginIsNotPremium(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     PKPremiumHandler.showPremiumDemoOptions(MagicMock(menuText="x"))
         self.reg.plan = None
+
+
+def test_validate_token_survives_cache_clear_and_download_errors():
+    """A locked cache or a network exception must not be reported as a bad OTP on the first try, and a total
+    lack of response must never crash on ``resp.content`` (regression: PDF never downloaded on Windows)."""
+    from pkscreener.classes import PKUserRegistration as mod
+    with patch.object(mod.PKUserRegistration, "isTrustedRunner", return_value=False), \
+         patch.object(mod.PKUserRegistration, "sessionValidated", return_value=False), \
+         patch("requests_cache.clear", side_effect=PermissionError("locked")), \
+         patch.object(mod.PKPikey, "removeSavedFile"), \
+         patch.object(mod.Utility.tools, "tryFetchFromServer", side_effect=ConnectionError("ssl")), \
+         patch.object(mod, "sleep"), \
+         patch.object(mod, "PKAnalyticsService"), \
+         patch.object(mod.PKUserRegistration, "validateToken", return_value=(False, ValidationResult.BadUserID)):
+        result = mod.PKUserRegistration._validateToken(retrialCount=4)
+    assert result == (False, ValidationResult.BadUserID)

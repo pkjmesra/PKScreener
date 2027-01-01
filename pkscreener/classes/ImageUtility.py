@@ -45,7 +45,7 @@ from PKDevTools.classes.log import default_logger
 from PKDevTools.classes.PKDateUtilities import PKDateUtilities
 
 from pkscreener.classes import Utility, ConfigManager
-from pkscreener.classes.Utility import artText, marketStatus
+from pkscreener.classes.Utility import marketStatus
 import pkscreener.classes.Fetcher as Fetcher
 
 
@@ -445,11 +445,12 @@ class PKImageTools:
     def _calculateImageDimensions(table, styledTable, label, backtestSummary, 
                                    backtestDetail, addendum, artfont, stdfont):
         """Calculate required image dimensions based on content."""
+        from pkscreener.classes.ArtTexts import getArtText
         startColValue = 100
         
         # Get text dimensions
         arttext_width, arttext_height = PKImageTools.getsize_multiline(
-            font=artfont, srcText=artText + f"{marketStatus()}"
+            font=artfont, srcText=getArtText(force=True) + f"{marketStatus()}"
         )
         label_width, label_height = PKImageTools.getsize_multiline(font=stdfont, srcText=label)
         table_width, table_height = PKImageTools.getsize_multiline(
@@ -511,13 +512,14 @@ class PKImageTools:
                             detailLabel, legendPrefixText, artfont, stdfont,
                             dimensions, bgColor, gridColor, artColor, menuColor):
         """Render all content onto the image."""
+        from pkscreener.classes.ArtTexts import getArtText
         startColValue = dimensions['startColValue']
         rowPixelRunValue = 9
         
         # Draw artwork header
         draw.text(
             (startColValue, rowPixelRunValue),
-            artText + f"{PKImageTools.removeAllColorStyles(marketStatus())}",
+            getArtText(force=True) + f"{PKImageTools.removeAllColorStyles(marketStatus())}",
             font=artfont, fill=artColor
         )
         rowPixelRunValue += dimensions['arttext_height'] + 1
@@ -806,12 +808,12 @@ class PKImageTools:
         )
         legendText += (
             "***6.volume***: This shows the relative volume in the most recent trading "
-            "day /today with respect to last 20 trading periods moving average of Volume. "
+            "day /today with respect to the average daily volume of the previous 7 trading sessions. "
             "For example, 8.5x would mean today's volume so far is 8.5 times the average "
-            "volume traded in the last 20 trading sessions. Volume in green means that "
-            "volume for the date so far has been at least 2.5 times more than the average "
-            "volume of last 20 sessions. If the volume is in red, it means the given date's "
-            "volume is less than 2.5 times the avg volume of the last 20 sessions."
+            "volume traded in the previous 7 trading sessions. Volume in green means that "
+            "volume for the date so far has been at least 2.5 times (the configured volume ratio) the average "
+            "volume of the previous 7 sessions. If the volume is in red, it means the given date's "
+            "volume is less than 2.5 times the avg volume of the previous 7 sessions."
             "***7.MA-Signal***: It shows the price trend of the given stock by analyzing "
             "various 50-200 moving/exponential averages crossover strategies. Perform a "
             "Google search for the shown MA-Signals to learn about them more. If it is "

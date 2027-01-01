@@ -27,7 +27,7 @@ import pickle
 import unittest
 import pytest
 import tempfile
-from unittest.mock import patch, mock_open, MagicMock
+from unittest.mock import patch, mock_open, MagicMock, call
 
 from PKDevTools.classes import Archiver
 from PKDevTools.classes.ColorText import colorText
@@ -94,7 +94,9 @@ class TestAssetsManager(unittest.TestCase):
         expected_cache_path = os.path.join('test_results', 'test.pkl')
         self.assertEqual(result, expected_cache_path)
         # Verify file write operations
-        mock_open.assert_called_once_with(expected_cache_path, 'wb')
+        # other stdlib reads (e.g. `platform`) may also pass through the patched open(): check only our file
+        cache_opens = [c for c in mock_open.call_args_list if c.args and c.args[0] == expected_cache_path]
+        self.assertEqual(cache_opens, [call(expected_cache_path, 'wb')])
         mock_pickle_dump.assert_called_once()
 
     @patch('pkscreener.classes.AssetsManager.PKAssetsManager.afterMarketStockDataExists', return_value=(True, 'test.pkl'))
@@ -560,7 +562,11 @@ class TestAssetsManager(unittest.TestCase):
         # Assert
         self.assertFalse(file_downloaded)
         mock_tryFetchFromServer.assert_called_once_with(cache_file)
-        mock_open.assert_called_once_with(os.path.join(Archiver.get_user_data_dir(), cache_file), 'w+')
+        # Only the cache file matters: the stdlib `platform` module may also read a system file
+        # through the mocked open() depending on what was cached earlier in the process.
+        target = os.path.join(Archiver.get_user_data_dir(), cache_file)
+        cache_opens = [c for c in mock_open.call_args_list if c.args and c.args[0] == target]
+        self.assertEqual(cache_opens, [call(target, 'w+')])
 
     @patch('pkscreener.classes.AssetsManager.Utility.tools.tryFetchFromServer')
     @patch('builtins.open', new_callable=mock_open)

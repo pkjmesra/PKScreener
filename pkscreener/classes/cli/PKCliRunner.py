@@ -48,6 +48,7 @@ from time import sleep
 
 from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.log import default_logger
+from pkscreener.classes import tui as pktui
 from PKDevTools.classes.PKDateUtilities import PKDateUtilities
 from PKDevTools.classes.OutputControls import OutputControls
 from PKDevTools.classes import Archiver
@@ -607,6 +608,16 @@ class IntradayAnalysisRunner:
         summary["DayHigh %"] = (100 * summary["DayHighDiff"] / alert).round(2)
         if "SqrOffDiff" in baskets.columns:
             summary["SqrOffDiff"] = numeric("SqrOffDiff")
+        # Which alerts actually worked: price after the alert exceeded the alert-time price.
+        total = summary["Stocks"].where(summary["Stocks"] > 0)
+        high_ok, eod_ok = numeric("HighWorked"), numeric("EoDWorked")
+        summary["Worked@High"] = [
+            "" if pd.isna(n) or pd.isna(t) else f"{int(n)}/{int(t)}" for n, t in zip(high_ok, total)]
+        summary["Worked@EoD"] = [
+            "" if pd.isna(n) or pd.isna(t) else f"{int(n)}/{int(t)}" for n, t in zip(eod_ok, total)]
+        summary["Outcome"] = [
+            "" if pd.isna(e) else ("WORKED" if e > 0 else ("PARTIAL" if (not pd.isna(h) and h > 0) else "NOT WORKED"))
+            for e, h in zip(numeric("EoDDiff"), numeric("DayHighDiff"))]
         summary = summary.sort_values(by="EoD %", ascending=False, na_position="last").reset_index(drop=True)
         # Scans that found no stocks stay listed (so the run is auditable) but show blanks, not NaN.
         return summary.astype(object).where(summary.notna(), "")
@@ -648,8 +659,12 @@ class IntradayAnalysisRunner:
             showindex=False
         ).encode("utf-8").decode(Utility.STD_ENCODING)
         
+        # Same as any scan: the cross-scan summary tables belong to the Final Results window
+        # (both calls are no-ops without the multi-window TUI).
+        pktui.begin_final()
         showBacktestResults(final_df, optionalName="Intraday_Backtest_Result_Summary", choices="Summary")
-        OutputControls().printOutput(mark_down)
+        with pktui.results_channel():
+            OutputControls().printOutput(mark_down)
         
         from PKDevTools.classes.Environment import PKEnvironment
         channel_id, _, _, _ = PKEnvironment().secrets

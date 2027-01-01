@@ -296,11 +296,10 @@ class TestNotificationServiceSendMediaGroup:
             "<b>Scan results</b> Samples<pre>|TCS| 2.5%|\n|INFY| 1.2%|"
             "</pre><i>(5 stocks found in 18s. Queue Wait Time:17s)</i> "
             "Try @nse_pkscreener_bot for more scans! "
-            "<i><b><u>You agree that you have read</u></b>:"
+            "📜 By using this,<i><b><u> you agreed to</u></b>:"
             "<a href='https://example.com/disclaimer'>Disclaimer</a></i> "
             "<b>and accept</b>:"
             "<a href='https://example.com/tos'>TOS</a>."
-            "<b>Kindly STOP and EXIT from channel/group otherwise.</b>"
         )
 
         safe_caption = _safe_telegram_caption(caption)
@@ -308,11 +307,10 @@ class TestNotificationServiceSendMediaGroup:
             '<b>Scan results</b> Samples<pre>|TCS| 2.5%|\n|INFY| 1.2%|</pre>'
             '<i>(5 stocks found in 18s. Queue Wait Time:17s)</i> '
             'Try @nse_pkscreener_bot for more scans! '
-            '<i><b><u>You agree that you have read</u></b>:'
+            '📜 By using this,<i><b><u> you agreed to</u></b>:'
             '<a href="https://example.com/disclaimer">Disclaimer</a></i> '
             '<b>and accept</b>:'
             '<a href="https://example.com/tos">TOS</a>.'
-            '<b>Kindly STOP and EXIT from channel/group otherwise.</b>'
         )
 
     def test_caption_truncation_keeps_scan_metrics_and_links(self):
@@ -338,9 +336,9 @@ class TestNotificationServiceSendMediaGroup:
         service = NotificationService()
         service.media_group_dict = {}
         
-        service._send_media_group("message", "caption", "12345")
+        service._send_media_group("message", "caption", "12345")   # must not raise, and must not log chatter
         
-        mock_logger.return_value.debug.assert_called()
+        mock_logger.return_value.debug.assert_not_called()
 
 
 

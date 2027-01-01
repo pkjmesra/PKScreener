@@ -87,6 +87,9 @@ When reviewing or modifying code:
 - Always keep the README.md files updated with latest documentation
 - Always keep unit tests working, quick-running, and independent of network availability or database dependencies. Keep only useful unit tests that truly add value and keep the features in working state. Remove tests otherwise.
 - When remote repository is available, always take the latest code using "pull" and then apply your changes or merge, as applicable
+- Always ensure that the unit tests always succeed running.
+- Note that the code for PKScreener, PKDevTools, PKNSETools, PKBrokers are in the same parent directory and they are kept in sibling directories.
+- When making changes for PKScreener, always ensure all the UI menu options work and provide expected output and none of them should be broken.
 
 Before coding, answer:
 1. Is the user's diagnosis proven?

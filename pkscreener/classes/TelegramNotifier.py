@@ -291,37 +291,34 @@ class TelegramNotifier:
                     if (alert_user is None or 
                         len(alert_user.scannerJobs) == 0 or 
                         str(scan_id) not in alert_user.scannerJobs):
+                        from pkscreener.classes import TelegramUI
+                        price = '40' if str(scan_id).upper().startswith('P') else '31'
                         reply_markup = {
                             "inline_keyboard": [
                                 [{"text": "Yes! Subscribe", "callback_data": f"SUB_{scan_id}"}]
                             ],
                         }
                         send_message(
-                            message=(
-                                f"🔴 <b>Please check your current alerts, balance and subscriptions "
-                                f"using /OTP before subscribing for alerts</b>.🔴 If you are not "
-                                f"already subscribed to this alert, would you like to subscribe to "
-                                f"this ({scan_id}) automated scan alert for a day during market hours "
-                                f"(NSE - IST timezone)? You will need to pay ₹ "
-                                f"{'40' if str(scan_id).upper().startswith('P') else '31'} (One time) "
-                                f"for automated alerts to {scan_id} all day on the day of subscription. "
-                                f"🔴 If you say <b>Yes</b>, the corresponding charges will be deducted "
-                                f"from your alerts balance!🔴"
+                            message=TelegramUI.card(
+                                "Subscribe to scan alerts?", icon="🔔",
+                                lines=[
+                                    TelegramUI.kv("🎯", "Scan", scan_id, code=True),
+                                    TelegramUI.kv("💸", "1-day charge", f"₹ {price} (one-time)"),
+                                    "⏰ Alerts run during NSE market hours (IST) for the day of subscription.",
+                                    "⚠️ Check your current alerts &amp; balance with /OTP first.",
+                                    "<i>Tapping Yes deducts the charge from your alerts balance.</i>",
+                                ],
                             ),
                             userID=int(user),
-                            reply_markup=reply_markup
+                            reply_markup=reply_markup,
                         )
                     # Case 2: User already subscribed
                     elif (alert_user is not None and 
                           len(alert_user.scannerJobs) > 0 and 
                           str(scan_id) in alert_user.scannerJobs):
+                        from pkscreener.classes import TelegramUI
                         send_message(
-                            message=(
-                                f"Thank you for subscribing to (<b>{scan_id}</b>) automated scan alert! "
-                                f"We truly hope you are enjoying the alerts! You will continue to "
-                                f"receive alerts for the duration of NSE Market hours for today. "
-                                f"For any feedback, drop a note to @ItsOnlyPK."
-                            ),
+                            message=TelegramUI.already_subscribed_card(str(scan_id)),
                             userID=int(user),
                         )
                         
@@ -346,11 +343,10 @@ class TelegramNotifier:
         from PKDevTools.classes.Environment import PKEnvironment
         
         suggestion_text = (
-            "Do share on social media.Try @nse_pkscreener_bot for more scans!"
-            "<i><b><u>You agree that you have read</u></b>:"
+            "Sshare on social media.Try @nse_pkscreener_bot for more scans!"
+            "📜 By using this, <i><b><u>you agreed to </u></b>:"
             "<a href='https://pkjmesra.github.io/PKScreener/Disclaimer.txt'>Disclaimer</a></i> "
-            "<b>and accept</b>:<a href='https://pkjmesra.github.io/PKScreener/tos.txt'>TOS</a>."
-            "<b>Kindly STOP and EXIT from channel/group otherwise.</b>"
+            "<b>and </b>:<a href='https://pkjmesra.github.io/PKScreener/tos.txt'>TOS</a>."
         )
         caption = f"Global Market Barometer with India market Performance (top) and Valuation (bottom).{suggestion_text}"
         gmb_path = Barometer.getGlobalMarketBarometerValuation()

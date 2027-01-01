@@ -470,25 +470,28 @@ def test_one_day_package_is_cleared_by_reset(db, fresh_plan_schema):
 def test_package_covers_single_scans_without_a_second_charge(db, fresh_plan_schema):
     fund(db, 7, 3000)
     A.subscribeUser(db, 7, "X_12_23", plan=A.ALL_1W)
+    # the package makes a single scan free, but it must still be chosen to receive its alerts
+    assert A.subscribeUser(db, 7, "X_12_23")[0] == A.SUBSCRIBED
     assert A.subscribeUser(db, 7, "X_12_23")[0] == A.ALREADY_SUBSCRIBED
     assert A.subscribeUser(db, 7, "X_12_23", plan=A.ALL_1M)[0] == A.ALREADY_SUBSCRIBED
     assert balance_of(db, 7) == 2400
 
 
 @needs_plans
-def test_all_scans_subscriber_makes_monitor_run_the_catalog_and_gets_every_alert(db, fresh_plan_schema, monkeypatch):
+def test_all_scans_holder_only_gets_the_scans_they_explicitly_chose(db, fresh_plan_schema, monkeypatch):
     fund(db, 7, 3000)
     fund(db, 8, 100)
     monkeypatch.setattr(A, "allScansCatalog", lambda: ["X_12_23", "P_1_2_14"])
     A.subscribeUser(db, 7, "x", plan=A.ALL_1W)
-    assert set(A.activeScanOptions(db)) == {"X_12_23", "P_1_2_14"}
-    A.subscribeUser(db, 8, "X_12_9_2.5")  # an individual scan is monitored too
-    assert set(A.activeScanOptions(db)) == {"X_12_23", "P_1_2_14", "X_12_9_2.5"}
+    assert A.activeScanOptions(db) == {}          # a package alone does not make the monitor run every scan
+    A.subscribeUser(db, 7, "X_12_23")              # free under the package, explicitly chosen
+    A.subscribeUser(db, 8, "X_12_9_2.5")
+    assert set(A.activeScanOptions(db)) == {"X_12_23", "X_12_9_2.5"}
     sent = []
     got = A.notifySubscribers(db, "X_12_23", "hi", sender=lambda **kw: sent.append(kw["userID"]))
-    assert got == ["7"] and sent == [7]  # user 8 only subscribed to another scan
+    assert got == ["7"] and sent == [7]            # user 8 only subscribed to another scan
     got = A.notifySubscribers(db, "X_12_9_2.5", "hi", sender=lambda **kw: None)
-    assert got == ["7", "8"]  # the package holder gets it as well
+    assert got == ["8"]                            # user 7 did not choose this one
 
 
 def test_end_notices_name_the_package():

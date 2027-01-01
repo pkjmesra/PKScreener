@@ -11,8 +11,7 @@
 
 # Core technical analysis libraries
 advanced_ta==0.1.8
-TA-Lib>=0.6.0  # Install separately if needed. See README.
-fin-primitives>=3.9.0  # pandas-ta functions (VWAP, TriMA, ichimoku, supertrend) that work with numpy 1.26.4
+TA-Lib>=0.8.4  # The wheels include the C library; works with numpy 1.26.4
 
 # Progress and CLI
 alive-progress==1.6.2
@@ -57,10 +56,17 @@ pefile>=2023.2.7,<2024.8.26
 # Image processing
 Pillow>=9.5.0
 
+# Imported directly by pkscreener (or needed at runtime inside the one-file binary) - declared explicitly
+# so a build never depends on them arriving transitively.
+psutil>=5.9.0
+certifi>=2024.2.2   # CA bundle: HTTPS (login PDF download, data fetch) fails in a frozen binary without it
+pikepdf>=8.0.0     # opens the encrypted login PDF (the OTP is its password)
+yfinance>=0.2.40
+
 # PKScreener ecosystem packages
-PKDevTools>=0.13.20261224.370
-PKNSETools>=0.1.20260505.153
-PKBrokers>=0.1.20261224.74
+PKDevTools>=0.13.20270101.379
+PKNSETools>=0.1.20270101.160
+PKBrokers>=0.1.20270101.81
 
 # Browser automation
 pyppeteer>=2.0.0
@@ -81,6 +87,7 @@ urllib3>=1.26.20
 
 # Backtesting and trading
 vectorbt==0.28.1
+plotly>=5.0.0,<7.0.0  # vectorbt 0.28.1 bundled themes fail to import with plotly 7+
 
 # ============================================================================
 # VECTORBT DEPENDENCIES - Pin to compatible versions to avoid coverage/numba issues
@@ -93,10 +100,6 @@ coverage==7.13.0
 imageio==2.37.2
 
 setuptools>=78.1.1
-# Note: pandas-ta-classic is excluded due to numpy>=2.0.0 requirement
-# which conflicts with tensorflow 2.16.1. Pktalib.py uses fin-primitives
-# (same pandas-ta function API, works with numpy 1.26.4) when it is missing.
-# TA-Lib should be used for full functionality.
 autobahn>=19.11.2
 cryptography>=46.0.5
 filelock>=3.20.3

@@ -38,8 +38,11 @@ def test_subscribed_to_the_scan_directly(db):
     assert not A.isUserSubscribedToScan(db, 12, "P_1_1_12")
 
 
-def test_all_scans_package_covers_every_scan(db):
+def test_all_scans_package_does_not_auto_subscribe_unchosen_scans(db):
+    # a package makes scans free, but alerts go only to scans the user explicitly chose
     subscribe(db, 11, A.ALL_SCANS_ID)
+    assert not A.isUserSubscribedToScan(db, 11, "P_1_5_12")
+    subscribe(db, 11, "P_1_5_12")
     assert A.isUserSubscribedToScan(db, 11, "P_1_5_12")
 
 

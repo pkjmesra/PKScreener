@@ -30,7 +30,8 @@ imports a DB driver, so it is the same for both providers and trivial to mock.
 
 Plan            Bot: request a scan          Bot: subscribe to alerts
 --------------  ---------------------------  -------------------------------------
-No plan         basic scans only             (pays per scan, see AlertSubscriptions)
+No plan         basic scans + the day's      (pays per scan, see AlertSubscriptions)
+                free scans (FreeScanOfTheDay)
 One regular     basic + the ONE subscribed   exactly one regular (non-piped) scan
 One piped       basic + the ONE subscribed   exactly one piped scan
 All scans       any scan                     any number of regular / piped scans
@@ -119,6 +120,9 @@ def canRequestScan(dbManager, userId, scanId, today=None):
     """
     scan = canonicalScanId(scanId)
     if isBasicScan(scan):
+        return True, ALLOWED
+    from pkscreener.classes import FreeScanOfTheDay
+    if FreeScanOfTheDay.isFreeScan(scan, today):      # the day's free scans (FreeScanOfTheDay): no plan needed
         return True, ALLOWED
     try:
         if hasAllScans(dbManager, userId, today):

@@ -79,12 +79,7 @@ jobs:
               sudo find /tmp/ -name "*.py" -exec rm -rf {} \;
               find . -name ".coverage.*" -exec rm -rf {} \;
             DEP_BUILD: |
-              cd .github/dependencies/
-              pwd
-              sudo dpkg -i ta-lib_0.6.4_amd64.deb
-              cd /home/runner/work/PKScreener/PKScreener/
               python3 -m pip install --upgrade pip
-              pip3 install ta-lib==0.6.4
               pip3 install -r requirements.txt
               pip3 install -r requirements-dev.txt
               pip3 install .
@@ -115,20 +110,6 @@ jobs:
               echo Building
             DEP_BUILD: |
               python3 -m pip install --upgrade pip
-              echo Installing TA-lib...
-              cd .github/dependencies/
-              if [[ "${{ inputs.targetPythonVersion }}" == "" ]] ;then
-                pip3 install TA_Lib-0.4.29-cp311-cp311-win_amd64.whl
-              elif [[ "${{ inputs.targetPythonVersion }}" == "3.9" ]] ;then
-                pip3 install TA_Lib-0.4.19-cp39-cp39-win_amd64.whl
-              elif [[ "${{ inputs.targetPythonVersion }}" == "3.11" ]] ;then
-                pip3 install TA_Lib-0.4.29-cp311-cp311-win_amd64.whl
-              elif [[ "${{ inputs.targetPythonVersion }}" == "3.12" ]] ;then
-                pip3 install ta_lib-0.6.0-cp312-cp312-win_amd64.whl
-              fi
-              cd ..
-              cd ..
-              python3 -m pip install --upgrade pip
               pip3.12 install https://github.com/pkjmesra/libsql-python/releases/download/released/libsql-0.1.6-cp312-cp312-win_amd64.whl
               pip3 install -r requirements.txt
               pip3 install -r requirements-dev.txt
@@ -146,17 +127,10 @@ jobs:
               find . -name "*.pyc" -exec rm -rf {} \;
               find . -name ".coverage.*" -exec rm -rf {} \;
             DEP_BUILD: |
-              brew install ta-lib
-              arch -arm64 brew install ta-lib
               python3 -m pip install --upgrade pip
               brew install python-setuptools
               pip3 uninstall -y PKNSETools
               pip3 uninstall -y PKDevTools
-              pip3 install -r requirements.txt
-              pip3 install -r requirements-dev.txt
-              export TA_INCLUDE_PATH="$(brew --prefix ta-lib)/include"
-              export TA_LIBRARY_PATH="$(brew --prefix ta-lib)/lib"
-              python3 -m pip install --no-cache-dir ta-lib==0.6.4
               pip3 install -r requirements.txt
               pip3 install -r requirements-dev.txt
               pip3 install .
@@ -196,6 +170,8 @@ jobs:
           TURSO_TOKEN: ${{ secrets.TURSO_TOKEN }}
           TDU: ${{ secrets.TDU }}
           TAT: ${{ secrets.TAT }}
+          PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+          PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
           MCU: ${{ secrets.MCU }}
           MCAP: ${{ secrets.MCAP }}
           MCL: ${{ secrets.MCL }}
@@ -229,6 +205,7 @@ jobs:
           TURSO_TOKEN='$TURSO_TOKEN'
           TDU='$TDU'
           TAT='$TAT'
+          PK_BACKUP_KEY='$PK_BACKUP_KEY'
           MCU='$MCU'
           MCAP='$MCAP'
           MCL='$MCL'
@@ -259,17 +236,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ inputs.targetPythonVersion || 3.12 }}
-
-      - name: Load Cache for Linux Dependencies
-        uses: actions/cache@v4
-        if: startsWith(runner.os, 'Linux')
-        with:
-          path: |
-            /usr/include/ta-lib
-            /usr/bin/ta-lib-config
-          key: ${{ runner.os }}-talib
-          restore-keys: |
-            ${{ runner.os }}-talib
 
       - name: Install dependencies for ${{ matrix.TARGET }}
         shell: bash

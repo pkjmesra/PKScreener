@@ -222,8 +222,40 @@ class TestPktalib(unittest.TestCase):
         self.assertTrue(len(supertrend) > 0)
 
     def test_ichimoku(self):
-        result = pktalib.ichimoku(self.large_df, 9, 26, 52, 26)
+        result = pktalib.ichimoku(self.large_df, 9, 26, 52)
         self.assertEqual(len(result), len(self.large_df))
         for column in ["ISA_9", "ISB_26", "ITS_9", "IKS_26"]:
             self.assertIn(column, result.columns)
         self.assertTrue(len(result.dropna()) > 0)
+
+    def test_ichimoku_displaces_only_the_cloud(self):
+        high, low = self.large_df["high"], self.large_df["low"]
+        middle = lambda period: (high.rolling(period).max() + low.rolling(period).min()) / 2
+        last = pktalib.ichimoku(self.large_df, 9, 26, 52).iloc[-1]
+        self.assertAlmostEqual(last["ITS_9"], middle(9).iloc[-1])
+        self.assertAlmostEqual(last["IKS_26"], middle(26).iloc[-1])
+        self.assertAlmostEqual(last["ISA_9"], (middle(9).iloc[-27] + middle(26).iloc[-27]) / 2)
+        self.assertAlmostEqual(last["ISB_26"], middle(52).iloc[-27])
+
+    def test_VWAP_restarts_every_day(self):
+        index = pd.to_datetime(["2026-01-05 09:15", "2026-01-05 09:30", "2026-01-06 09:15", "2026-01-06 09:30"])
+        price = pd.Series([10.0, 20.0, 30.0, 60.0], index=index)
+        volume = pd.Series([100, 300, 200, 100], index=index)
+        result = pktalib.VWAP(price, price, price, volume)
+        np.testing.assert_allclose(result, [10.0, 17.5, 30.0, 40.0])
+
+    def test_TriMA_skips_missing_prices(self):
+        close = pd.Series([1.0, 2.0, 3.0, np.nan, np.nan, 4.0, 5.0])
+        result = pktalib.TriMA(close, length=3)
+        np.testing.assert_allclose(result, [np.nan, np.nan, 2.0, np.nan, np.nan, 3.0, 4.0])
+
+    def test_ADX(self):
+        rising = pd.Series(np.arange(100, 200, dtype=float))
+        result = pktalib.ADX(rising + 1, rising - 1, rising)
+        self.assertAlmostEqual(result.iloc[-1], 100.0)
+
+    def test_VWAP_without_volume(self):
+        index = pd.to_datetime(["2026-01-05 09:15", "2026-01-05 09:30", "2026-01-06 09:15"])
+        price = pd.Series([10.0, 20.0, 30.0], index=index)
+        volume = pd.Series([0, 100, 0], index=index)
+        np.testing.assert_allclose(pktalib.VWAP(price, price, price, volume), [np.nan, 20.0, np.nan])

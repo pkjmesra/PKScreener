@@ -239,7 +239,14 @@ class StockScreener:
                 else:
                     raise ScreeningStatistics.EligibilityConditionNotMet("Bid/Ask Eligibility Not met.")
             # hostRef.default_logger.info(f"Will pre-process data:\n{data.tail(10)}")
-            data = data.rename(columns=str.lower)
+            _ohlcv_rename = {
+                col: col.lower()
+                for col in data.columns
+                if isinstance(col, str)
+                and col.lower() in {"open", "high", "low", "close", "volume", "adj close"}
+            }
+            if _ohlcv_rename:
+                data = data.rename(columns=_ohlcv_rename)
             fullData, processedData, data = self.getCleanedDataForDuration(backtestDuration, portfolio, screeningDictionary, saveDictionary, configManager, screener, data)
             # fullData  = screener.apply_scan_specific_filters(fullData, scan_key=executeOption)
             if "RUNNER" not in os.environ.keys() and backtestDuration == 0 and configManager.calculatersiintraday:
@@ -495,7 +502,7 @@ class StockScreener:
                             isCandlePattern,_ = screener.find_cup_and_handle(fullData,saveDictionary,screeningDictionary,int(maLength))
                         else:
                             isCandlePattern = candlePatterns.findPattern(
-                                processedData, screeningDictionary, saveDictionary,filterPattern)
+                                processedData, screeningDictionary, saveDictionary,filterPattern, fullData=fullData)
                         if not isCandlePattern:
                             return returnLegibleData(f"isCandlePattern:{isCandlePattern}")
                     elif respChartPattern == 8:
@@ -525,13 +532,8 @@ class StockScreener:
                 # Must-run, but only at the end
                 try:
                     if executeOption != 7 or (executeOption == 7 and respChartPattern != 7):
-                    # Only 'doji' and 'inside' is internally implemented by pandas_ta_classic.
-                    # Otherwise, for the rest of the candle patterns, they also need
-                    # TA-Lib. So if TA-Lib is not available, it will throw exception
-                    # We can live with no-patterns if user has not installed ta-lib
-                    # yet. If ta-lib is available, PKTalib will load it automatically.
                         isCandlePattern = candlePatterns.findPattern(
-                            processedData, screeningDictionary, saveDictionary
+                            processedData, screeningDictionary, saveDictionary, fullData=fullData
                         )
                 except KeyboardInterrupt: # pragma: no cover
                     raise KeyboardInterrupt
@@ -582,12 +584,10 @@ class StockScreener:
                         processedData, screeningDictionary, saveDictionary, maRange=1.25
                     )
                 if executeOption == 6:
-                    if reversalOption == 1 and not (str(saveDictionary["Pattern"]).split(",")[0]
-                                                                    in CandlePatterns.reversalPatternsBullish
+                    if reversalOption == 1 and not (CandlePatterns.hasAnyPattern(saveDictionary["Pattern"], CandlePatterns.reversalPatternsBullish)
                                                                     or isMaReversal > 0):
                         return returnLegibleData(f"reversalOption:{reversalOption},isMaReversal:{isMaReversal},{CandlePatterns.reversalPatternsBullish}")
-                    elif reversalOption == 2 and not (str(saveDictionary["Pattern"]).split(",")[0]
-                                                                    in CandlePatterns.reversalPatternsBearish
+                    elif reversalOption == 2 and not (CandlePatterns.hasAnyPattern(saveDictionary["Pattern"], CandlePatterns.reversalPatternsBearish)
                                                                     or isMaReversal < 0):
                         return returnLegibleData(f"reversalOption:{reversalOption},isMaReversal:{isMaReversal},{CandlePatterns.reversalPatternsBearish}")
                 # validateInsideBar needs "Trend" to be already defined
@@ -643,13 +643,11 @@ class StockScreener:
                         or (executeOption == 4 and isLowestVolume)
                         or (executeOption == 5 and isValidRsi)
                         or ((executeOption == 6) and ((reversalOption == 1 and (
-                                                                    str(saveDictionary["Pattern"]).split(",")[0]
-                                                                    in CandlePatterns.reversalPatternsBullish
+                                                                    CandlePatterns.hasAnyPattern(saveDictionary["Pattern"], CandlePatterns.reversalPatternsBullish)
                                                                     or isMaReversal > 0
                                                                 ))
                                                                 or (reversalOption == 2 and (
-                                                                    str(saveDictionary["Pattern"]).split(",")[0]
-                                                                    in CandlePatterns.reversalPatternsBearish
+                                                                    CandlePatterns.hasAnyPattern(saveDictionary["Pattern"], CandlePatterns.reversalPatternsBearish)
                                                                     or isMaReversal < 0
                                                                 ))
                                                                 or (reversalOption == 3 and isMomentum)
@@ -657,8 +655,7 @@ class StockScreener:
                                                                 or ((
                                                                     reversalOption == 5
                                                                     and isVSA
-                                                                    and saveDictionary["Pattern"]
-                                                                    in CandlePatterns.reversalPatternsBullish
+                                                                    and CandlePatterns.hasAnyPattern(saveDictionary["Pattern"], CandlePatterns.reversalPatternsBullish)
                                                                 ))
                                                                 or (reversalOption == 6 and isNR)
                                                                 or (reversalOption == 7 and isLorentzian)

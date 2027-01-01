@@ -31,6 +31,7 @@ pkscreener/classes/__pycache__
 *.sh
 *.bat
 *.png
+!screenshots/splash.png
 *.jpg
 *.pdf
 results/*_cookies.pkl
@@ -42,6 +43,7 @@ results/*.csv
 results
 *ta-lib*
 *.sh
+!scripts/sync_main_into_data_branch.sh
 *.cache
 !results/Data/yfinance.cache.zip
 *.session
@@ -51,3 +53,9 @@ results
 *.txt
 !pkscreener.ini
 !requirements.txt
+!Disclaimer.txt
+!tos.txt
+# Static web scan launcher published to GitHub Pages
+!scans/
+!scans/index.html
+!scans/logo.png

@@ -76,10 +76,58 @@ CALLBACK_PATTERN = "^SUB(C|[RQ]?A1D|[RQ]?A1W|[RQ]?A1M|[RQ]?A6M|[RQ]?A1Y)?_"
 
 
 def autoRenewText():
-    """Lines for the plans list in the bot's OTP reply explaining auto-renew."""
-    return ("\n\nAuto-renew : one scan renewed daily (₹ 31 / ₹ 40 a day) for as long as your alerts balance lasts."
+    """Lines for the plans list in the bot's OTP reply explaining auto-renew (prices follow planconfig)."""
+    return (f"\n\nAuto-renew : one scan renewed daily (₹ {priceForScan('X_1', DAILY):g} / ₹ {priceForScan('P_1', DAILY):g} a day) "
+            "for as long as your alerts balance lasts."
             "\nAny All_Scans package can also be bought with auto-renew: when its validity ends, the same price is "
             "deducted from your alerts balance and the package continues; if the balance is short it stops and you are told.\n")
+
+
+# The plan keys the owner can price (CREDITS follows DAILY/PIPED per day) and their built-in defaults.
+PLAN_KEYS = ("DAILY", "PIPED") + ALL_SCANS_PLANS
+DEFAULT_PLAN_DAYS = {"DAILY": 1, "PIPED": 1, ALL_1D: 1, ALL_1W: 7, ALL_1M: 30, ALL_6M: 182, ALL_1Y: 365}
+
+
+def planConfigTable(cfg=None):
+    """[(planKey, price, validityDays, isOverridden)] with the owner's planconfig applied (read now)."""
+    cfg = getDynamicPlanConfig(force_refresh=True) if cfg is None else cfg
+    rows = []
+    for key in PLAN_KEYS:
+        default_price = PRICE_PIPED_SCAN if key == "PIPED" else PRICE_SINGLE_SCAN if key == "DAILY" else PRICE_ALL_SCANS[key]
+        entry = cfg.get(key) or {}
+        price = entry.get("price")
+        days = entry.get("validityDays")
+        rows.append((key, price if price is not None else default_price,
+                     int(days) if days else DEFAULT_PLAN_DAYS[key], price is not None or bool(days)))
+    return rows
+
+
+def planConfigText(cfg=None):
+    """HTML listing of every plan's live price and validity for the owner's plan-price screen."""
+    lines = ["<b>Plan prices</b> (live - changes apply to every notice at once)", "<pre>"]
+    for key, price, days, overridden in planConfigTable(cfg):
+        lines.append(f"{key.ljust(7)} ₹ {price:g}".ljust(22) + f"{days}d" + ("  *" if overridden else ""))
+    lines.append("</pre>* = owner override; others use the built-in default.")
+    return "\n".join(lines)
+
+
+def parsePlanEdit(text):
+    """(price, days) from the owner's reply ``600``, ``600 7`` or ``- 10`` (days only); 'RESET' -> ('RESET', None).
+
+    Raises ValueError with a readable message when the text is not usable.
+    """
+    parts = str(text or "").replace(",", " ").split()
+    if not parts:
+        raise ValueError("Send a price, or price and days, e.g. 600 or 600 7 (or - 10 for days only, RESET for default).")
+    if parts[0].upper() in ("RESET", "DEFAULT"):
+        return "RESET", None
+    price = None if parts[0] == "-" else float(parts[0])
+    days = int(parts[1]) if len(parts) > 1 else None
+    if price is None and days is None:
+        raise ValueError("Nothing to change.")
+    if (price is not None and price < 0) or (days is not None and days < 1):
+        raise ValueError("Price must be 0 or more and days at least 1.")
+    return price, days
 
 
 def isAllScansPlan(plan):
@@ -180,15 +228,40 @@ def normalizePlan(plan):
     plan = str(plan or DAILY).strip().upper()
     return plan if plan in PLANS else DAILY
 
+_PLAN_CONFIG_TTL = 5   # seconds: another process's owner change shows up within this window
+_planConfigCache = {"at": 0.0, "cfg": {}}
+
+
+def getDynamicPlanConfig(force_refresh=False):
+    """Read owner plan overrides from DBManager.planconfig (cached for a few seconds; the owner's own edit refreshes at once)."""
+    import time as _time
+    now = _time.time()
+    if force_refresh or (now - _planConfigCache["at"] >= _PLAN_CONFIG_TTL):
+        try:
+            from PKDevTools.classes.DBManager import DBManager
+            db = DBManager()
+            if hasattr(db, "getPlanConfig"):
+                _planConfigCache["cfg"] = db.getPlanConfig() or {}
+                _planConfigCache["at"] = now
+        except Exception:
+            pass
+    return _planConfigCache["cfg"]
+
 
 def priceForScan(scanId, plan=DAILY):
     """
     What a plan costs up front. One scan (DAILY, and the first day of CREDITS, which renews at the
-    same price per day): 31, or 40 for a piped scan. All-scans packages: a fixed price.
+    same price per day): 31, or 40 for a piped scan (or owner festive override in planconfig).
     """
     plan = normalizePlan(plan)
+    cfg = getDynamicPlanConfig()
     if plan in PRICE_ALL_SCANS:
-        return PRICE_ALL_SCANS[plan]
+        ov = (cfg.get(plan) or {}).get("price")
+        return int(ov) if ov is not None else PRICE_ALL_SCANS[plan]
+    key = "PIPED" if isPipedScan(scanId) else "DAILY"
+    ov = (cfg.get(key) or {}).get("price")
+    if ov is not None:
+        return int(ov)
     return PRICE_PIPED_SCAN if isPipedScan(scanId) else PRICE_SINGLE_SCAN
 
 
@@ -407,25 +480,18 @@ def monitorOptionForScanId(scanId):
 
 def activeScanOptions(dbManager):
     """
-    {scanId: monitor option} for every scan the alert monitor must run right now: each scan with an
-    individual subscriber, plus the whole all-scans catalog while anyone holds an all-scans package.
+    {scanId: monitor option} for every scan the alert monitor must run right now:
+    ONLY scans that at least one user has explicitly subscribed to.
     """
     options = {}
-    allScansWanted = False
     for job in dbManager.scannerJobsWithActiveUsers() or []:
         subscribers = [u for u in job.userIds if str(u).strip()]
         scanId = canonicalScanId(job.scannerId)
         if scanId == ALL_SCANS_ID:
-            allScansWanted = allScansWanted or bool(subscribers)
             continue
         option = monitorOptionForScanId(scanId) if subscribers else None
         if option is not None:
             options[scanId] = option
-    if allScansWanted:
-        for scanId in allScansCatalog():
-            option = monitorOptionForScanId(scanId)
-            if option is not None:
-                options.setdefault(scanId, option)
     return options
 
 
@@ -524,7 +590,8 @@ def _subscribeDailyLegacy(dbManager, userId, scanId, price):
 
 def notifySubscribers(dbManager, scanId, message, sender=None):
     """
-    Send an alert to every subscriber of a scan and record it in the alerts summary.
+    Send an alert ONLY to users who explicitly subscribed to ``scanId``
+    (holding an All_Scans plan does not auto-broadcast unsubscribed scans).
     Returns the list of user ids it was sent to.
     """
     scanId = canonicalScanId(scanId)
@@ -532,13 +599,20 @@ def notifySubscribers(dbManager, scanId, message, sender=None):
         from PKDevTools.classes.Telegram import send_message as sender
     sent = []
     recipients = {str(u).strip() for u in (dbManager.usersForScannerJobId(scanId) or [])}
-    recipients |= {str(u).strip() for u in (dbManager.usersForScannerJobId(ALL_SCANS_ID) or [])}  # all-scans packages
+    try:
+        from pkscreener.classes.AlertLog import AlertLog
+        AlertLog.mark_generated(scanId, category=scanId)  # the alert content is final now
+    except Exception as e:  # pragma: no cover
+        AlertLog = None
+        default_logger().debug(e, exc_info=True)
     for userId in sorted(recipients):
         if not userId.lstrip("-").isdigit():
             continue  # blank / malformed entries left by the ';' separated column
         try:
             sender(message=message, userID=int(userId), parse_type="HTML")
-            dbManager.addAlertSummary(user_id=int(userId), scanner_id=scanId)
+            dbManager.addAlertSummary(user_id=int(userId), scanner_id=scanId)  # one row per subscriber, IST time
+            if AlertLog is not None:
+                AlertLog.mark_sent(scanId, recipient=userId, db=dbManager)  # when it went out, for EoD analysis
             sent.append(userId)
         except Exception as e:  # pragma: no cover
             default_logger().debug(e, exc_info=True)
@@ -547,15 +621,14 @@ def notifySubscribers(dbManager, scanId, message, sender=None):
 
 def isUserSubscribedToScan(dbManager, userId, scanId):
     """
-    True if this user already gets alerts for the scan today: subscribed to it directly, or holding
-    an all-scans package. A DB failure answers False (the user is then simply offered the plans).
+    True if this user explicitly subscribed to alerts for ``scanId`` today.
+    A DB failure answers False (the user is then simply offered the plans).
     """
     try:
         uid = str(int(userId))
         scanId = canonicalScanId(scanId)
-        for candidate in (scanId, ALL_SCANS_ID):
-            if uid in {str(u).strip() for u in (dbManager.usersForScannerJobId(candidate) or [])}:
-                return True
+        if uid in {str(u).strip() for u in (dbManager.usersForScannerJobId(scanId) or [])}:
+            return True
     except Exception as e:  # pragma: no cover
         default_logger().debug(e, exc_info=True)
     return False

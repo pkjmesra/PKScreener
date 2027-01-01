@@ -69,6 +69,12 @@ permissions:
   contents: write
   actions: write
 
+# One bot run at a time. A queued run WAITS (never cancels a running one), so the next run starts only
+# after this run's final "Publish database" step has committed its data to the actions-data-download branch.
+concurrency:
+  group: pkscreener-bot-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
 
   Prod_Telegram_Bot:
@@ -225,6 +231,8 @@ jobs:
         SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
         PK_PLAN_PUBLIC_KEY: ${{ secrets.PK_PLAN_PUBLIC_KEY }}
         PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
+        PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+        PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
       run: |
         # Quote all values to handle spaces properly
         cat > .env.dev << EOF
@@ -260,6 +268,8 @@ jobs:
         SUBSCRIPTION_ENABLED='$SUBSCRIPTION_ENABLED'
         PK_PLAN_PUBLIC_KEY='$PK_PLAN_PUBLIC_KEY'
         PK_PLAN_SIGNING_KEY='$PK_PLAN_SIGNING_KEY'
+        PK_BACKUP_KEY='$PK_BACKUP_KEY'
+        PK_DB_PROVIDER='$PK_DB_PROVIDER'
         EOF
         
         echo "Created .env.dev file with secrets (values quoted)"
@@ -282,6 +292,8 @@ jobs:
         MONITORING_BOT_RUNNER: "MONITORING_BOT_RUNNER"
         CI_PAT: ${{ secrets.CI_PAT }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
+        PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
       run: |
         pkscreenercli.exe --bot --botavailable ${{ inputs.cliOptions || '' }}
 
@@ -295,6 +307,8 @@ jobs:
         MONITORING_BOT_RUNNER: "MONITORING_BOT_RUNNER"
         CI_PAT: ${{ secrets.CI_PAT }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
+        PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
         # PKDevTools_Default_Log_Level: 10
         # PK_LOG_LEVEL: 10
         # PK_DEBUG_FILES: 'pkscreenercli.py,pkscreenerbot.py,PKAnalytics.py,subscriber.py'
@@ -321,9 +335,32 @@ jobs:
         # Save exit code for potential use
         echo "BOT_EXIT_CODE=$BOT_EXIT_CODE" >> $GITHUB_ENV
 
-    - name: Self-trigger for 24x7 continuity
-      # if: !cancelled()
+    - name: Publish database to GitHub (must succeed before the next run)
+      id: publish_db
+      # Runs on success, failure AND cancellation. This process is the single writer: it restores the
+      # branch copy, applies every write queued by the bot / scanners, publishes, and retries on a lost
+      # race. A non-zero exit fails the job and the self-trigger below is skipped, so the next bot run
+      # can never start on top of unpublished data.
       if: always()
+      shell: bash
+      env:
+        PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
+        PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+        PK_SQLITE_WRITER: '1'
+        CI_PAT: ${{ secrets.CI_PAT }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        python3 -m pip install --quiet --upgrade pip
+        python3 -m pip install --quiet "git+https://github.com/pkjmesra/PKDevTools.git@main" \
+          || python3 -m pip install --quiet --upgrade PKDevTools
+        python3 -c "from PKDevTools.classes.DBManager import DBManager; assert hasattr(DBManager, 'publishAtExit')" \
+          || { echo "::error::Installed PKDevTools has no DBManager.publishAtExit - cannot guarantee the database is published"; exit 1; }
+        python3 -m PKDevTools.classes.DBManager
+        echo "✅ Database published at $(date -u)"
+
+    - name: Self-trigger for 24x7 continuity
+      # Only after the database has been committed (see the publish step above).
+      if: always() && steps.publish_db.outcome == 'success'
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         RUNNER : "GitHub_Actions"

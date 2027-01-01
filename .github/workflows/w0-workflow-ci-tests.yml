@@ -39,11 +39,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install TA-Lib
-        run: |
-          cd .github/dependencies/
-          sudo dpkg -i ta-lib_0.6.4_amd64.deb
-          pip3 install ta-lib==0.6.4
       - name: Install dependencies
         run: |
           pip3 install -r requirements.txt
@@ -64,6 +59,8 @@ jobs:
           TURSO_TOKEN: ${{ secrets.TURSO_TOKEN }}
           TDU: ${{ secrets.TDU }}
           TAT: ${{ secrets.TAT }}
+          PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
+          PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
           MCU: ${{ secrets.MCU }}
           MCAP: ${{ secrets.MCAP }}
           MCL: ${{ secrets.MCL }}
@@ -98,6 +95,7 @@ jobs:
           TURSO_TOKEN='$TURSO_TOKEN'
           TDU='$TDU'
           TAT='$TAT'
+          PK_BACKUP_KEY='$PK_BACKUP_KEY'
           MCU='$MCU'
           MCAP='$MCAP'
           MCL='$MCL'

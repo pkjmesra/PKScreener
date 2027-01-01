@@ -33,65 +33,7 @@ import pandas as pd
 from PKDevTools.classes.ColorText import colorText
 from PKDevTools.classes.OutputControls import OutputControls
 
-from pkscreener import Imports
-
-# VWAP, TriMA, ichimoku and supertrend use pandas-ta's function API, which
-# TA-Lib does not have. pandas_ta_classic is not in requirements.txt (it needs
-# numpy>=2.0.0, see the note there), so when it is missing use fin_primitives.ta,
-# which has the same function names, parameters and output column names and
-# works with numpy 1.26.4.
-try:
-    import pandas_ta_classic as pandas_ta
-except Exception:  # pragma: no cover
-    try:
-        import fin_primitives.ta as pandas_ta
-    except Exception:  # pragma: no cover
-        pandas_ta = None
-
-if Imports["talib"]:
-    try:
-        import talib
-    except Exception as e: # pragma: no cover
-        issueLink = "https://github.com/pkjmesra/PKScreener"
-        issueLink = f"\x1b[97m\x1b]8;;{issueLink}\x1b\\{issueLink}\x1b]8;;\x1b\\\x1b[0m"
-        taLink = "https://github.com/ta-lib/ta-lib-python"
-        taLink = f"\x1b[97m\x1b]8;;{taLink}\x1b\\{taLink}\x1b]8;;\x1b\\\x1b[0m"
-        OutputControls().printOutput(
-                colorText.FAIL
-                + f"  [+] 'TA-Lib' library is not installed. For best results, please install 'TA-Lib'! You may wish to follow instructions from\n  [+] {issueLink}"
-                + colorText.END
-            )
-        try:
-            if pandas_ta is None:
-                raise ImportError("pandas_ta_classic")
-            talib = pandas_ta
-            OutputControls().printOutput(
-                colorText.FAIL
-                + f"  [+] TA-Lib is not installed. Falling back on {pandas_ta.__name__}.\n  [+] For full coverage(candle patterns), you may wish to follow instructions from\n  [+] {taLink}"
-                + colorText.END
-            )
-        except: # pragma: no cover
-            OutputControls().printOutput(
-                colorText.FAIL
-                + f"  [+] pandas_ta_classic is not installed. Falling back on pandas_ta_classic also failed.\n  [+] For full coverage(candle patterns), you may wish to follow instructions from\n  [+] {taLink}"
-                + colorText.END
-            )
-            pass
-        pass
-else:
-    try:
-        if pandas_ta is None:
-            raise ImportError("pandas_ta_classic")
-        talib = pandas_ta
-        OutputControls().printOutput(
-            colorText.FAIL
-            + f"  [+] TA-Lib is not installed. Falling back on {pandas_ta.__name__}.\n  [+] For full coverage(candle patterns), you may wish to follow instructions from\n  [+] https://github.com/ta-lib/ta-lib-python"
-            + colorText.END
-        )
-        sleep(3)
-    except Exception:  # pragma: no cover
-        # default_logger().debug(e, exc_info=True)
-        import talib
+import talib
 
 
 class pktalib:
@@ -132,46 +74,25 @@ class pktalib:
 
     @classmethod
     def BBANDS(self, close, timeperiod,std=2, mamode=0):
-        if hasattr(talib, "BBANDS") and callable(getattr(talib, "BBANDS")):
-            try:
-                return talib.BBANDS(close, timeperiod, std, std, mamode)
-            except Exception:
-                pass
-        close_series = pd.Series(close)
-        middle = close_series.rolling(timeperiod).mean()
-        deviation = close_series.rolling(timeperiod).std(ddof=0)
-        return middle + std * deviation, middle, middle - std * deviation
+        return talib.BBANDS(close, timeperiod, std, std, mamode)
         
     @classmethod
     def EMA(self, close, timeperiod):
-        if hasattr(talib, "EMA") and callable(getattr(talib, "EMA")):
-            try:
-                return talib.EMA(close, timeperiod)
-            except Exception:
-                pass
-        if hasattr(talib, "ema") and hasattr(talib, "EMA"):
-            try:
-                return talib.ema(close, timeperiod)
-            except Exception:
-                pass
-        close_series = pd.Series(close)
-        return close_series.ewm(span=timeperiod, adjust=False).mean()
+        return talib.EMA(close, timeperiod)
 
     @classmethod
     def VWAP(self, high, low, close, volume, anchor=None):
-        try:
-            # Aligning the series
-            # high,low,close = pktalib.align_series(high, low, close, fill_value=0)
-            return pandas_ta.vwap(high, low, close, volume, anchor=anchor)
-        except Exception:  # pragma: no cover
-            # Fallback to manual VWAP calculation
-            try:
-                import pandas as pd
-                typical_price = (high + low + close) / 3
-                vwap = (typical_price * volume).cumsum() / volume.cumsum()
-                return pd.Series(vwap, name="VWAP")
-            except Exception:
-                return None
+        if not (isinstance(high, pd.Series) and isinstance(high.index, pd.DatetimeIndex)):
+            result = talib.VWAP(high, low, close, volume)
+            return pd.Series(result, name="VWAP").replace(0, np.nan)  # 0: no volume yet
+        # TA-Lib accumulates from the first bar it is given: one call per session restarts it.
+        sessions = high.index.tz_localize(None).to_period(anchor or "D").asi8
+        starts = np.flatnonzero(np.r_[True, sessions[1:] != sessions[:-1]])
+        columns = [np.asarray(x, dtype=float) for x in (high, low, close, volume)]
+        vwap = np.full(len(high), np.nan)
+        for start, end in zip(starts, np.r_[starts[1:], len(high)]):
+            vwap[start:end] = talib.VWAP(*(x[start:end] for x in columns))
+        return pd.Series(vwap, index=high.index, name="VWAP").replace(0, np.nan)  # 0: no volume yet
         
     @classmethod
     def KeltnersChannel(self, high, low, close, timeperiod=20):
@@ -192,168 +113,58 @@ class pktalib:
         
     @classmethod
     def SMA(self, close, timeperiod):
-        if hasattr(talib, "SMA") and callable(getattr(talib, "SMA")):
-            try:
-                return talib.SMA(close, timeperiod)
-            except Exception:
-                pass
-        return pd.Series(close).rolling(timeperiod).mean()
+        return talib.SMA(close, timeperiod)
 
     @classmethod
     def WMA(self, close, timeperiod):
-        if hasattr(talib, "WMA") and callable(getattr(talib, "WMA")):
-            try:
-                return talib.WMA(close, timeperiod)
-            except Exception:
-                pass
-        close_series = pd.Series(close)
-        weights = pd.Series(range(1, timeperiod + 1), dtype=float)
-        return close_series.rolling(timeperiod).apply(
-            lambda values: np.dot(values, weights) / weights.sum(),
-            raw=True,
-        )
+        return talib.WMA(close, timeperiod)
         
     @classmethod
     def ATR(self, high, low, close, timeperiod=14):
-        if hasattr(talib, "ATR") and callable(getattr(talib, "ATR")):
-            try:
-                return talib.ATR(high, low, close, timeperiod=timeperiod)
-            except Exception:
-                pass
-        high_series = pd.Series(high)
-        low_series = pd.Series(low)
-        close_series = pd.Series(close)
-        previous_close = close_series.shift(1)
-        true_range = pd.concat(
-            [
-                high_series - low_series,
-                (high_series - previous_close).abs(),
-                (low_series - previous_close).abs(),
-            ],
-            axis=1,
-        ).max(axis=1)
-        return true_range.ewm(
-            alpha=1.0 / timeperiod, adjust=False, min_periods=timeperiod
-        ).mean()
+        return talib.ATR(high, low, close, timeperiod=timeperiod)
         
     @classmethod
     def TRUERANGE(self, high, low, close):
-        if hasattr(talib, "TRANGE") and callable(getattr(talib, "TRANGE")):
-            try:
-                return talib.TRANGE(high, low, close)
-            except Exception:
-                pass
-        high_series = pd.Series(high)
-        low_series = pd.Series(low)
-        close_series = pd.Series(close)
-        previous_close = close_series.shift(1)
-        return pd.concat(
-            [
-                high_series - low_series,
-                (high_series - previous_close).abs(),
-                (low_series - previous_close).abs(),
-            ],
-            axis=1,
-        ).max(axis=1)
+        return talib.TRANGE(high, low, close)
 
     @classmethod
     def MA(self, close, timeperiod):
-        try:
-            return talib.ma(close, timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.MA(close, timeperiod)
+        return talib.MA(close, timeperiod)
 
     @classmethod
     def TriMA(self, close,length=10):
-        try:
-            return pandas_ta.trima(close=close, length=length)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return None
+        # Resampled intraday prices are NaN outside market hours.
+        valid = close.dropna()
+        if len(valid) < length:
+            return pd.Series(np.nan, index=close.index)
+        return talib.TRIMA(valid, length).reindex(close.index)
 
     @classmethod
     def MACD(self, close, fast, slow, signal):
-        if hasattr(talib, "MACD") and callable(getattr(talib, "MACD")):
-            try:
-                return talib.MACD(close, fast, slow, signal)
-            except Exception:
-                pass
-        close_series = pd.Series(close)
-        fast_ema = close_series.ewm(span=fast, adjust=False).mean()
-        slow_ema = close_series.ewm(span=slow, adjust=False).mean()
-        macd = fast_ema - slow_ema
-        macd_signal = macd.ewm(span=signal, adjust=False).mean()
-        macd_histogram = macd - macd_signal
-        return macd, macd_signal, macd_histogram
+        return talib.MACD(close, fast, slow, signal)
 
     @classmethod
     def MFI(self, high, low, close,volume, timeperiod=14):
-        if hasattr(talib, "MFI") and callable(getattr(talib, "MFI")):
-            try:
-                return talib.MFI(high, low, close, volume, timeperiod=timeperiod)
-            except Exception:
-                pass
-        high_series = pd.Series(high)
-        low_series = pd.Series(low)
-        close_series = pd.Series(close)
-        volume_series = pd.Series(volume)
-        typical = (high_series + low_series + close_series) / 3
-        raw_money_flow = typical * volume_series
-        positive_flow = raw_money_flow.where(typical.diff() > 0, 0)
-        negative_flow = raw_money_flow.where(typical.diff() < 0, 0)
-        positive_sum = positive_flow.rolling(timeperiod).sum()
-        negative_sum = negative_flow.rolling(timeperiod).sum()
-        money_ratio = positive_sum / negative_sum.replace(0, np.nan)
-        return 100 - (100 / (1 + money_ratio))
+        return talib.MFI(high, low, close, volume, timeperiod=timeperiod)
 
     @classmethod
     def RSI(self, close, timeperiod):
-        if hasattr(talib, "RSI") and callable(getattr(talib, "RSI")):
-            try:
-                return talib.RSI(close, timeperiod)
-            except Exception:
-                pass
-        close_series = pd.Series(close)
-        delta = close_series.diff()
-        gains = delta.clip(lower=0)
-        losses = -delta.clip(upper=0)
-        average_gain = gains.ewm(alpha=1 / timeperiod, adjust=False).mean()
-        average_loss = losses.ewm(alpha=1 / timeperiod, adjust=False).mean()
-        relative_strength = average_gain / average_loss.replace(0, np.nan)
-        return 100 - (100 / (1 + relative_strength))
+        return talib.RSI(close, timeperiod)
 
     @classmethod
     def CCI(self, high, low, close, timeperiod):
-        if hasattr(talib, "CCI") and callable(getattr(talib, "CCI")):
-            try:
-                return talib.CCI(high, low, close, timeperiod)
-            except Exception:
-                pass
-        typical = (pd.Series(high) + pd.Series(low) + pd.Series(close)) / 3
-        typical_mean = typical.rolling(timeperiod).mean()
-        mean_deviation = typical.rolling(timeperiod).apply(
-            lambda values: np.mean(np.abs(values - np.mean(values))),
-            raw=True,
-        )
-        return (typical - typical_mean) / (0.015 * mean_deviation)
+        return talib.CCI(high, low, close, timeperiod)
+
+    @classmethod
+    def ADX(self, high, low, close, timeperiod=14):
+        return talib.ADX(high, low, close, timeperiod)
 
     @classmethod
     def Aroon(self, high, low, timeperiod):
-        try:
-            # Aligning the series
-            # high,low = pktalib.align_series(high, low, fill_value=0)
-            return talib.aroon(high, low, timeperiod)
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            aroon_down, aroon_up = talib.AROON(high, low, timeperiod)
-            aroon_up.name = f"AROONU_{timeperiod}"
-            aroon_down.name = f"AROOND_{timeperiod}"
-            data = {
-                aroon_down.name: aroon_down,
-                aroon_up.name: aroon_up,
-            }
-            return pd.DataFrame(data)
+        aroon_down, aroon_up = talib.AROON(high, low, timeperiod)
+        return pd.DataFrame(
+            {f"AROOND_{timeperiod}": aroon_down, f"AROONU_{timeperiod}": aroon_up}
+        )
 
     @classmethod
     def STOCHF(self, high, low, close, fastk_period, fastd_period, fastd_matype):
@@ -369,25 +180,9 @@ class pktalib:
     
     @classmethod
     def STOCHRSI(self, close, timeperiod, fastk_period, fastd_period, fastd_matype):
-        try:
-            _name = "STOCHRSI"
-            _props = f"_{timeperiod}_{timeperiod}_{fastk_period}_{fastd_period}"
-            stochrsi_kname = f"{_name}k{_props}"
-            stochrsi_dname = f"{_name}d{_props}"
-            df = talib.stochrsi(
-                close,
-                length=timeperiod,
-                rsi_length=timeperiod,
-                k=fastk_period,
-                d=fastd_period,
-                mamode=fastd_matype,
-            )
-            return df[stochrsi_kname], df[stochrsi_dname]
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.STOCHRSI(
-                close.values, timeperiod, fastk_period, fastd_period, fastd_matype
-            )
+        return talib.STOCHRSI(
+            close.values, timeperiod, fastk_period, fastd_period, fastd_matype
+        )
 
     @classmethod
     def highest(self, df,columnName, timeperiod):
@@ -434,26 +229,27 @@ class pktalib:
         return round(rvm.tail(1),1)
 
     @classmethod
-    def ichimoku(
-        self, df, tenkan=None, kijun=None, senkou=None, include_chikou=True, offset=None
-    ):
-        ichimokudf = pandas_ta.ichimoku(
-            df["high"], df["low"], df["close"], tenkan, kijun, senkou, False
+    def ichimoku(self, df, tenkan=9, kijun=26, senkou=52):
+        conversion, base, span_a, span_b = talib.ICHIMOKU(
+            df["high"], df["low"], tenkan, kijun, senkou
         )
-        if isinstance(ichimokudf, tuple):
-            # pandas_ta_classic before 0.9.0 returns (ichimokudf, spandf)
-            ichimokudf = ichimokudf[0]
-        # Same as passing offset=26 to pandas_ta_classic
-        return ichimokudf.shift(26)
+        # The spans are drawn `kijun` bars ahead: the cloud over a bar comes from `kijun` bars before it.
+        return pd.DataFrame(
+            {
+                f"ISA_{tenkan}": span_a.shift(kijun),
+                f"ISB_{kijun}": span_b.shift(kijun),
+                f"ITS_{tenkan}": conversion,
+                f"IKS_{kijun}": base,
+            }
+        )
 
     @classmethod
     def supertrend(self, df, length=7, multiplier=3):
-        sti = pandas_ta.supertrend(
-            df["high"], df["low"], df["close"], length=length, multiplier=multiplier
+        line, direction = talib.SUPERTREND(
+            df["high"], df["low"], df["close"], length, multiplier
         )
-        # trend, direction, long, short
-        # SUPERT_7_3.0  SUPERTd_7_3.0  SUPERTl_7_3.0  SUPERTs_7_3.0
-        return sti if sti is not None else {'SUPERT_7_3.0':np.nan}
+        suffix = f"_{length}_{float(multiplier)}"
+        return pd.DataFrame({f"SUPERT{suffix}": line, f"SUPERTd{suffix}": direction})
 
     @classmethod
     def psar(self, high, low, acceleration=0.02, maximum=0.2):
@@ -604,13 +400,7 @@ class pktalib:
 
     @classmethod
     def CDLMORNINGSTAR(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "morningstar")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLMORNINGSTAR(open, high, low, close)
+        return talib.CDLMORNINGSTAR(open, high, low, close)
 
     @classmethod
     def CDLCUPANDHANDLE(self, open, high, low, close):
@@ -625,203 +415,83 @@ class pktalib:
 
     @classmethod
     def CDLMORNINGDOJISTAR(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "morningdojistar")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLMORNINGDOJISTAR(open, high, low, close)
+        return talib.CDLMORNINGDOJISTAR(open, high, low, close)
 
     @classmethod
     def CDLEVENINGSTAR(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "eveningstar")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLEVENINGSTAR(open, high, low, close)
+        return talib.CDLEVENINGSTAR(open, high, low, close)
 
     @classmethod
     def CDLEVENINGDOJISTAR(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "eveningdojistar")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLEVENINGDOJISTAR(open, high, low, close)
+        return talib.CDLEVENINGDOJISTAR(open, high, low, close)
 
     @classmethod
     def CDLLADDERBOTTOM(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "ladderbottom")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLLADDERBOTTOM(open, high, low, close)
+        return talib.CDLLADDERBOTTOM(open, high, low, close)
 
     @classmethod
     def CDL3LINESTRIKE(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "3linestrike")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDL3LINESTRIKE(open, high, low, close)
+        return talib.CDL3LINESTRIKE(open, high, low, close)
 
     @classmethod
     def CDL3BLACKCROWS(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "3blackcrows")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDL3BLACKCROWS(open, high, low, close)
+        return talib.CDL3BLACKCROWS(open, high, low, close)
 
     @classmethod
     def CDL3INSIDE(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "3inside")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDL3INSIDE(open, high, low, close)
+        return talib.CDL3INSIDE(open, high, low, close)
 
     @classmethod
     def CDL3OUTSIDE(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "3outside")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDL3OUTSIDE(open, high, low, close)
+        return talib.CDL3OUTSIDE(open, high, low, close)
 
     @classmethod
     def CDL3WHITESOLDIERS(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "3whitesoldiers")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDL3WHITESOLDIERS(open, high, low, close)
+        return talib.CDL3WHITESOLDIERS(open, high, low, close)
 
     @classmethod
     def CDLHARAMI(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "harami")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLHARAMI(open, high, low, close)
+        return talib.CDLHARAMI(open, high, low, close)
 
     @classmethod
     def CDLHARAMICROSS(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "haramicross")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLHARAMICROSS(open, high, low, close)
+        return talib.CDLHARAMICROSS(open, high, low, close)
 
     @classmethod
     def CDLMARUBOZU(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "marubozu")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLMARUBOZU(open, high, low, close)
+        return talib.CDLMARUBOZU(open, high, low, close)
 
     @classmethod
     def CDLHANGINGMAN(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "hangingman")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLHANGINGMAN(open, high, low, close)
+        return talib.CDLHANGINGMAN(open, high, low, close)
 
     @classmethod
     def CDLHAMMER(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "hammer")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLHAMMER(open, high, low, close)
+        return talib.CDLHAMMER(open, high, low, close)
 
     @classmethod
     def CDLINVERTEDHAMMER(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "invertedhammer")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLINVERTEDHAMMER(open, high, low, close)
+        return talib.CDLINVERTEDHAMMER(open, high, low, close)
 
     @classmethod
     def CDLSHOOTINGSTAR(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "shootingstar")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLSHOOTINGSTAR(open, high, low, close)
+        return talib.CDLSHOOTINGSTAR(open, high, low, close)
 
     @classmethod
     def CDLDRAGONFLYDOJI(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "dragonflydoji")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLDRAGONFLYDOJI(open, high, low, close)
+        return talib.CDLDRAGONFLYDOJI(open, high, low, close)
 
     @classmethod
     def CDLGRAVESTONEDOJI(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "gravestonedoji")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLGRAVESTONEDOJI(open, high, low, close)
+        return talib.CDLGRAVESTONEDOJI(open, high, low, close)
 
     @classmethod
     def CDLDOJI(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "doji")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLDOJI(open, high, low, close)
+        return talib.CDLDOJI(open, high, low, close)
 
     @classmethod
     def CDLENGULFING(self, open, high, low, close):
-        try:
-            # Aligning the series
-            # open,high,low,close = pktalib.align_series(open,high, low, close, fill_value=0)
-            return talib.cdl_pattern(open, high, low, close, "engulfing")
-        except Exception:  # pragma: no cover
-            # default_logger().debug(e, exc_info=True)
-            return talib.CDLENGULFING(open, high, low, close)
+        return talib.CDLENGULFING(open, high, low, close)
 
     @classmethod
     def argrelextrema(self, data, comparator, axis=0, order=1, mode="clip"):

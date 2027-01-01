@@ -49,9 +49,16 @@ os.environ['PROTOBUF_PYTHON_SILENT_WARNINGS'] = '1'
 os.environ["PYTHONWARNINGS"] = "ignore::UserWarning"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["AUTOGRAPH_VERBOSITY"] = "0"
+# No git executable (typical on Windows) must not stop the app at import time (GitPython raises then)
+os.environ.setdefault("GIT_PYTHON_REFRESH", "quiet")
 
 import multiprocessing
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+# Splash first: the heavy imports below take seconds. Console logo now; a native splash window (Windows/Linux
+# one-file binaries) is already up by now and is closed once we are ready (see _maybe_start_tui).
+from pkscreener import splash as _splash
+_splash.show()
 
 # =============================================================================
 # PROTOBUF PATCH - MUST BE FIRST
@@ -359,6 +366,13 @@ class ArgumentParser:
             help="Run intraday analysis (morning vs EoD)",
             required=False,
         )
+        parser.add_argument(
+            "--analysisdate",
+            type=str,
+            help="Run intraday analysis for this past trading day (YYYY-MM-DD). Needs that day's "
+                 "encrypted intraday file on GitHub and (for users) a plan key for that day.",
+            required=False,
+        )
         
         # Simulation options
         parser.add_argument(
@@ -422,7 +436,7 @@ class ArgumentParser:
         parser.add_argument(
             "--tui",
             action="store_true",
-            help="Windows only: opt in to the multi-window UI (same as PKSCREENER_WINDOWS_TUI=1). Experimental there.",
+            help="Use the multi-window UI. This is already the default everywhere, Windows included; --classic opts out.",
             required=False,
         )
         parser.add_argument(
@@ -541,6 +555,29 @@ class OutputController:
 # LOGGER SETUP
 # =============================================================================
 
+class RepeatLogFilter(log.logging.Filter):
+    """Drop a record identical to one already logged in the last ``window`` seconds (same level, origin
+    and text): loops that re-log the same state added nothing but noise to the log and the Debug window."""
+
+    def __init__(self, window=30.0, max_tracked=512):
+        super().__init__()
+        self.window, self.max_tracked, self._seen = window, max_tracked, {}
+
+    def filter(self, record):
+        if record.levelno >= log.logging.ERROR:
+            return True                     # never swallow errors
+        now = time.monotonic()
+        try:
+            key = (record.levelno, record.pathname, record.lineno, record.getMessage())
+        except Exception:
+            return True
+        last = self._seen.get(key)
+        self._seen[key] = now
+        if len(self._seen) > self.max_tracked:
+            self._seen = {k: t for k, t in self._seen.items() if now - t < self.window}
+        return last is None or now - last >= self.window
+
+
 class LoggerSetup:
     """Handles logging configuration for the application.
     
@@ -567,7 +604,7 @@ class LoggerSetup:
         return file_path
     
     @staticmethod
-    def setup(should_log=False, trace=False):
+    def setup(should_log=False, trace=False, quiet=False):
         """Setup logging based on configuration.
         
         This method configures the logging system for the application,
@@ -592,11 +629,12 @@ class LoggerSetup:
             except Exception:
                 pass
         
-        OutputControls().printOutput(colorText.FAIL + "\n  [+] Logs will be written to:" + colorText.END)
-        OutputControls().printOutput(colorText.GREEN + f"  [+] {log_file_path}" + colorText.END)
-        OutputControls().printOutput(
-            colorText.FAIL + "  [+] If you need to share, open this folder, copy and zip the log file to share.\n" + colorText.END
-        )
+        if not quiet:
+            OutputControls().printOutput(colorText.FAIL + "\n  [+] Logs will be written to:" + colorText.END)
+            OutputControls().printOutput(colorText.GREEN + f"  [+] {log_file_path}" + colorText.END)
+            OutputControls().printOutput(
+                colorText.FAIL + "  [+] If you need to share, open this folder, copy and zip the log file to share.\n" + colorText.END
+            )
         
         os.environ["PKDevTools_Default_Log_Level"] = str(log.logging.DEBUG)
         log.setup_custom_logger(
@@ -607,6 +645,9 @@ class LoggerSetup:
             filter=None,
             selective_debug= False if "PK_DEBUG_ALL" in os.environ.keys() else True
         )
+        app_logger = log.logging.getLogger("pkscreener")
+        if not any(isinstance(f, RepeatLogFilter) for f in app_logger.filters):
+            app_logger.addFilter(RepeatLogFilter())
         debug_config_path = os.path.join(Archiver.get_user_data_dir(), "debug_config.ini")
         if os.path.exists(debug_config_path) and os.path.isfile(debug_config_path):
             manager = DebugConfigManager()
@@ -632,37 +673,14 @@ class DependencyChecker:
     def warn_about_dependencies():
         """Check for required dependencies and warn if missing.
         
-        This method checks for TA-Lib and pandas_ta_classic dependencies,
-        displaying appropriate warnings and fallback information to the user.
+        This method checks for TA-Lib, displaying a warning to the user if it is missing.
         """
         if not Imports["talib"]:
             OutputControls().printOutput(
-                colorText.FAIL + "  [+] TA-Lib is not installed. Looking for pandas_ta_classic." + colorText.END
+                colorText.FAIL +
+                "  [+] TA-Lib not found. Install it with: pip install TA-Lib" +
+                colorText.END
             )
-            sleep(1)
-            
-            issue_link = "https://github.com/pkjmesra/PKScreener"
-            issue_link = f"\x1b[97m\x1b]8;;{issue_link}\x1b\\{issue_link}\x1b]8;;\x1b\\\x1b[0m"
-            
-            if Imports["pandas_ta_classic"]:
-                ta_link = "https://github.com/ta-lib/ta-lib-python"
-                ta_link = f"\x1b[97m\x1b]8;;{ta_link}\x1b\\{ta_link}\x1b]8;;\x1b\\\x1b[0m"
-                OutputControls().printOutput(
-                    colorText.GREEN +
-                    f"  [+] Found and falling back on pandas_ta_classic.\n"
-                    f"  [+] For full coverage (candle patterns), read README: {issue_link}\n"
-                    f"  [+] or follow instructions from {ta_link}" +
-                    colorText.END
-                )
-                sleep(1)
-            else:
-                OutputControls().printOutput(
-                    colorText.FAIL +
-                    f"  [+] Neither ta-lib nor pandas_ta_classic found.\n"
-                    f"  [+] Please follow instructions from README: {issue_link}" +
-                    colorText.END
-                )
-                OutputControls().takeUserInput("Press any key to try anyway...")
 
 
 # =============================================================================
@@ -849,8 +867,17 @@ class ApplicationRunner:
         comparing morning and end-of-day data.
         """
         from pkscreener.classes.cli.PKCliRunner import IntradayAnalysisRunner
-        runner = IntradayAnalysisRunner(self.config_manager, self.args)
-        runner.generate_reports()
+        from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
+        try:
+            PKMarketOpenCloseAnalyser.setAnalysisDate(getattr(self.args, "analysisdate", None))
+        except ValueError as e:
+            print(f"Invalid --analysisdate: {e}")
+            return
+        try:
+            runner = IntradayAnalysisRunner(self.config_manager, self.args)
+            runner.generate_reports()
+        finally:
+            PKMarketOpenCloseAnalyser.setAnalysisDate(None)  # later scans use the latest session again
     
     def _test_all_options(self, menus, main_func):
         """Test all menu options.
@@ -1002,6 +1029,10 @@ class ApplicationRunner:
                     if org_args.exit:
                         sys.exit(0)
         
+        if getattr(self, "_queued_status", False) and self.args is not None:
+            self.args.progressstatus = None     # the P_1_n_idx label belongs to that chain only
+            self._queued_status = False
+
         # Process results
         self._process_results(update_menu_hierarchy, monitor_option_org)
     
@@ -1012,10 +1043,19 @@ class ApplicationRunner:
         could not show); they queue the chain here. Its first scan runs now and the remaining scans
         of the chain follow through the usual ``pipe_results`` loop of ``_execute_scan``.
         """
+        if getattr(self.args, "pending_monitor", False):
+            self.args.pending_monitor = False
+            run_monitor_session()       # M menu of the multi-window UI: the monitor runs here, like -m
+            return
+        pending_analysis = getattr(self.args, "pending_intraday", None)
+        if pending_analysis:
+            self._run_queued_intraday_analysis(pending_analysis)
+            return
         pending = getattr(self.args, "pending_piped", None)
         if not pending:
             return
         self.args.pending_piped = None
+        self._queued_status = getattr(self.args, "progressstatus", None) is not None   # label set by queue_piped_scan
         # The P menu left its own sub-menus in m1..m4; a scan chain needs the X menus (e.g. the index
         # menu that knows "12"), so let them be loaded afresh.
         try:
@@ -1026,7 +1066,37 @@ class ApplicationRunner:
             default_logger().debug(e, exc_info=True)
         self.args.options = pending
         self.args.maxdisplayresults = 5000
-        self.results, self.plain_results = main(userArgs=self.args)
+        after, self.args.pending_after = getattr(self.args, "pending_after", None), None
+        try:
+            self.results, self.plain_results = main(userArgs=self.args)
+        finally:
+            if after:       # e.g. the download flags of menu D, so the next menu choice is a normal one
+                after()
+
+    def _run_queued_intraday_analysis(self, options):
+        """Run the intraday analysis the interactive C menu queued, as a launch-time
+        "-o <options> --runintradayanalysis" would, then return to the interactive menu."""
+        self.args.pending_intraday = None
+        try:
+            from pkscreener import globals as pkglobals
+            for sub_menu in (pkglobals.m1, pkglobals.m2, pkglobals.m3, pkglobals.m4):
+                sub_menu.menuDict = {}      # the C menu left its own sub-menus behind; reload the X ones
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+        saved = (self.args.options, self.args.runintradayanalysis, self.args.answerdefault)
+        self.args.options = options
+        self.args.runintradayanalysis = True
+        self.args.answerdefault = "Y"       # like "-a Y" at launch: no prompt (legends, save, <Enter>) once it runs
+        try:
+            from pkscreener.classes import tui as pktui
+            with pktui.keep_final_results():    # nothing is cleared from the Final window until the summary is out
+                self._run_intraday_analysis()
+        finally:
+            self.args.options, self.args.runintradayanalysis, self.args.answerdefault = saved
+            self.args.analysisdate = None
+            self.args.progressstatus = None
+            self.args.pipedmenus = None
+            self.args.pipedtitle = None
 
     def _process_results(self, update_menu_hierarchy, monitor_option_org):
         """Process scan results.
@@ -1061,10 +1131,14 @@ class ApplicationRunner:
                     screen_df=self.results,
                     screenOptions=monitor_option_org,
                     chosenMenu=chosen_menu[:120],
-                    dbTimestamp=f"{self.db_timestamp} | CycleTime:{self.elapsed_time}s",
+                    dbTimestamp=f"{self.db_timestamp}" + "" if self.args.telegram else f" | CycleTime:{self.elapsed_time}s",
                     telegram=self.args.telegram
                 )
                 self.args.pipedtitle = ""
+            elif len(monitor_option_org) > 0:
+                # the scan finished with nothing: it has no widget (a live one it had is removed)
+                MarketMonitor().refresh(screen_df=None, screenOptions=monitor_option_org,
+                                        chosenMenu="", dbTimestamp="", telegram=self.args.telegram)
             
             # Check market close
             self._check_market_close()
@@ -1159,13 +1233,12 @@ def _exit_gracefully(config_manager, arg_parser):
             return
         
         # Clean up monitor output files
-        index = 0
-        while index < config_manager.maxDashboardWidgetsPerRow * config_manager.maxNumResultRowsInMonitor:
+        import glob
+        for stale in glob.glob(f"{file_path}_*.txt"):      # one per monitored scan, however many there are
             try:
-                os.remove(f"{file_path}_{index}.txt")
+                os.remove(stale)
             except:
                 pass
-            index += 1
         
         # Reset config if needed
         argsv = arg_parser.parse_known_args()
@@ -1335,7 +1408,8 @@ def ping_analytics():
     analytics.send_event(
         category=AnalyticsCategory.SYSTEM,
         action="ping",
-        label=AnalyticsLabel.INFO
+        label=AnalyticsLabel.INFO,
+        custom_dimensions=analytics.performance_dimensions()    # memory / CPU / window size over time
     )
     
 @ping(interval=60, instance=ping_analytics)
@@ -1348,20 +1422,164 @@ def _should_use_tui(a, environ=None):
         return False
     # "systemlaunched" is no blocker: a human may pass it too (it only skips prompts); a child process
     # started by a pipe has no terminal, so ``PKTui.can_run`` already keeps it on the classic console.
-    blockers = ("classic", "prodbuild", "monitor", "telegram", "bot", "testbuild",
+    # "monitor" (-m) is no blocker any more: the dashboard lives in the Final Results window
+    blockers = ("classic", "prodbuild", "telegram", "bot", "testbuild",
                 "download", "runintradayanalysis", "croninterval", "user", "v")
     return not any(getattr(a, b, None) for b in blockers)
 
 
+def _apply_console_background():
+    """Classic console: black unless ``consoleBackground`` says otherwise; colours kept readable on it."""
+    try:
+        from pkscreener.classes.tui import theme
+        theme.apply_terminal(getattr(configManager, "consoleBackground", "black"))
+    except Exception as e:
+        default_logger().debug(e, exc_info=True)
+
+
+def _setup_market_monitor(a, reinitialize=False):
+    """Create the market monitor for ``a.monitor`` and route its output: into the windows of the multi-window UI
+    (live and final results merge into the Final window) or the classic console. Used by ``-m`` at start-up and
+    by the M menu of the multi-window UI, so both behave the same. ``reinitialize``: start a fresh dashboard
+    (the monitor is a singleton, so a second run in the same session must reset it explicitly)."""
+    from pkscreener.classes.MenuOptions import NA_NON_MARKET_HOURS
+    configured_options = (configManager.defaultMonitorOptions.split("~")
+                        if len(configManager.myMonitorOptions) < 1
+                        else configManager.myMonitorOptions.split("~"))
+
+    for option in NA_NON_MARKET_HOURS:
+        if option in configured_options and not PKDateUtilities.isTradingTime():
+            configured_options.remove(option)
+
+    monitors = a.monitor.split("~") if len(a.monitor) > 5 else configured_options
+    # Monitors beyond the dashboard grid would be silently dropped. When the options
+    # were passed explicitly (e.g. every scan users subscribed to), grow the grid.
+    gridRows = configManager.maxNumResultRowsInMonitor
+    if len(a.monitor) > 5:
+        gridRows = max(gridRows, -(-len(monitors) // max(1, configManager.maxDashboardWidgetsPerRow)))
+    MarketMonitor(
+        monitors=monitors,
+        maxNumResultsPerRow=configManager.maxDashboardWidgetsPerRow,
+        maxNumColsInEachResult=6,
+        maxNumRowsInEachResult=10,
+        maxNumResultRowsInMonitor=gridRows,
+        pinnedIntervalWaitSeconds=configManager.pinnedMonitorSleepIntervalSeconds,
+        alertOptions=configManager.soundAlertForMonitorOptions.split("~")
+    )
+    if reinitialize:       # a singleton: constructing it again returned the old one, with the old dashboard
+        MarketMonitor()._initializeMonitorState(monitors, configManager.maxDashboardWidgetsPerRow, 6, 10, gridRows,
+                                                configManager.pinnedMonitorSleepIntervalSeconds,
+                                                configManager.soundAlertForMonitorOptions.split("~"))
+    _mm = MarketMonitor()
+    _mm.focusLatest = bool(configManager.monitorAutoFocusLatestWidget)
+    _mm.alertNewArrivals = bool(configManager.monitorAlertOnNewArrivals)
+    _mm.newArrivalBeeps = int(configManager.monitorNewArrivalBeeps)
+    _mm.blinkSeconds = float(configManager.monitorNewArrivalBlinkSeconds)
+    from pkscreener.classes import tui as _tui_monitor
+    if _tui_monitor.is_active():
+        # multi-window UI: live and final results merge into the Final window (the dashboard)
+        _tui_monitor.set_monitor_mode(lambda rows: MarketMonitor().refreshLive(rows),
+                                      prompt_hook=lambda prompt: MarketMonitor().defaultAnswer(prompt),
+                                      stages_hook=lambda: MarketMonitor().activeStages())
+    else:
+        # classic console: nobody types in the middle of a monitor run either
+        import builtins as _builtins
+        _real_input = _builtins.input
+
+        def _monitor_input(prompt=""):
+            answer = MarketMonitor().defaultAnswer(prompt)
+            return _real_input(prompt) if answer is NotImplemented else answer
+        _builtins.input = _monitor_input
+
+
+def run_monitor_session():
+    """The M menu of the multi-window UI: run the market monitor in this process, exactly like ``-m`` does
+    (progress in the Progress window, live and final results in the Market Monitor window), until the user
+    stops it (Stop / Ctrl+C); then the menu is back. No child process is started."""
+    global args
+    from pkscreener.classes import tui
+    from pkscreener.globals import closeWorkersAndExit
+    saved_args, saved_argv = args, sys.argv
+    out = OutputControls()
+    saved_multiline = getattr(out, "enableMultipleLineOutput", None)
+    try:
+        sys.argv = [sys.argv[0], "--systemlaunched", "-a", "Y", "-m", "X"]
+        args = argParser.parse_known_args()[0]
+        args.monitor = args.monitor.replace("::", ":").replace('"', "").replace("'", "")
+        out.enableMultipleLineOutput = False     # as with -m: the dashboard is not redrawn with cursor moves
+        out.enableUserInput = False
+        # The P menu left its own sub-menus in m1..m4; a scan chain needs the X menus (e.g. the index
+        # menu that knows "12"), so let them be loaded afresh.
+        try:
+            from pkscreener import globals as pkglobals
+            pkglobals.keyboardInterruptEventFired = False
+            if pkglobals.keyboardInterruptEvent.is_set():
+                pkglobals.keyboardInterruptEvent.clear()
+            for sub_menu in (pkglobals.m1, pkglobals.m2, pkglobals.m3, pkglobals.m4):
+                sub_menu.menuDict = {}
+        except Exception as e:  # pragma: no cover
+            default_logger().debug(e, exc_info=True)
+        _setup_market_monitor(args, reinitialize=True)
+        while True:
+            runApplication()
+    except (SystemExit, KeyboardInterrupt):
+        pass        # Stop / Ctrl+C: leave the monitor, not the program
+    finally:
+        try:
+            closeWorkersAndExit()
+            out.enableUserInput = True
+            from pkscreener import globals as pkglobals
+            pkglobals.keyboardInterruptEventFired = False
+            if pkglobals.keyboardInterruptEvent.is_set():
+                pkglobals.keyboardInterruptEvent.clear()
+        except Exception as e:
+            default_logger().debug(e, exc_info=True)
+        args, sys.argv = saved_args, saved_argv
+        if saved_multiline is not None:
+            out.enableMultipleLineOutput = saved_multiline
+        tui.clear_monitor_mode()
+
+
+def _classic_quick_start(a, environ=None):
+    """First ever launch in the classic console (docker, a terminal too small for the multi-window UI ...):
+    the multi-window UI shows its tips over the windows; here the same guidance is printed once as text.
+    Only for an interactive session - never for scripted/system runs."""
+    environ = os.environ if environ is None else environ
+    try:
+        scripted = ("RUNNER" in environ or getattr(a, "options", None) or getattr(a, "answerdefault", None)
+                    or any(getattr(a, f, None) for f in ("systemlaunched", "telegram", "monitor", "prodbuild",
+                                                         "testbuild", "download", "runintradayanalysis", "v")))
+        if scripted or not sys.stdin.isatty():
+            return False
+        from pkscreener.classes.tui import walkthrough
+        tips = walkthrough.Walkthrough()
+        if not tips.first_launch:
+            return False
+        for line in walkthrough.quick_start_lines():
+            OutputControls().printOutput(line)
+        tips.stop()                 # shown once; the Help menu offers it again
+        return True
+    except Exception as e:  # pragma: no cover
+        default_logger().debug(e, exc_info=True)
+        return False
+
+
 def _maybe_start_tui(a):
+    _splash.close()     # everything is imported: the program is ready, take the splash window down
     if not _should_use_tui(a):
+        _apply_console_background()
         return None
     from pkscreener.classes import tui
-    if tui.winconsole.is_windows() and getattr(a, "tui", False):
-        os.environ[tui.winconsole.ENV_SWITCH] = "1"
-    if tui.winconsole.is_windows() and not tui.winconsole.opted_in():
-        return None  # classic console is the Windows default; --tui / PKSCREENER_WINDOWS_TUI=1 opts in
+    if tui.winconsole.is_windows():
+        if getattr(a, "tui", False):
+            os.environ[tui.winconsole.ENV_SWITCH] = "1"
+        if tui.winconsole.opted_out():
+            _report_ui(False, "windows_opted_out")
+            _apply_console_background()
+            return None  # PKSCREENER_WINDOWS_TUI=0 asks for the classic console (the multi-window UI is the default)
+        os.environ.setdefault(tui.winconsole.ENV_SWITCH, "1")   # child processes / helpers see the same choice
     if not tui.PKTui.can_run():
+        _report_ui(False, "not_a_tty_or_too_small")
         # Never fall back to the classic console silently: say why (usually the terminal is too small).
         try:
             if sys.stdin.isatty() and sys.stdout.isatty():
@@ -1372,7 +1590,24 @@ def _maybe_start_tui(a):
         except Exception:
             pass
         return None
-    return tui.start(logs_enabled=bool(a.log or configManager.logsEnabled))
+    # Logging is off unless the user asks for it: -l, or the Debug window / menu L later (see PKTui.on_logs_wanted).
+    ui = tui.start(logs_enabled=bool(a.log),
+                   background=getattr(configManager, "consoleBackground", "black"),
+                   show_qr=bool(getattr(configManager, "showQrCode", False)),
+                   show_banner=bool(getattr(configManager, "showBanner", False)))
+    if ui is not None:
+        ui.on_logs_wanted = tui.activate_logging
+    vt = (getattr(getattr(ui, "_key_reader", None), "_win_state", None) or {}).get("vt_in") if ui is not None else None
+    _report_ui(ui is not None, None if ui is not None else "start_failed", vt)
+    return ui
+
+
+def _report_ui(started, reason=None, vt_input=None):
+    """Silent usage analytics: which interface the user got and why (no-op when analytics are off)."""
+    try:
+        PKAnalyticsService().track_console_ui(started, reason, vt_input)
+    except Exception:
+        pass
 
 
 def pkscreenercli():
@@ -1419,7 +1654,8 @@ def pkscreenercli():
         configManager.getConfig(ConfigManager.parser)
         
         # Multi-panel UI starts before the very first prompt (ToS, login, menus)
-        _maybe_start_tui(args)
+        if _maybe_start_tui(args) is None:
+            _classic_quick_start(args)
         
         # Validate TOS acceptance
         from pkscreener.classes.cli.PKCliRunner import CliConfigManager
@@ -1451,33 +1687,10 @@ def pkscreenercli():
         
         # Setup monitor if requested
         if args.monitor is not None:
-            from pkscreener.classes.MenuOptions import NA_NON_MARKET_HOURS
-            configured_options = (configManager.defaultMonitorOptions.split("~")
-                                if len(configManager.myMonitorOptions) < 1
-                                else configManager.myMonitorOptions.split("~"))
-            
-            for option in NA_NON_MARKET_HOURS:
-                if option in configured_options and not PKDateUtilities.isTradingTime():
-                    configured_options.remove(option)
-            
-            monitors = args.monitor.split("~") if len(args.monitor) > 5 else configured_options
-            # Monitors beyond the dashboard grid would be silently dropped. When the options
-            # were passed explicitly (e.g. every scan users subscribed to), grow the grid.
-            gridRows = configManager.maxNumResultRowsInMonitor
-            if len(args.monitor) > 5:
-                gridRows = max(gridRows, -(-len(monitors) // max(1, configManager.maxDashboardWidgetsPerRow)))
-            MarketMonitor(
-                monitors=monitors,
-                maxNumResultsPerRow=configManager.maxDashboardWidgetsPerRow,
-                maxNumColsInEachResult=6,
-                maxNumRowsInEachResult=10,
-                maxNumResultRowsInMonitor=gridRows,
-                pinnedIntervalWaitSeconds=configManager.pinnedMonitorSleepIntervalSeconds,
-                alertOptions=configManager.soundAlertForMonitorOptions.split("~")
-            )
+            _setup_market_monitor(args)
         
         # Setup logging
-        if args.log or configManager.logsEnabled:
+        if args.log:    # logging is off by default; only -l (or the Debug window in the UI) turns it on
             LoggerSetup.setup(should_log=True, trace=args.testbuild)
             from pkscreener.classes import tui as _tui
             if _tui.is_active():
@@ -1527,6 +1740,11 @@ def pkscreenercli():
         # Validate premium user for system-launched
         from pkscreener.classes.PKUserRegistration import PKUserRegistration, ValidationResult
         PKUserRegistration.populateSavedUserCreds()
+        try:
+            from pkscreener.classes.IntegrityCheck import verify_at_launch
+            verify_at_launch(args)
+        except Exception as _int_err:
+            default_logger().debug(f"Integrity check skipped due to error: {_int_err}")
         if args.systemlaunched and not PKUserRegistration.validateToken()[0]:
             result = PKUserRegistration.login()
             if result != ValidationResult.Success:
@@ -1582,9 +1800,17 @@ def pkscreenercli():
         
         auth_not_required = LoggedIn or args.telegram or args.bot or args.systemlaunched or args.testbuild
         if not auth_not_required:
-            if not PKUserRegistration.login():
+            result = PKUserRegistration.login()
+            if (
+                result in (ValidationResult.Success, ValidationResult.Trial)
+                and PKUserRegistration.sessionValidated()
+            ) or PKUserRegistration.isTrustedRunner():
+                LoggedIn = True
+                if not PKUserRegistration.isTrustedRunner() and PKUserRegistration.isTrialMode():
+                    from pkscreener.classes.PKPremiumHandler import PKPremiumHandler
+                    PKPremiumHandler.showFreePlanWelcomeNotice(pause=(args.answerdefault is None))
+            else:
                 sys.exit(0)
-            LoggedIn = True
         
         # Run appropriate mode
         if args.testbuild and not args.prodbuild:

@@ -98,6 +98,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions: write-all
       # actions: write
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
     outputs:
         version: ${{ steps.vars.outputs.THIS_VERSION }}
         oldVersion: ${{ steps.vars.outputs.CURRENT_VERSION }}
@@ -112,7 +114,12 @@ jobs:
           - os: windows-latest
             TARGET: Windows
             CMD_BUILD: |
-              pyinstaller --onefile `
+              $splash = @(python3 scripts/pyi_splash_args.py | Where-Object { $_ -and $_.Trim() })
+              # PK_MODE_FLAGS (set per build step) picks the one-file or the one-directory layout; every other flag is shared
+              $modeArgs = @($env:PK_MODE_FLAGS -split '\s+' | Where-Object { $_ })
+              python3 scripts/gen_version_file.py $env:PK_VERSION version_info.txt
+              pyinstaller @modeArgs `
+                --noupx `
                 --hidden-import imageio `
                 --hidden-import imageio.v2 `
                 --hidden-import imageio.plugins `
@@ -130,6 +137,7 @@ jobs:
                 --add-data="docs\LICENSE-Others;." `
                 --add-data="Disclaimer.txt;." `
                 --icon=screenshots\icon.ico `
+                --version-file=version_info.txt `
                 --hidden-import cmath `
                 --hidden-import talib.stream `
                 --hidden-import numpy `
@@ -152,26 +160,23 @@ jobs:
                 --collect-all setuptools `
                 --collect-all pkg_resources `
                 --collect-all apscheduler `
+                --hidden-import psutil `
+                --hidden-import pikepdf `
+                --hidden-import requests_cache `
+                --hidden-import certifi `
+                --collect-all certifi `
+                --collect-all pikepdf `
+                --collect-all curl_cffi `
+                --collect-data cloudscraper `
+                --hidden-import libsql `
+                --collect-all libsql `
+                @splash `
                 pkscreener\pkscreenercli.py
             DEP_BUILD: |
               python3 -m pip install --upgrade pip
-              echo Installing TA-lib...
-              cd .github/dependencies/
-              if [[ "${{ inputs.targetPythonVersion }}" == "" ]] ;then
-                pip3 install ta_lib-0.6.0-cp312-cp312-win_amd64.whl
-              elif [[ "${{ inputs.targetPythonVersion }}" == "3.9" ]] ;then
-                pip3 install TA_Lib-0.4.19-cp39-cp39-win_amd64.whl
-              elif [[ "${{ inputs.targetPythonVersion }}" == "3.11" ]] ;then
-                pip3 install TA_Lib-0.4.29-cp311-cp311-win_amd64.whl
-              elif [[ "${{ inputs.targetPythonVersion }}" == "3.12" ]] ;then
-                pip3 install ta_lib-0.6.0-cp312-cp312-win_amd64.whl
-              fi
-              cd ..
-              cd ..
-              python3 -m pip install --upgrade pip
               pip3 uninstall -y PKNSETools
               pip3 uninstall -y PKDevTools
-              pip3.12 install https://github.com/pkjmesra/libsql-python/releases/download/released/libsql-0.1.6-cp312-cp312-win_amd64.whl
+              pip3 install https://github.com/pkjmesra/libsql-python/releases/download/released/libsql-0.1.6-cp312-cp312-win_amd64.whl || echo "libsql wheel unavailable for this Python; continuing without it"
               pip3 install -r requirements.txt
               pip3 install -r requirements-dev.txt
               pip3 install .
@@ -180,12 +185,15 @@ jobs:
               exit $?
             OUT_PATH: .\dist\pkscreenercli.exe
             FILE_NAME: pkscreenercli.exe
+            ONEDIR_ZIP: pkscreenercli_windows_x64_onedir.zip
+            ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli.exe
           
           - os: ubuntu-latest
             platform_id: manylinux_x86_64
             TARGET: Linux
             CMD_BUILD: |
-              pyinstaller --onefile \
+              pyinstaller $PK_MODE_FLAGS \
+                --noupx \
                 --hidden-import imageio \
                 --hidden-import imageio.v2 \
                 --hidden-import imageio.plugins \
@@ -225,27 +233,33 @@ jobs:
                 --collect-all setuptools \
                 --collect-all pkg_resources \
                 --collect-all apscheduler \
+                --hidden-import psutil \
+                --hidden-import pikepdf \
+                --hidden-import requests_cache \
+                --hidden-import certifi \
+                --collect-all certifi \
+                --collect-all pikepdf \
+                --collect-all curl_cffi \
+                --collect-data cloudscraper \
                 --hidden-import libsql \
                 --collect-all libsql \
                 --hidden-import tensorflow \
                 --hidden-import keras \
                 --collect-submodules keras \
                 --collect-all tensorflow.keras \
+                $(python3 scripts/pyi_splash_args.py) \
                 pkscreener/pkscreenercli.py
-              mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
-              chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
+              if [ "$PK_BUILD_MODE" = "onefile" ]; then
+                mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
+                chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
+              fi
             DEP_BUILD: |
-              cd .github/dependencies/
-              pwd
-              sudo dpkg -i ta-lib_0.6.4_amd64.deb
-              cd /home/runner/work/PKScreener/PKScreener/
               python3 -m pip install --upgrade pip
               pip3 uninstall -y PKNSETools
               pip3 uninstall -y PKDevTools
               pip3 install -r requirements.txt
               pip3 install -r requirements-dev.txt
               pip3 install libsql
-              pip3 install ta-lib==0.6.4
               pip3 install .
               pip3 install tensorflow==2.16.1
             TEST_BUILD: |
@@ -253,12 +267,15 @@ jobs:
               exit $?
             OUT_PATH: /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.bin
             FILE_NAME: pkscreenercli_x64.bin
+            ONEDIR_ZIP: pkscreenercli_linux_x64_onedir.zip
+            ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli
 
           - os: ubuntu-24.04-arm
             platform_id: manylinux_arm64
             TARGET: Linux
             CMD_BUILD: |
-              pyinstaller --onefile \
+              pyinstaller $PK_MODE_FLAGS \
+                --noupx \
                 --hidden-import imageio \
                 --hidden-import imageio.v2 \
                 --hidden-import imageio.plugins \
@@ -298,26 +315,32 @@ jobs:
                 --collect-all setuptools \
                 --collect-all pkg_resources \
                 --collect-all apscheduler \
+                --hidden-import psutil \
+                --hidden-import pikepdf \
+                --hidden-import requests_cache \
+                --hidden-import certifi \
+                --collect-all certifi \
+                --collect-all pikepdf \
+                --collect-all curl_cffi \
+                --collect-data cloudscraper \
                 --hidden-import libsql \
                 --collect-all libsql \
                 --hidden-import tensorflow \
                 --hidden-import keras \
                 --collect-submodules keras \
                 --collect-all tensorflow.keras \
+                $(python3 scripts/pyi_splash_args.py) \
                 pkscreener/pkscreenercli.py
-              mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
-              chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
+              if [ "$PK_BUILD_MODE" = "onefile" ]; then
+                mv /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
+                chmod +x /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
+              fi
             DEP_BUILD: |
-              cd .github/dependencies/
-              pwd
-              sudo dpkg -i ta-lib_0.6.4_arm64.deb
-              cd /home/runner/work/PKScreener/PKScreener/
               python3 -m pip install --upgrade pip
               pip3 uninstall -y PKNSETools
               pip3 uninstall -y PKDevTools
               pip3 install -r requirements.txt
               pip3 install -r requirements-dev.txt
-              pip3 install ta-lib==0.6.4
               pip3 install libsql
               pip3 install .
               pip3 install tensorflow==2.16.1
@@ -326,12 +349,14 @@ jobs:
               exit $?
             OUT_PATH: /home/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.bin
             FILE_NAME: pkscreenercli_arm64.bin
+            ONEDIR_ZIP: pkscreenercli_linux_arm64_onedir.zip
+            ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli
 
           # - os: macos-latest
           #   platform_id: macosx_arm64
           #   TARGET: MacOS
           #   CMD_BUILD: |
-          #     pyinstaller --onefile --windowed \
+          #     pyinstaller $PK_MODE_FLAGS \
           #       --hidden-import imageio \
           #       --hidden-import imageio.v2 \
           #       --hidden-import imageio.plugins \
@@ -370,10 +395,20 @@ jobs:
           #       --collect-all setuptools \
           #       --collect-all pkg_resources \
           #       --collect-all apscheduler \
+          #       --hidden-import psutil \
+          #       --hidden-import pikepdf \
+          #       --hidden-import requests_cache \
+          #       --hidden-import certifi \
+          #       --collect-all certifi \
+          #       --collect-all pikepdf \
+          #       --collect-all curl_cffi \
+          #       --collect-data cloudscraper \
           #       --hidden-import libsql \
           #       --collect-all libsql \
           #       pkscreener/pkscreenercli.py
-          #     mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
+          #     if [ "$PK_BUILD_MODE" = "onefile" ]; then
+          #       mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
+          #     fi
           #   DEP_BUILD: |
           #     brew install ta-lib
           #     brew upgrade ta-lib
@@ -385,8 +420,6 @@ jobs:
           #     pip3 install -r requirements-dev.txt
           #     export TA_INCLUDE_PATH="$(brew --prefix ta-lib)/include"
           #     export TA_LIBRARY_PATH="$(brew --prefix ta-lib)/lib"
-          #     #python3 -m pip install -U ta-lib
-          #     python3 -m pip install --no-cache-dir ta-lib==0.6.4
           #     pip3 install libsql
           #     pip3 install .
           #   TEST_BUILD: |
@@ -394,12 +427,14 @@ jobs:
           #     exit $?
           #   OUT_PATH: /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_arm64.run
           #   FILE_NAME: pkscreenercli_arm64.run
+          #   ONEDIR_ZIP: pkscreenercli_macos_arm64_onedir.zip
+          #   ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli
           
           # - os: macos-15
           #   platform_id: macosx_x86_64
           #   TARGET: MacOS
           #   CMD_BUILD: |
-          #     pyinstaller --onefile --windowed \
+          #     pyinstaller $PK_MODE_FLAGS \
           #       --hidden-import imageio \
           #       --hidden-import imageio.v2 \
           #       --hidden-import imageio.plugins \
@@ -439,10 +474,20 @@ jobs:
           #       --collect-all setuptools \
           #       --collect-all pkg_resources \
           #       --collect-all apscheduler \
+          #       --hidden-import psutil \
+          #       --hidden-import pikepdf \
+          #       --hidden-import requests_cache \
+          #       --hidden-import certifi \
+          #       --collect-all certifi \
+          #       --collect-all pikepdf \
+          #       --collect-all curl_cffi \
+          #       --collect-data cloudscraper \
           #       --hidden-import libsql \
           #       --collect-all libsql \
           #       pkscreener/pkscreenercli.py
-          #     mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
+          #     if [ "$PK_BUILD_MODE" = "onefile" ]; then
+          #       mv /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
+          #     fi
           #   DEP_BUILD: |
           #     brew install ta-lib
           #     brew upgrade ta-lib
@@ -454,8 +499,6 @@ jobs:
           #     pip3 install -r requirements-dev.txt
           #     export TA_INCLUDE_PATH="$(brew --prefix ta-lib)/include"
           #     export TA_LIBRARY_PATH="$(brew --prefix ta-lib)/lib"
-          #     #python3 -m pip install -U ta-lib
-          #     python3 -m pip install --no-cache-dir ta-lib==0.6.4
           #     pip3 install libsql
           #     pip3 install .
           #   TEST_BUILD: |
@@ -463,6 +506,8 @@ jobs:
           #     exit $?
           #   OUT_PATH: /Users/runner/work/PKScreener/PKScreener/dist/pkscreenercli_x64.run
           #   FILE_NAME: pkscreenercli_x64.run
+          #   ONEDIR_ZIP: pkscreenercli_macos_x64_onedir.zip
+          #   ONEDIR_BIN: dist_onedir/pkscreenercli/pkscreenercli
     steps:
       - uses: actions/checkout@v4
         with:
@@ -561,14 +606,53 @@ jobs:
           r="${r//$'\r'/'%0D'}"
           echo "::set-output name=RELEASE_BODY::$r"
 
+      - name: Check native splash support (Tcl/Tk) for ${{ matrix.TARGET }}
+        shell: bash
+        run: |
+          if python3 -c "import tkinter" 2>/dev/null; then
+            echo "tkinter available: the binary will be built with a native splash (where the platform supports it)."
+          else
+            echo "::warning::tkinter is missing in the build Python - the binary will be built WITHOUT a native splash window."
+          fi
+
       - name: Install dependencies for ${{ matrix.TARGET }}
         shell: bash
         run: ${{ matrix.DEP_BUILD }}
 
-      - name: Build for ${{ matrix.TARGET }}
+      # screenshots/splash.png is generated here (it is git-ignored by *.png) from the tracked screenshots/logo.png;
+      # scripts/pyi_splash_args.py silently builds WITHOUT a splash when the image is missing.
+      - name: Generate the splash image
+        shell: bash
+        run: |
+          python3 scripts/make_splash.py
+          ls -la screenshots/splash.png
+          echo "splash --splash argument: [$(python3 scripts/pyi_splash_args.py)]"
+
+      - name: Build for ${{ matrix.TARGET }} (one file)
         run: ${{ matrix.CMD_BUILD }}
         env:
           TF_ENABLE_ONEDNN_OPTS : 0
+          PK_VERSION: ${{ steps.vars.outputs.THIS_VERSION }}
+          PK_BUILD_MODE: onefile
+          PK_MODE_FLAGS: --onefile
+
+      # Same flags, one-directory layout: starts faster (nothing to unpack) and keeps the native splash. Zipped below.
+      - name: Build for ${{ matrix.TARGET }} (one directory)
+        run: ${{ matrix.CMD_BUILD }}
+        env:
+          TF_ENABLE_ONEDNN_OPTS : 0
+          PK_VERSION: ${{ steps.vars.outputs.THIS_VERSION }}
+          PK_BUILD_MODE: onedir
+          PK_MODE_FLAGS: --onedir --distpath dist_onedir --workpath build_onedir
+
+      - name: Zip the one-directory build for ${{ matrix.TARGET }}
+        shell: bash
+        run: |
+          # The user guide travels inside the zip (generated from the app's own menus; the committed copy is the fallback)
+          python3 scripts/make_user_guide.py dist_onedir/pkscreenercli/USER_GUIDE.txt || cp docs/USER_GUIDE.txt dist_onedir/pkscreenercli/USER_GUIDE.txt
+          cp README.md LICENSE Disclaimer.txt dist_onedir/pkscreenercli/ || true
+          python3 -c "import shutil; print(shutil.make_archive('dist/${{ matrix.ONEDIR_ZIP }}'[:-4], 'zip', root_dir='dist_onedir', base_dir='pkscreenercli'))"
+          ls -la dist/
 
       - name: Test Built Binary for ${{ matrix.TARGET }}
         shell: bash
@@ -578,9 +662,94 @@ jobs:
         env:
           RUNNER : 1
 
+      - name: Test Built one-directory Binary for ${{ matrix.TARGET }}
+        shell: bash
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          ./${{ matrix.ONEDIR_BIN }} --testbuild
+          exit $?
+        env:
+          RUNNER : 1
+
+      # ---- Code signing (all free for open source) -------------------------------------------------------
+      # Windows: SignPath Foundation issues a real Authenticode signature (fixes "Unknown publisher"). It needs
+      # a one-time approval, so these steps stay skipped until SIGNPATH_ORGANIZATION_ID (repo variable) and
+      # SIGNPATH_API_TOKEN (repo secret) exist. See docs/SIGNING.md.
+      - name: Upload unsigned Windows binary for signing
+        id: unsigned
+        if: matrix.TARGET == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkscreenercli-unsigned-exe
+          path: ${{ matrix.OUT_PATH }}
+
+      - name: Sign Windows binary with SignPath
+        if: matrix.TARGET == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'PKScreener' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'initial' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Replace Windows binary with the signed one
+        if: matrix.TARGET == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
+        shell: bash
+        run: cp "signed/${{ matrix.FILE_NAME }}" "dist/${{ matrix.FILE_NAME }}"
+
+      - name: Emit partial SHA-256 integrity manifest for ${{ matrix.TARGET }}
+        shell: bash
+        continue-on-error: true
+        run: |
+          PKEY="windows_x64"
+          if [ "${{ matrix.platform_id }}" = "manylinux_x86_64" ]; then
+            PKEY="linux_x64"
+          elif [ "${{ matrix.platform_id }}" = "manylinux_arm64" ]; then
+            PKEY="linux_arm64"
+          elif [ "${{ matrix.platform_id }}" = "macosx_arm64" ]; then
+            PKEY="darwin_arm64"
+          elif [ "${{ matrix.platform_id }}" = "macosx_x86_64" ]; then
+            PKEY="darwin_x64"
+          fi
+          python3 scripts/generate_integrity_manifest.py \
+            --emit-partial "integrity_${PKEY}.json" \
+            --platform "${PKEY}" \
+            --onefile "${{ matrix.OUT_PATH }}" \
+            --onedir "${{ matrix.ONEDIR_BIN }}"
+
+      - name: Upload partial integrity manifest
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: integrity-partial-${{ matrix.TARGET }}-${{ matrix.platform_id || 'x64' }}
+          path: integrity_*.json
+
+      # Every platform: keyless Sigstore signature + GitHub build-provenance attestation. Free, needs no
+      # secrets. It proves where/how the file was built (cosign verify-blob / gh attestation verify) but is
+      # NOT recognised by Windows SmartScreen or macOS Gatekeeper.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        continue-on-error: true
+
+      - name: Sign binary with Sigstore (keyless)
+        shell: bash
+        continue-on-error: true
+        run: cosign sign-blob --yes --bundle "dist/${{ matrix.FILE_NAME }}.sigstore.json" "dist/${{ matrix.FILE_NAME }}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        continue-on-error: true
+        with:
+          subject-path: dist/${{ matrix.FILE_NAME }}
+
       - name: Save Binaries as Artifacts
         uses: actions/upload-artifact@v4
-        timeout-minutes: 2
+        timeout-minutes: 20
         continue-on-error: true
         with:
           name: ${{ matrix.FILE_NAME }}
@@ -588,7 +757,7 @@ jobs:
 
       - name: Upload Binaries to Release
         uses: svenstaro/upload-release-action@v2
-        timeout-minutes: 2
+        timeout-minutes: 20
         continue-on-error: true
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -601,6 +770,36 @@ jobs:
           overwrite: true
           prerelease: false
           make_latest: true
+
+      - name: Save zipped one-directory build as Artifact
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          name: ${{ matrix.ONEDIR_ZIP }}
+          path: dist/${{ matrix.ONEDIR_ZIP }}
+
+      - name: Upload zipped one-directory build to Release
+        uses: svenstaro/upload-release-action@v2
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/${{ matrix.ONEDIR_ZIP }}
+          asset_name: ${{ matrix.ONEDIR_ZIP }}
+          tag: ${{ steps.vars.outputs.THIS_VERSION }}
+          overwrite: true
+
+      - name: Upload Sigstore bundle to Release
+        uses: svenstaro/upload-release-action@v2
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/${{ matrix.FILE_NAME }}.sigstore.json
+          asset_name: ${{ matrix.FILE_NAME }}.sigstore.json
+          tag: ${{ steps.vars.outputs.THIS_VERSION }}
+          overwrite: true
 
   README_Update:
     runs-on: ubuntu-latest
@@ -637,6 +836,64 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 .github/workflows/syncReleaseVersion.py --check --version ${{ needs.Build.outputs.version }} --assets-from-release
+
+  Publish-Integrity-Manifest:
+    runs-on: ubuntu-latest
+    needs: [Build]
+    name: Publish Signed Integrity Manifest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install signing dependencies
+        run: |
+          pip3 install requests cryptography pkdevtools
+          pip3 install -e .
+
+      - name: Download partial integrity manifests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: integrity-partial-*
+          path: integrity_partials
+          merge-multiple: true
+
+        # Start with --enforce warn (already set below) on the next release build, 
+        # and verify .py, --onefile, and --onedir launches all pass cleanly.
+        # Once verified, flip --enforce warn to  --enforce downgrade (or block) in 
+        # Publish-Integrity-Manifest so every existing client picks up the new 
+        # enforcement mode automatically on its next manifest refresh without 
+        # needing another client release!
+      - name: Merge and sign integrity_manifest.json
+        env:
+          PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
+        run: |
+          python3 scripts/generate_integrity_manifest.py \
+            --merge-partials "integrity_partials/integrity_*.json" \
+            --output integrity_manifest.json \
+            --enforce warn \
+            --keep-last 5
+
+      - name: Commit integrity_manifest.json to actions-data-download
+        env:
+          CI_PAT: ${{ secrets.CI_PAT }}
+        run: |
+          git clone --single-branch --branch actions-data-download \
+            "https://x-access-token:${CI_PAT}@github.com/pkjmesra/PKScreener.git" pkscreener-data
+          mkdir -p pkscreener-data/actions-data-download
+          cp integrity_manifest.json pkscreener-data/actions-data-download/integrity_manifest.json
+          cd pkscreener-data
+          git config user.name "github-actions[bot]"
+          git config user.email "actions@github.com"
+          git add -f actions-data-download/integrity_manifest.json
+          if ! git diff --staged --quiet; then
+            git commit -m "Update signed integrity_manifest.json for v${{ needs.Build.outputs.version }}"
+            git push
+          fi
 
   Call-python-publish-workflow:
     uses: pkjmesra/PKScreener/.github/workflows/w2-workflow-python-publish.yml@main
