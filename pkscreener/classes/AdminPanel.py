@@ -10,6 +10,8 @@ All DB access goes through the injected ``db`` (a DBManager-like object with ``e
 so the module can be unit-tested with an in-memory SQLite fake and no network.
 """
 import datetime
+import re
+import secrets
 import threading
 from collections import Counter
 
@@ -216,3 +218,131 @@ def reset() -> None:  # tests
     global _schemaReady
     with _lock:
         _schemaReady = False
+
+
+# =========================================================================== phase 2
+# User lookup, entitlements and alert scans, plus two-step confirmation for every write.
+#
+# Privacy: the snapshot deliberately carries only userid, username, plan model, OTP validity and
+# alert balance. Email, mobile, TOTP secret and last OTP are never read into the admin views.
+CONFIRM_TTL_SECONDS = 600
+# Callback data is parsed by the bot with ``.replace("C", "")``, so tokens must never contain C.
+TOKEN_ALPHABET = "0123456789ABDEFGHJKLMNPQRSTUVWXYZ"
+TOKEN_LENGTH = 8
+PLAN_DAYS_MIN, PLAN_DAYS_MAX = 1, 365
+_SCAN_ID_RE = re.compile(r"^[A-Z0-9_:.\-]{1,64}$")
+_pending = {}  # token -> {"action", "uid", "args", "actor", "expires"}
+_pendingLock = threading.RLock()
+
+
+def parseUserId(text):
+    """Telegram numeric user id from owner text, or None."""
+    value = str(text or "").strip()
+    return int(value) if value.isdigit() and 0 < len(value) <= 20 else None
+
+
+def requestConfirm(action: str, uid: int, args: dict, actor, now=None) -> str:
+    """Park a write until its owner confirms. Returns the token for the confirm button."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    with _pendingLock:
+        for _ in range(100):
+            token = "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(TOKEN_LENGTH))
+            if token not in _pending:
+                break
+        for stale in [t for t, v in _pending.items() if v["expires"] <= now]:
+            _pending.pop(stale, None)
+        _pending[token] = {
+            "action": str(action), "uid": int(uid), "args": dict(args or {}),
+            "actor": str(actor), "expires": now + datetime.timedelta(seconds=CONFIRM_TTL_SECONDS),
+        }
+    return token
+
+
+def takeConfirm(token: str, actor, now=None):
+    """Remove and return a pending write, or None if missing, expired or confirmed by someone else."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    with _pendingLock:
+        entry = _pending.pop(str(token or "").upper(), None)
+    if entry is None or entry["expires"] <= now or entry["actor"] != str(actor):
+        return None
+    return entry
+
+
+def planNames() -> list:
+    """Plans the owner can grant: the all-scans plans from PKDevTools' catalogue.
+
+    Complimentary grants cover ALL scans (DBManager.grantComplimentaryPlan), so the per-scan plans
+    (DAILY, CREDITS) are excluded.
+    """
+    from PKDevTools.classes.DBManager import SubscriptionPlan
+    return list(SubscriptionPlan.ALL_SCANS_PLANS)
+
+
+def validatePlanRequest(plan: str, days) -> tuple:
+    """(plan, days) for a complimentary grant. Raises ValueError with a user-facing reason."""
+    planName = str(plan or "").strip().upper()
+    valid = planNames()
+    if planName not in valid:
+        raise ValueError(f"Unknown plan '{plan}'. Valid plans: {', '.join(valid)}")
+    try:
+        dayCount = int(str(days).strip())
+    except (TypeError, ValueError):
+        raise ValueError("Validity must be a whole number of days")
+    if not PLAN_DAYS_MIN <= dayCount <= PLAN_DAYS_MAX:
+        raise ValueError(f"Validity must be between {PLAN_DAYS_MIN} and {PLAN_DAYS_MAX} days")
+    return planName, dayCount
+
+
+def validateScanId(scanId: str) -> str:
+    value = str(scanId or "").strip().upper()
+    if not _SCAN_ID_RE.match(value):
+        raise ValueError("Scan id must look like X_12_9_2.5 or ALL (letters, digits, _ : . -)")
+    return value
+
+
+def userSnapshot(db, uid: int):
+    """Read-only view of one user across users, alert balance and standing subscriptions, or None."""
+    users = db.getUserByID(int(uid)) or []
+    if not users:
+        return None
+    user = users[0]
+    alertRow = db.alertsForUser(int(uid))
+    standing = db.standingSubscriptions(int(uid)) or []
+    return {
+        "userid": int(uid),
+        "username": getattr(user, "username", "") or "",
+        "subscriptionmodel": str(getattr(user, "subscriptionmodel", "") or "0"),
+        "otpvaliduntil": getattr(user, "otpvaliduntil", "") or "",
+        "alertBalance": getattr(alertRow, "balance", 0) if alertRow is not None else 0,
+        "standing": [
+            {"scannerId": s.get("scannerId", ""), "plan": s.get("plan", ""), "validUntil": s.get("validUntil", ""),
+             "autoRenew": bool(s.get("autoRenew"))} for s in standing
+        ],
+    }
+
+
+def executeGrantPlan(db, uid: int, plan: str, days: int, actor, now=None) -> tuple:
+    """Grant a complimentary plan (₹0) and audit it. Returns (ok, validUntil)."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    ok, validUntil = db.grantComplimentaryPlan(int(uid), plan, validityDays=int(days))
+    recordAudit(db, actor, "GRANT_PLAN", target=uid, detail=f"plan={plan} days={days} ok={ok} until={validUntil}", now=now)
+    return bool(ok), validUntil
+
+
+def executeCancelScan(db, uid: int, scanId: str, actor, now=None) -> dict:
+    """Unsubscribe a user from one scan (DBManager reverses the charge when no alert was sent) and audit it."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    result = db.cancelScanSubscription(int(uid), scanId) or {}
+    recordAudit(db, actor, "CANCEL_SCAN", target=uid,
+                detail=f"scan={scanId} removed={result.get('removed')} refunded={result.get('refunded', 0)}", now=now)
+    return result
+
+
+def auditAdminWrite(db, actor, action: str, target="", detail="") -> bool:
+    """Audit a write that is performed by existing bot flows (balance, subscriptions, plan prices)."""
+    return recordAudit(db, actor, action, target=target, detail=detail)
+
+
+def reset_pending() -> None:  # tests
+    with _pendingLock:
+        _pending.clear()
