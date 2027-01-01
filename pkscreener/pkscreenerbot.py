@@ -2787,10 +2787,111 @@ def adminPanelMarkup():
     rows = [
         [InlineKeyboardButton("📊 Dashboard", callback_data="CHSK_DSH")],
         [InlineKeyboardButton("📈 Intraday scan report (30d)", callback_data="CHSK_IRP")],
+        [InlineKeyboardButton("👤 User lookup", callback_data="CHSK_ADU")],
         [InlineKeyboardButton("🧾 Admin audit log", callback_data="CHSK_AUD")],
         [InlineKeyboardButton("⬅️ Back", callback_data="start")],
     ]
     return InlineKeyboardMarkup(rows)
+
+
+def _userSnapshotMarkup(uid):
+    rows = [
+        [InlineKeyboardButton("🎁 Grant complimentary plan", callback_data=f"CHSK_ADG_{uid}")],
+        [InlineKeyboardButton("🔕 Cancel a scan subscription", callback_data=f"CHSK_ADX_{uid}")],
+        [InlineKeyboardButton("⬅️ Admin Panel", callback_data="CHSK_ADM")],
+    ]
+    return InlineKeyboardMarkup(rows)
+
+
+def _userSnapshotCard(snap):
+    standing = snap["standing"]
+    items = [f"▸ {TelegramUI.esc(s['scannerId'])} · {TelegramUI.esc(s['plan'])} · until {TelegramUI.esc(s['validUntil'] or '-')}"
+             for s in standing[:10]] or ["No standing subscriptions"]
+    return TelegramUI.card("User", icon="👤", lines=[
+        TelegramUI.kv("🆔", "UserID", snap["userid"], code=True),
+        TelegramUI.kv("👤", "Username", snap["username"] or "-"),
+        TelegramUI.kv("💎", "Plan model", snap["subscriptionmodel"]),
+        TelegramUI.kv("📅", "OTP valid until", snap["otpvaliduntil"] or "-"),
+        TelegramUI.kv("💰", "Alert balance", snap["alertBalance"]),
+    ], items=items)
+
+
+def _adminConfirmCard(title, lines, token):
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Confirm", callback_data=f"CHSK_ADY_{token}")],
+        [InlineKeyboardButton("⬅️ Cancel", callback_data="CHSK_ADM")],
+    ])
+    return TelegramUI.card(title, icon="⚠️", lines=lines + ["Press Confirm within 10 minutes to apply this change."]), markup
+
+
+def _adminTextStep(user, raw_text, state, dbMgr):
+    """Handle the owner's typed reply to an Admin Panel prompt. Returns (html, markup)."""
+    actor = user.username or user.id
+    if state == "ADM_uid":
+        user_states.pop(user.id, None)
+        uid = AdminPanel.parseUserId(raw_text)
+        if uid is None:
+            return TelegramUI.status_card("error", "Invalid UserID", f"Expected a numeric Telegram UserID, got: {TelegramUI.esc(raw_text)}"), adminPanelMarkup()
+        snap = AdminPanel.userSnapshot(dbMgr, uid)
+        if snap is None:
+            return TelegramUI.status_card("info", "User not found", f"No user with UserID {uid}."), adminPanelMarkup()
+        return _userSnapshotCard(snap), _userSnapshotMarkup(uid)
+    if state.startswith("ADM_grant:"):
+        uid = int(state.split(":", 1)[1])
+        user_states.pop(user.id, None)
+        parts = raw_text.split()
+        try:
+            plan, days = AdminPanel.validatePlanRequest(parts[0] if parts else "", parts[1] if len(parts) > 1 else "")
+        except ValueError as exc:
+            return TelegramUI.status_card("error", "Invalid plan", TelegramUI.esc(str(exc))), adminPanelMarkup()
+        token = AdminPanel.requestConfirm("GRANT_PLAN", uid, {"plan": plan, "days": days}, user.id)
+        return _adminConfirmCard("Grant complimentary plan", [
+            TelegramUI.kv("🆔", "UserID", uid, code=True),
+            TelegramUI.kv("💎", "Plan", plan, code=True),
+            TelegramUI.kv("📅", "Validity (days)", days, code=True),
+            "₹ 0 charge. Existing subscription for this user is replaced.",
+        ], token)
+    if state.startswith("ADM_cancel:"):
+        uid = int(state.split(":", 1)[1])
+        user_states.pop(user.id, None)
+        try:
+            scanId = AdminPanel.validateScanId(raw_text)
+        except ValueError as exc:
+            return TelegramUI.status_card("error", "Invalid scan id", TelegramUI.esc(str(exc))), adminPanelMarkup()
+        token = AdminPanel.requestConfirm("CANCEL_SCAN", uid, {"scanId": scanId}, user.id)
+        return _adminConfirmCard("Cancel scan subscription", [
+            TelegramUI.kv("🆔", "UserID", uid, code=True),
+            TelegramUI.kv("📡", "Scan", scanId, code=True),
+            "The charge is reversed only if this user received no alert since it was taken.",
+        ], token)
+    user_states.pop(user.id, None)
+    return TelegramUI.status_card("error", "Unknown admin step", "Start again from the Admin Panel."), adminPanelMarkup()
+
+
+def _adminExecuteConfirm(token, user, dbMgr):
+    """Apply a confirmed write (token is single-use, expires, and only the requesting owner may confirm)."""
+    entry = AdminPanel.takeConfirm(token, user.id)
+    if entry is None:
+        return TelegramUI.status_card("error", "Confirmation expired", "Nothing was changed. Start the action again."), adminPanelMarkup()
+    actor = user.username or user.id
+    if entry["action"] == "GRANT_PLAN":
+        ok, validUntil = AdminPanel.executeGrantPlan(dbMgr, entry["uid"], entry["args"]["plan"], entry["args"]["days"], actor)
+        if ok:
+            refreshConsoleAccess(entry["uid"])
+            return TelegramUI.card("Plan granted", icon="✅", lines=[
+                TelegramUI.kv("🆔", "UserID", entry["uid"], code=True),
+                TelegramUI.kv("💎", "Plan", entry["args"]["plan"], code=True),
+                TelegramUI.kv("📅", "Valid until", validUntil or "-", code=True),
+                "⏳ Wait for 15 minutes to take effect."]), adminPanelMarkup()
+        return TelegramUI.status_card("error", "Grant failed", "The plan could not be granted. Check the logs."), adminPanelMarkup()
+    if entry["action"] == "CANCEL_SCAN":
+        result = AdminPanel.executeCancelScan(dbMgr, entry["uid"], entry["args"]["scanId"], actor)
+        return TelegramUI.card("Scan subscription cancelled", icon="✅", lines=[
+            TelegramUI.kv("🆔", "UserID", entry["uid"], code=True),
+            TelegramUI.kv("📡", "Scan", entry["args"]["scanId"], code=True),
+            TelegramUI.kv("↩️", "Refunded", result.get("refunded", 0), code=True),
+            TelegramUI.kv("💳", "Balance now", result.get("balance", "-"), code=True)]), adminPanelMarkup()
+    return TelegramUI.status_card("error", "Unknown action", "Nothing was changed."), adminPanelMarkup()
 
 
 def _adminPanelView(selection, user, dbMgr):
@@ -2801,6 +2902,9 @@ def _adminPanelView(selection, user, dbMgr):
             "Owner-only tools. Choose a view below.",
             "Write actions (OTP rotation, data deletion, forced logouts) come in a later phase."])
         return text, adminPanelMarkup()
+    if selection == "ADU":
+        user_states[user.id] = "ADM_uid"
+        return TelegramUI.card("User lookup", icon="👤", lines=["✍️ Please enter the UserID to look up:"]), adminPanelMarkup()
     if selection == "DSH":
         today = PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
         summary = AdminPanel.dashboard(
@@ -2887,8 +2991,21 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
         return START_ROUTES  # every housekeeping option is owner-only (checked server-side)
     reply_markup = default_markup(user)
     dbMgr = DBManager()
-    if selection in ("ADM", "DSH", "IRP", "AUD"):
+    if selection in ("ADM", "ADU", "DSH", "IRP", "AUD"):
         menuText, reply_markup = _adminPanelView(selection, user, dbMgr)
+    elif selection in ("ADG", "ADX"):
+        uid = AdminPanel.parseUserId(preSelection.split("_")[2] if preSelection.count("_") >= 2 else "")
+        if uid is None:
+            menuText, reply_markup = TelegramUI.status_card("error", "Invalid UserID", "Open the user again from User lookup."), adminPanelMarkup()
+        else:
+            user_states[user.id] = f"ADM_{'grant' if selection == 'ADG' else 'cancel'}:{uid}"
+            prompt = ("✍️ Enter the plan and validity, e.g. <code>ALL_1M 30</code> (plans: "
+                      + ", ".join(AdminPanel.planNames()) + ")") if selection == "ADG" else \
+                     "✍️ Enter the scan id to cancel, e.g. <code>X_12_9_2.5</code>:"
+            menuText = TelegramUI.card("Admin action", icon="✍️", lines=[TelegramUI.kv("🆔", "UserID", uid, code=True), prompt])
+            reply_markup = adminPanelMarkup()
+    elif selection == "ADY":
+        menuText, reply_markup = _adminExecuteConfirm(preSelection.split("_")[2] if preSelection.count("_") >= 2 else "", user, dbMgr)
     elif selection == "GAU":
         activeUsers = dbMgr.getUsers(fieldName="userId")
         if activeUsers is not None:
@@ -2914,6 +3031,7 @@ def handleHousekeeping(update: Update, context: CallbackContext) -> str:
         if str(user.username or "").lower() != OWNER_USER.lower():
             return START_ROUTES
         if selection == "PRS":
+            AdminPanel.auditAdminWrite(dbMgr, user.username or user.id, "PLAN_RESET_ALL")
             dbMgr.resetPlanConfig()
             AlertSubs.getDynamicPlanConfig(force_refresh=True)
         elif selection.startswith("PE"):
@@ -3838,7 +3956,12 @@ def help_command(update: Update, context: CallbackContext) -> None:
         raw_text = str(getattr(updateCarrier, "text", "") or "").strip()
         if str(user_states[user.id]).startswith("PLN_awaiting_plan_"):
             planKey = str(user_states.pop(user.id)).replace("PLN_awaiting_plan_", "", 1)
+            AdminPanel.auditAdminWrite(DBManager(), user.username or user.id, "PLAN_PRICE", target=planKey, detail=raw_text)
             update.message.reply_text(applyOwnerPlanEdit(planKey, raw_text), parse_mode="HTML", reply_markup=planConfigMarkup())
+            return START_ROUTES
+        if str(user_states[user.id]).startswith("ADM_"):
+            html_text, markup = _adminTextStep(user, raw_text, str(user_states.pop(user.id)), DBManager())
+            update.message.reply_text(html_text, parse_mode="HTML", reply_markup=markup)
             return START_ROUTES
         if "_awaiting_input_1" in user_states[user.id]:
             hskCmd = user_states[user.id].split("_")[0]
@@ -3849,6 +3972,7 @@ def help_command(update: Update, context: CallbackContext) -> None:
             if hskCmd == "DUS":
                 uid = int(raw_text)
                 user_states.pop(user.id, None)
+                AdminPanel.auditAdminWrite(DBManager(), user.username or user.id, "HSK_DUS", target=uid)
                 try:
                     from PKDevTools.classes.DBManager import PKUserModel
                     dbMgr = DBManager()
@@ -3875,6 +3999,7 @@ def help_command(update: Update, context: CallbackContext) -> None:
             hskCmd = user_states[user.id].split("_")[0]
             userID = user_states[user.id].split("_")[-1]
             user_states.pop(user.id, None)
+            AdminPanel.auditAdminWrite(DBManager(), user.username or user.id, f"HSK_{hskCmd}", target=userID, detail=raw_text)
             if hskCmd == "AAS":
                 card_html = _grantUserAlertScans(int(userID), raw_text, user, bot=context.bot)
                 update.message.reply_text(card_html, parse_mode="HTML")

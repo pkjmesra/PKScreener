@@ -757,6 +757,21 @@ few runs per scan are not evidence of profitability.
 Phase 1 has no write actions. Forced OTP rotation, data deletion, forced logouts, user/plan/alert administration and version
 forcing are planned for later phases, each with a two-step confirmation and an audit row.
 
+**Phase 2 (users, entitlements, alerts):** **👤 User lookup** takes a numeric Telegram UserID and shows the plan model, OTP
+validity, alert balance and standing scan subscriptions. It never shows email, mobile, the TOTP secret or the last OTP.
+From there the owner can:
+
+- **Grant a complimentary plan** (₹0): enter `ALL_1M 30` (plans `ALL_1D`, `ALL_1W`, `ALL_1M`, `ALL_6M`, `ALL_1Y`; 1-365 days).
+- **Cancel a scan subscription**: enter a scan id such as `X_12_9_2.5`. The charge is reversed only if that user received no alert
+  since it was taken (the existing `cancelScanSubscription` rule).
+
+Both are writes and use a **two-step confirmation**: a confirm card with a token that is single-use, expires after 10 minutes, and
+only works for the owner who asked. Every write is recorded in `admin_audit`. The existing housekeeping writes (disable and enable
+subscription, balance top-up, add alert scans, plan-price edits and reset) are audited too.
+
+Still not in the panel: forced OTP rotation, data deletion, forced logouts, version forcing (phase 3), and pktickbot administration
+(item 6; its location in this checkout is not yet confirmed).
+
 ### GitHub SQLite is the primary database
 * The provider is taken from the repo variable `PK_DB_PROVIDER`, else the secret of the same name, else **`sqlite`**
   (`pkscreener.ini` `dbprovider` is only the local-development default). With `sqlite`, users, subscriptions, alert
