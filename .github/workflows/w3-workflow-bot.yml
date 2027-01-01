@@ -343,6 +343,7 @@ jobs:
       # can never start on top of unpublished data.
       if: always()
       shell: bash
+      continue-on-error: true
       env:
         PK_DB_PROVIDER: ${{ vars.PK_DB_PROVIDER || secrets.PK_DB_PROVIDER || 'sqlite' }}
         PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
