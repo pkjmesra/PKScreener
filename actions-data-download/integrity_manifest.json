@@ -1,47 +1,57 @@
 {
   "binaries": {
     "linux_arm64_onedir": [
+      "d1ea8e98d601cb74f3ea2a86e7f1bab3e3f9212e2f4481cabebf1afaf8a3a024",
       "2f79469f706962f93fee4522fcc6ed2e19ae60bdf6bdcee783f164607d4768ef",
       "fd103b835d7173995f80a875a89a1f85f2e78ee506ba16db3ebdb342d304af83"
     ],
     "linux_arm64_onefile": [
+      "6238aa512f611831919c3d61cbca1727033da5e8fad1d4c36aa24c98826ccec0",
       "8532aa26e0d88ce64d8603ce632aaec96130a24e82aabebabce269bf3a01669d",
       "bf8b42320fffd50d0cd03732a32f322767dc747834c448777498d4ccdd8b782b"
     ],
     "linux_x64_onedir": [
+      "d6716002d7e4224294a69f59c1bf93554346c94a6057513d294ce2c72de7786a",
       "b039d9172589c1f0a56967c3c72043f06838067071009fc83f4ac192de4ebe8a",
       "eb323455270b5c70e4ef889fca896402cf32a3bf74443a3734de3ba0bba04c19"
     ],
     "linux_x64_onefile": [
+      "ba4add4f8d76c4597950f2c3781b1c63cfc5e479ad8c15ee8d6ec93f19876cba",
       "bdd5a1fd674b1cc266260dc8f76029f4b1e8e985323e44d38ba677068e214881",
       "11e7eb22489ab22021635149d6c08a323a8633f684f24271e26f6d6ee9a09c06"
     ],
     "windows_x64_onedir": [
+      "b3278d02a492792860289aecdc4788f3d98b6a64c3fb73c4704bdea4920c64c0",
       "b1a30ac66274aa17aa5711a028035a391d6e58e7ff6329c0df49c7f970afa066",
       "f9ff46c0fdd58d2b9a77c9819993644855a78655dc31a0d3d0538955a0a13a86"
     ],
     "windows_x64_onefile": [
+      "dcc0b6677d56cbd8a9b70584e17ee86e8d28ecdca6664b49c7b53a9dcbd4dd09",
       "6947b4f1c296e61b1097b79a689bd8bebf345dca91ce2454e795d59e9658d553",
       "cf1f9aa20f1795dc1f051968fd7a4e6ec30c105883ce91c5849b7fcc2eae6802"
     ]
   },
   "enforce": "warn",
-  "generated_utc": "2026-12-31T15:54:52Z",
+  "generated_utc": "2027-01-01T17:50:09Z",
   "min_app_version": "",
   "min_versions": {
-    "PKDevTools": "0.13.20261231.376",
-    "PKNSETools": "0.1.20261231.155"
+    "PKDevTools": "0.13.20270101.378",
+    "PKNSETools": "0.1.20270101.160"
   },
   "packages": {
     "PKDevTools": [
+      "cee91d727dd50b35129f853275fd7cb305219af767d1c803ab2c2ee78c72ccfa",
+      "551c890a7c32f786f60c427c5ef1276f84e1d88281ef62a61a9e6c4d043e4c73",
       "c9cdcb98ad4b9d0cc731d408fa05f654c323e968dd08d042acb077ade0669b2b",
       "7d767ebbcd312643e09277cfc108cca89d4b0f4298819b142bfc9d207ee503cc"
     ],
     "PKNSETools": [
+      "87a1133093ca2f0a3db88b7f29067f73993531f458c781343f0e10e65d75fdfd",
+      "90b667970b5988c4d958836b9a0ff02b038d5ed3145e8402b7b310b1e4093feb",
       "b8b1fd4a8659514c9fcb928d2fb9862a6cafa055f604b13265ecfb36a05ce037",
       "007de1b694829c9a1228b4608b739f973e2a62840bd454c6532280705514ede8"
     ]
   },
-  "signature": "2qYC1zHh-4h2s79NLYVFeAr0NXzN3mux5P7zMoOFz6OmckBH_LKgcx8mLixLZACMOqW9wkmNyRdICO1LUwv2Cw",
+  "signature": "gnmpKIoLPz20Ov-7JApriQd8r5eubFWtZl7O5CMeBw2BpfANDhIdgI2A-y87TAuUtbypIKsP03f8_6GvKxI5DA",
   "version": 1
 }
