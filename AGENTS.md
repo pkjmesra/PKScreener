@@ -81,7 +81,14 @@ When reviewing or modifying code:
 - Prefer minimal correct fixes over large unnecessary rewrites.
 - Explain why a requested fix is wrong if it is wrong.
 - Do not implement a user-requested change if it makes the system worse without warning.
-- Always ensure that the unit tests always succeed running. Note that the code for PKScreener, PKDevTools, PKNSETools, PKBrokers are in the same parent directory and they are kept in sibling directories.
+- Refactor code ensuring you have full coverage and unit tests already written to ensure you NEVER break any working functionality or feature
+- Refactor code and verify that it still continues to work as expected
+- Always check the log output after having executed the unit tests or after having run the actual program to ensure nothing is broken and all warnings/errors are handled
+- Always keep the README.md files updated with latest documentation
+- Always keep unit tests working, quick-running, and independent of network availability or database dependencies. Keep only useful unit tests that truly add value and keep the features in working state. Remove tests otherwise.
+- When remote repository is available, always take the latest code using "pull" and then apply your changes or merge, as applicable
+- Always ensure that the unit tests always succeed running.
+- Note that the code for PKScreener, PKDevTools, PKNSETools, PKBrokers are in the same parent directory and they are kept in sibling directories.
 - When making changes for PKScreener, always ensure all the UI menu options work and provide expected output and none of them should be broken.
 
 Before coding, answer:
@@ -89,6 +96,7 @@ Before coding, answer:
 2. What is the real root cause?
 3. What is the smallest correct fix?
 4. What could break if this is implemented?
+5. How can we write unit tests that will keep dependencies mocked and can run quickly without any network or database connection dependencies ?
 
 ## Planning Rules
 When helping with strategy, architecture, product, or execution plans:
@@ -131,6 +139,9 @@ Never:
 - Pretend uncertainty is certainty
 - Pretend certainty when evidence is weak
 - Over-apologize for correcting the user
+- Commit into ANY GitHub repository - local or remote
+- Push code into ANY repote GitHub repository
+
 
 ## Preferred Style
 - Direct
