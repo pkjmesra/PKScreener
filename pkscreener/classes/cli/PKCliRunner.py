@@ -651,6 +651,17 @@ class IntradayAnalysisRunner:
         final_df = self._build_scan_summary(optional_final_outcome_df)
         if final_df is None or final_df.empty:
             return
+        # Persist one row per scan for the owner's Admin Panel report (never fails the analysis).
+        try:
+            from pkscreener.classes import AdminPanel
+            from pkscreener.classes.PKMarketOpenCloseAnalyser import PKMarketOpenCloseAnalyser
+            from PKDevTools.classes.DBManager import DBManager
+            from PKDevTools.classes.PKDateUtilities import PKDateUtilities
+            runDate = PKMarketOpenCloseAnalyser.getAnalysisDate() or PKDateUtilities.tradingDate().strftime("%Y-%m-%d")
+            AdminPanel.recordScanSummary(DBManager(), final_df, runDate)
+        except Exception as exc:
+            from PKDevTools.classes.log import default_logger
+            default_logger().debug(f"Intraday scan summary not recorded: {exc}", exc_info=True)
 
         mark_down = colorText.miniTabulator().tabulate(
             final_df,
