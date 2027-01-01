@@ -1,0 +1,58 @@
+name: 21. Sync main into data branches
+# Every commit to main is merged into SubData and actions-data-download so both
+# keep running the latest code. Each branch always keeps what it already holds
+# under results/ and actions-data-download/ (see scripts/sync_main_into_data_branch.sh).
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One sync at a time, and never cancel a half-finished merge/push.
+concurrency:
+  group: sync-main-into-data-branches
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        branch: [ SubData, actions-data-download ]
+    steps:
+      - name: Check token
+        env:
+          CI_PAT: ${{ secrets.CI_PAT }}
+        run: |
+          # GITHUB_TOKEN cannot push changes under .github/workflows, so a PAT is required.
+          if [ -z "$CI_PAT" ]; then
+            echo "::error::CI_PAT secret (contents + workflow scope) is required to push workflow-file changes into ${{ matrix.branch }}"
+            exit 1
+          fi
+
+      - name: Checkout main (for the sync script)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: src
+          fetch-depth: 1
+
+      - name: Checkout ${{ matrix.branch }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          path: target
+          fetch-depth: 0
+          filter: blob:none
+          token: ${{ secrets.CI_PAT }}
+
+      - name: Merge main into ${{ matrix.branch }}
+        working-directory: target
+        run: |
+          git fetch origin main
+          bash ../src/scripts/sync_main_into_data_branch.sh "${{ matrix.branch }}" origin/main origin
