@@ -166,3 +166,113 @@ def test_report_is_empty_when_nothing_recorded_or_db_fails(db):
 
 def test_report_caveat_warns_about_small_samples():
     assert "Small samples" in AdminPanel.reportCaveat()
+
+
+# =========================================================================== phase 2
+from datetime import timezone as _tz  # noqa: E402
+
+_NOW = datetime.datetime(2027, 1, 1, 10, 0, tzinfo=_tz.utc)
+
+
+class _UserDB(_FakeDB):
+    """Fake DB with the user/alert/subscription reads and writes the admin views call."""
+
+    def __init__(self):
+        super().__init__()
+        self.granted = []
+        self.cancelled = []
+        self.user = SimpleNamespace(username="alice", subscriptionmodel="600",
+                                    otpvaliduntil="2027-02-01", email="a@x.com", mobile="999",
+                                    totptoken="SECRET", lastotp="123456")
+
+    def getUserByID(self, uid):
+        return [self.user] if int(uid) == 42 else []
+
+    def alertsForUser(self, uid, user=None):
+        return SimpleNamespace(balance=12.5) if int(uid) == 42 else None
+
+    def standingSubscriptions(self, uid=None):
+        return [{"userId": 42, "scannerId": "X_12_9_2.5", "plan": "DAILY", "validUntil": "2027-01-01",
+                 "autoRenew": False}]
+
+    def grantComplimentaryPlan(self, userID, plan, validityDays=None, today=None):
+        self.granted.append((userID, plan, validityDays))
+        return True, "2027-01-31"
+
+    def cancelScanSubscription(self, userID, scanId):
+        self.cancelled.append((userID, scanId))
+        return {"removed": True, "refunded": 5, "balance": 17.5, "remaining": []}
+
+
+@pytest.fixture
+def pending():
+    AdminPanel.reset_pending()
+    yield
+    AdminPanel.reset_pending()
+
+
+def test_parse_user_id_accepts_digits_only():
+    assert AdminPanel.parseUserId(" 6186237493 ") == 6186237493
+    assert AdminPanel.parseUserId("12a") is None
+    assert AdminPanel.parseUserId("") is None
+    assert AdminPanel.parseUserId("9" * 21) is None
+
+
+def test_confirm_token_is_single_use_and_has_no_letter_c(pending):
+    for _ in range(200):
+        token = AdminPanel.requestConfirm("GRANT_PLAN", 42, {"plan": "ALL_1M", "days": 30}, "7", now=_NOW)
+        assert "C" not in token and len(token) == AdminPanel.TOKEN_LENGTH
+        AdminPanel.reset_pending()
+    token = AdminPanel.requestConfirm("GRANT_PLAN", 42, {"plan": "ALL_1M", "days": 30}, "7", now=_NOW)
+    entry = AdminPanel.takeConfirm(token, "7", now=_NOW)
+    assert entry["action"] == "GRANT_PLAN" and entry["uid"] == 42 and entry["args"]["days"] == 30
+    assert AdminPanel.takeConfirm(token, "7", now=_NOW) is None  # single use
+
+
+def test_confirm_rejected_for_other_actor_and_after_expiry(pending):
+    token = AdminPanel.requestConfirm("CANCEL_SCAN", 42, {"scanId": "X"}, "7", now=_NOW)
+    assert AdminPanel.takeConfirm(token, "8", now=_NOW) is None  # someone else cannot confirm
+    token2 = AdminPanel.requestConfirm("CANCEL_SCAN", 42, {"scanId": "X"}, "7", now=_NOW)
+    later = _NOW + datetime.timedelta(seconds=AdminPanel.CONFIRM_TTL_SECONDS + 1)
+    assert AdminPanel.takeConfirm(token2, "7", now=later) is None
+
+
+def test_plan_and_scan_validation():
+    assert AdminPanel.validatePlanRequest("all_1m", "30") == ("ALL_1M", 30)
+    for bad in [("NOPE", "30"), ("ALL_1M", "0"), ("ALL_1M", "400"), ("ALL_1M", "x")]:
+        with pytest.raises(ValueError):
+            AdminPanel.validatePlanRequest(*bad)
+    assert AdminPanel.validateScanId(" x_12_9_2.5 ") == "X_12_9_2.5"
+    with pytest.raises(ValueError):
+        AdminPanel.validateScanId("drop table;")
+
+
+def test_snapshot_never_exposes_personal_or_secret_fields():
+    snap = AdminPanel.userSnapshot(_UserDB(), 42)
+    assert snap["username"] == "alice" and snap["alertBalance"] == 12.5
+    assert snap["standing"][0]["scannerId"] == "X_12_9_2.5"
+    flat = repr(snap)
+    for secret in ("a@x.com", "999", "SECRET", "123456"):
+        assert secret not in flat
+
+
+def test_snapshot_is_none_for_unknown_user():
+    assert AdminPanel.userSnapshot(_UserDB(), 1) is None
+
+
+def test_grant_and_cancel_are_audited(pending):
+    db = _UserDB()
+    assert AdminPanel.executeGrantPlan(db, 42, "ALL_1M", 30, "owner", now=_NOW) == (True, "2027-01-31")
+    result = AdminPanel.executeCancelScan(db, 42, "X_12_9_2.5", "owner", now=_NOW)
+    assert result["refunded"] == 5
+    assert db.granted == [(42, "ALL_1M", 30)] and db.cancelled == [(42, "X_12_9_2.5")]
+    actions = [r["action"] for r in AdminPanel.recentAudit(db, limit=10)]
+    assert actions == ["CANCEL_SCAN", "GRANT_PLAN"]
+
+
+def test_complimentary_plans_are_all_scans_plans_only():
+    from PKDevTools.classes.DBManager import SubscriptionPlan
+    names = AdminPanel.planNames()
+    assert names == list(SubscriptionPlan.ALL_SCANS_PLANS)
+    assert "ALL_1M" in names
+    assert "DAILY" not in names and "CREDITS" not in names  # per-scan plans cannot be granted here
