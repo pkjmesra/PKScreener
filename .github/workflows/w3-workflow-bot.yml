@@ -350,6 +350,7 @@ jobs:
         CI_PAT: ${{ secrets.CI_PAT }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
+        pip3 install pkdevtools pandas
         python3 -m pip install --quiet --upgrade pip
         python3 -m pip install --quiet "git+https://github.com/pkjmesra/PKDevTools.git@main" \
           || python3 -m pip install --quiet --upgrade PKDevTools
