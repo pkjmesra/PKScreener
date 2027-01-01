@@ -2,7 +2,7 @@
   "digest": "45c7e4d312e8aa74a1ced8b50652efbad51816d8da2b2c20d00c890ef2c28c76",
   "enc_bytes": 84072,
   "enc_file": "pkscreener_data.db.enc",
-  "enc_sha256": "44efd622aa6a0d7c005a2704eaf11ead5f66854e43e543964cfc09f2c7bfe35c",
-  "seq": 2,
+  "enc_sha256": "8851c0ef64b7c206449f76ca189d219842c7c6102e818ffed31cdf5fcf54b8be",
+  "seq": 3,
   "version": 1
 }
