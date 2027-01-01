@@ -1,0 +1,11 @@
+{
+  "base_file": "stock_data_base_01012027.pkl.enc",
+  "base_symbols": 2526,
+  "delta_file": "stock_data_delta_01012027.pkl.enc",
+  "delta_symbols": 2512,
+  "generic_base_file": "daily_candles_base.pkl.enc",
+  "generic_delta_file": "daily_candles_delta.pkl.enc",
+  "latest_date": "2027-01-01",
+  "target_date_dmy": "01012027",
+  "version": 1
+}
