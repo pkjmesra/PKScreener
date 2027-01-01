@@ -225,6 +225,7 @@ jobs:
         SUBSCRIPTION_ENABLED: ${{ vars.SUBSCRIPTION_ENABLED || '1' }}
         PK_PLAN_PUBLIC_KEY: ${{ secrets.PK_PLAN_PUBLIC_KEY }}
         PK_PLAN_SIGNING_KEY: ${{ secrets.PK_PLAN_SIGNING_KEY }}
+        PK_BACKUP_KEY: ${{ secrets.PK_BACKUP_KEY }}
       run: |
         # Quote all values to handle spaces properly
         cat > .env.dev << EOF
@@ -260,6 +261,7 @@ jobs:
         SUBSCRIPTION_ENABLED='$SUBSCRIPTION_ENABLED'
         PK_PLAN_PUBLIC_KEY='$PK_PLAN_PUBLIC_KEY'
         PK_PLAN_SIGNING_KEY='$PK_PLAN_SIGNING_KEY'
+        PK_BACKUP_KEY='$PK_BACKUP_KEY'
         EOF
         
         echo "Created .env.dev file with secrets (values quoted)"
