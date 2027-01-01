@@ -72,7 +72,7 @@ PLAN_CALLBACK_PREFIX = (
 AUTO_RENEW_CALLBACK_PREFIX = tuple((f"SUBR{prefix[3:]}", plan) for prefix, plan in PLAN_CALLBACK_PREFIX[:5])
 STOP_AUTO_RENEW_PREFIX = "NAR_"
 # SUBQ + package code (SUBQA1M_ALL) asks "one-time or auto-renew?" for that All_Scans package
-CALLBACK_PATTERN = "^SUB(C|[RQ]?A1D|[RQ]?A1W|[RQ]?A1M|[RQ]?A6M|[RQ]?A1Y)?_"
+CALLBACK_PATTERN = "^SUB(C|Q|[RQ]?A1D|[RQ]?A1W|[RQ]?A1M|[RQ]?A6M|[RQ]?A1Y)?_"   # SUBQ_<scan>: one scan, ask once-or-renew
 
 
 def autoRenewText():
@@ -309,9 +309,24 @@ def planButtons(scanId):
     return rows
 
 
+def quickSubscribeButtons(scanId):
+    """
+    The button under an alert message: "Yes! Subscribe". It opens the same follow-up the All_Scans
+    packages have - buy this scan once, or let it renew itself - instead of creating a one-day plan
+    straight away (that used to leave no way to pick auto-renew).
+    """
+    return [[{"text": "Yes! Subscribe", "callback_data": f"SUBQ_{canonicalScanId(scanId)}"}]]
+
+
 def renewChoiceButtons(plan, scanId):
     """The follow-up rows for an All_Scans package: buy it once, or let it renew itself."""
     prefixes = {p: prefix for prefix, p in PLAN_CALLBACK_PREFIX}
+    if plan == DAILY:   # one scan: a single day now, or CREDITS = the same scan renewed every market day
+        return [
+            [{"text": f"Just today - ₹ {priceForScan(scanId, DAILY):g}", "callback_data": f"SUB_{scanId}"}],
+            [{"text": f"Renew automatically - ₹ {priceForScan(scanId, CREDITS):g}/day",
+              "callback_data": f"SUBC_{scanId}"}],
+        ]
     price = priceForScan(scanId, plan)
     code = f"{prefixes[plan]}{ALL_SCANS_ID}"
     return [
@@ -430,7 +445,7 @@ def activateStandingSubscriptions(dbManager):
     credits), charging each credits subscription its one day. Idempotent within a day.
     Returns {"restored": [...], "expired": [...], "lapsed": [...]} of (userId, scanId).
     """
-    empty = {"restored": [], "expired": [], "lapsed": [], "renewed": []}
+    empty = {"restored": [], "expired": [], "lapsed": [], "renewed": [], "failed": []}
     if not hasattr(dbManager, "restoreStandingSubscriptions"):
         return empty  # PKDevTools older than the plans feature: daily subscriptions only
     try:

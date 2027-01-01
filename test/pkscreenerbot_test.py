@@ -572,3 +572,78 @@ class TestIntradayMonitorButton(unittest.TestCase):
                 markup = bot.default_markup(user=user)
             keys = [b.callback_data for row in markup.inline_keyboard for b in row]
             self.assertEqual("CMI_0" in keys, allowed)
+
+
+# ---- market-open renewal is retried until it has really finished -------------------------------
+class TestStandingPlansRetry(unittest.TestCase):
+    """activateStandingPlansOncePerDay used to mark the day done after ANY call that did not raise,
+    so a renewal that hit a transient DB error was never retried and the user just lost the plan."""
+
+    def setUp(self):
+        import pkscreener.pkscreenerbot as bot
+        self.bot = bot
+        bot.standing_plans_activated_on = None
+        bot.standing_plans_failed_attempts = 0
+
+    def _db(self, *outcomes):
+        db = MagicMock()
+        db.restoreStandingSubscriptions.side_effect = list(outcomes)
+        return db
+
+    def _ok(self, **extra):
+        out = {"restored": [], "expired": [], "lapsed": [], "renewed": [], "failed": []}
+        out.update(extra)
+        return out
+
+    def test_a_failed_renewal_is_retried_on_the_next_tick_until_it_clears(self):
+        db = self._db(self._ok(failed=[(1, "ALL")]), self._ok(renewed=[(1, "ALL", 100.0)]))
+        with patch.object(self.bot, "refreshConsoleAccess") as refresh, \
+                patch("PKDevTools.classes.Telegram.send_message") as send:
+            self.bot.activateStandingPlansOncePerDay(db)     # tick 1: transient error
+            self.bot.activateStandingPlansOncePerDay(db)     # tick 2: works
+            self.bot.activateStandingPlansOncePerDay(db)     # tick 3: the day is done, nothing happens
+        self.assertEqual(db.restoreStandingSubscriptions.call_count, 2)
+        self.assertEqual(send.call_count, 1)                 # told once, about the renewal
+        refresh.assert_called_once_with(1)
+
+    def test_a_clean_run_is_not_repeated(self):
+        db = self._db(self._ok(restored=[(1, "X_1")]))
+        with patch("PKDevTools.classes.Telegram.send_message"):
+            self.bot.activateStandingPlansOncePerDay(db)
+            self.bot.activateStandingPlansOncePerDay(db)
+        self.assertEqual(db.restoreStandingSubscriptions.call_count, 1)
+
+    def test_retrying_stops_after_the_limit(self):
+        failing = self._ok(failed=[(1, "ALL")])
+        db = self._db(*[failing] * (self.bot.STANDING_PLANS_MAX_RETRIES + 5))
+        with patch("PKDevTools.classes.Telegram.send_message"):
+            for _ in range(self.bot.STANDING_PLANS_MAX_RETRIES + 5):
+                self.bot.activateStandingPlansOncePerDay(db)
+        self.assertEqual(db.restoreStandingSubscriptions.call_count, self.bot.STANDING_PLANS_MAX_RETRIES)
+
+
+class TestYesSubscribeAsksOnceOrRenew(unittest.TestCase):
+    """Tapping 'Yes! Subscribe' under an alert (SUBQ_<scan>) must ask once-or-renew, not charge."""
+
+    def _tap(self, data):
+        import pkscreener.pkscreenerbot as bot
+        query = MagicMock()
+        query.data = data
+        query.from_user.id = 77
+        update = MagicMock()
+        update.callback_query = query
+        update.message = None
+        with patch.object(bot, "editMessageText") as edit, \
+                patch.object(bot, "sendAnalytics"), \
+                patch.object(bot.AlertSubs, "subscribeUser") as subscribe, \
+                patch.object(bot, "DBManager") as db:
+            bot.subscribeToScannerAlerts(update, MagicMock())
+        return edit, subscribe, db
+
+    def test_the_tap_shows_the_choice_and_charges_nothing(self):
+        edit, subscribe, db = self._tap("SUBQ_P_1_1_12")
+        subscribe.assert_not_called()
+        db.assert_not_called()
+        markup = edit.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertEqual([r[0]["callback_data"] for r in markup], ["SUB_P_1_1_12", "SUBC_P_1_1_12"])
+        self.assertIn("Renew automatically?", edit.call_args.kwargs["editedText"])
