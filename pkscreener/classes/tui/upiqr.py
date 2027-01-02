@@ -74,11 +74,9 @@ PNG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.
                         "resources", "UPI_PKScreener_APL_QR.png")
 
 
-def save_png(path=PNG_PATH, scale=12, quiet=4):
-    """Render the embedded matrix to the permanent PNG the Telegram bot sends (``resources/``).
-
-    Development helper: the bot only reads the committed file. Pillow is imported here, not at module load.
-    """
+def render_png(scale=12, quiet=4):
+    """The embedded matrix as PNG bytes (no file): the bot falls back to this when the committed PNG is not shipped."""
+    import io
     from PIL import Image
     grid = padded_matrix(quiet)
     side = len(grid) * scale
@@ -87,7 +85,18 @@ def save_png(path=PNG_PATH, scale=12, quiet=4):
         for c, dark in enumerate(row):
             if dark:
                 img.paste(0, (c * scale, r * scale, (c + 1) * scale, (r + 1) * scale))
-    img.save(path, optimize=True)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def save_png(path=PNG_PATH, scale=12, quiet=4):
+    """Render the embedded matrix to the permanent PNG the Telegram bot sends (``resources/``).
+
+    Development helper: the bot only reads the committed file. Pillow is imported here, not at module load.
+    """
+    with open(path, "wb") as f:
+        f.write(render_png(scale, quiet))
     return path
 
 

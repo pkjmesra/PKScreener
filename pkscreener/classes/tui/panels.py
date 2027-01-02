@@ -12,7 +12,7 @@ from pkscreener.classes.tui.menu_model import MenuList, strip_ansi
 
 # ----------------------------------------------------------------- menu layout
 # The menu is laid out the same way in the renderer and in the app's sizing (which needs its row count).
-MENU_HINT = (" ↑↓ move  Enter select  type a key", " ←→ scroll sideways  PgUp/PgDn text")
+MENU_HINT = (" ↑↓ move  Enter select  type a key", " ←→ scroll sideways  PgUp/PgDn page")
 
 
 def menu_key_width(menu):
@@ -44,9 +44,12 @@ def menu_hint_lines(width):
 
 
 def menu_rows_needed(menu, width):
-    """Rows the whole menu needs at ``width`` (title, every option wrapped, input line, hints), no borders."""
-    return (len(menu_title_lines(menu, width)) + sum(len(b) for b in menu_option_blocks(menu, width))
-            + 1 + len(menu_hint_lines(width)))
+    """Rows the current page of the menu needs at ``width`` (title, its options wrapped, the page line, input
+    line and hints), no borders."""
+    start, end = menu.page_span()
+    blocks = menu_option_blocks(menu, width)[start:end]
+    return (len(menu_title_lines(menu, width)) + sum(len(b) for b in blocks)
+            + (1 if menu.page_count() > 1 else 0) + 1 + len(menu_hint_lines(width)))
 
 
 def window_blocks(blocks, index, budget):
@@ -239,26 +242,32 @@ class CommandView:
         title_lines = menu_title_lines(menu, width)
         keyw = menu_key_width(menu)
         blocks = menu_option_blocks(menu, width)
-        total = sum(len(b) for b in blocks)
+        page_start, page_end = menu.page_span()
+        page_blocks = blocks[page_start:page_end]
+        paged = menu.page_count() > 1
+        total = sum(len(b) for b in page_blocks)
         hints = menu_hint_lines(width)
         footer = 1 + len(hints)          # the input line + its hint lines
+        page_row = 1 if paged else 0     # "page 2/5" line under the options
         list_want = min(total, 12)
-        t_avail = max(0, min(len(transcript), height - list_want - footer - len(title_lines) - 1, int(height * 0.45)))
+        t_avail = max(0, min(len(transcript), height - list_want - footer - page_row - len(title_lines) - 1,
+                             int(height * 0.45)))
         sep = 1 if t_avail else 0
-        list_h = max(1, height - t_avail - sep - len(title_lines) - footer)
+        list_h = max(1, height - t_avail - sep - len(title_lines) - footer - page_row)
         widest_box = []
         rows = self._transcript_rows(transcript, t_avail, width, widest_box)
         if t_avail:
             rows.append(Text("─" * width, style=DIM, no_wrap=True, overflow="crop"))
         for line in title_lines:
             rows.append(Text(line, style="bold yellow", no_wrap=True, overflow="crop"))
-        # a scrolled list gives up one row to its "▲ ▼ more" line, so the input line and hints always stay visible
-        scrolled = total > list_h
-        start, end = window_blocks(blocks, menu.index, list_h - 1 if scrolled else list_h)
+        # one page at a time: only its options are drawn (a page that is taller than the window scrolls within it)
+        local = menu.index - page_start
+        start, end = window_blocks(page_blocks, local, list_h)
+        hits = []                        # (row, option index) of every drawn option row: mouse clicks use it
         for i in range(start, end):
-            it = menu.items[i]
-            sel = i == menu.index
-            for n, part in enumerate(blocks[i]):
+            it = menu.items[page_start + i]
+            sel = page_start + i == menu.index
+            for n, part in enumerate(page_blocks[i]):
                 line = Text()
                 line.append((" ▶ " if n == 0 else "   ") if sel else "   ", style=SELECT_STYLE if sel else "")
                 if n == 0:
@@ -269,9 +278,15 @@ class CommandView:
                 line.append(part, style=SELECT_STYLE if sel else ("bold white" if it.special else "white"))
                 if sel:
                     line.append(" " * max(0, width - len(line.plain)), style=SELECT_STYLE)
+                hits.append((len(rows), page_start + i))
                 rows.append(_h(line, 0, width))
-        if len(menu.items) > end or start > 0:
-            rows.append(Text(f"  ▲{start} ▼{len(menu.items) - end} more", style=DIM, no_wrap=True))
+        if paged:
+            hits_page_row = len(rows)
+            label = (f"  ◀ page {menu.page + 1}/{menu.page_count()} ▶"
+                     f"  PgUp/PgDn or wheel: other pages")
+            rows.append(Text(label[:width], style=DIM, no_wrap=True, overflow="crop"))
+        else:
+            hits_page_row = -1
         while len(rows) < height - footer:
             rows.append(Text(""))
         prompt = Text(" › ", style=ACCENT)
@@ -282,6 +297,7 @@ class CommandView:
         rows.append(_h(prompt, 0, width))
         for hint in hints:
             rows.append(_h(Text(hint, style=DIM), 0, width))
+        self.ui.menu_hits = {"options": hits, "page_row": hits_page_row}
         st.max_width = max(widest_box + [0])
         st.hscroll = min(st.hscroll, st.max_width)   # the options wrap: only the instruction text scrolls sideways
         return rows[:height], st.max_width

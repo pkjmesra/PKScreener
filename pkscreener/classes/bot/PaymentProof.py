@@ -12,15 +12,19 @@ Pure helpers plus one OCR call, so the bot handlers stay thin and the logic is u
 
 Nothing here decides whether a payment is valid; that is ``PKGmailReader.matchUTR`` (PKDevTools), called by the bot.
 """
+import logging
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Dict, List, Optional
 
 from pkscreener.classes.tui import upiqr
+
+logger = logging.getLogger(__name__)
 
 QR_PATH = upiqr.PNG_PATH
 UPI_ID = upiqr.UPI_ID
@@ -30,6 +34,46 @@ MAX_CANDIDATES = 3  # each candidate costs Gmail lookups, so only the first few 
 # A UPI UTR is a 12-digit number; a longer or shorter digit run is not one.
 _UTR_RE = re.compile(r"(?<!\d)\d{12}(?!\d)")
 _awaiting: Dict[int, float] = {}
+
+
+QR_URL = "https://raw.githubusercontent.com/pkjmesra/PKScreener/main/pkscreener/resources/UPI_PKScreener_APL_QR.png"
+QR_CACHE = os.path.join(tempfile.gettempdir(), "pkscreener_cache", "UPI_PKScreener_APL_QR.png")
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _download_qr(url=QR_URL, timeout=10):
+    """The committed PNG from GitHub, or None. Only a real PNG is accepted."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = resp.read(1 << 20)
+    except Exception as e:
+        logger.warning(f"QR download failed: {e}")
+        return None
+    return data if data.startswith(_PNG_MAGIC) else None
+
+
+def qr_image(download=_download_qr):
+    """The UPI QR as an image for Telegram, in this order:
+    the PNG bundled with the deployment, the cached copy, the PNG downloaded from GitHub (then cached), and finally
+    the same matrix rendered in memory (which needs no network)."""
+    import io
+    if os.path.isfile(QR_PATH):
+        return open(QR_PATH, "rb")
+    if os.path.isfile(QR_CACHE):
+        return open(QR_CACHE, "rb")
+    data = download()
+    if data and data.startswith(_PNG_MAGIC):      # never cache or send anything that is not a PNG
+        try:
+            os.makedirs(os.path.dirname(QR_CACHE), exist_ok=True)
+            tmp = QR_CACHE + ".part"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, QR_CACHE)
+        except OSError as e:
+            logger.warning(f"Could not cache the QR: {e}")
+        return io.BytesIO(data)
+    return io.BytesIO(upiqr.render_png())
 
 
 def utr_candidates(text) -> List[str]:
