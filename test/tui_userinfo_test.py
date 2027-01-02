@@ -140,7 +140,7 @@ def test_text_block_is_dropped_before_the_qr_when_the_window_is_narrow(monkeypat
 
 # ------------------------------------------------------------------ results: minimum banner window
 def test_results_banner_window_is_only_as_tall_as_banner_or_qr_needs():
-    ui = _ui(); ui.active = True; ui.mode = "menu"
+    ui = _ui(); ui.active = True; ui.mode = "busy"
     ui.set_banner(BANNER)
     ui.begin_scan(); ui.begin_final()
     qr_rows = upiqr.size()[1]
@@ -150,7 +150,8 @@ def test_results_banner_window_is_only_as_tall_as_banner_or_qr_needs():
 
 
 def test_results_mode_keeps_the_whole_banner_visible_and_summary_in_the_header():
-    ui = _ui(); ui.active = True; ui.mode = "menu"
+    ui = _ui(); ui.active = True; ui.mode = "busy"
+    ui.cmd_w_user = 100              # the command window width this banner layout was written for (half the screen)
     ui.set_banner(BANNER)
     ui.main.write(BANNER + "\n")
     ui.begin_scan(total=100); ui.jit_count = 7

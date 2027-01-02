@@ -73,6 +73,9 @@ def test_a_user_resize_freezes_every_window_size_for_the_session():
     assert ui._geometry()["cmd_w"] == m["cmd_w"]
     ui.begin_scan(5); ui.begin_final()
     g = ui._geometry()
+    assert g["top_h"] == 4                               # Final is focused: the command window shows two lines
+    ui.focus = "cmd"; ui._geom = None                    # back to the command window: the user's size returns
+    g = ui._geometry()
     assert (g["top_h"], g["cmd_w"], g["main_w"]) == (m["top_h"], m["cmd_w"], m["main_w"])
 
 
@@ -155,7 +158,7 @@ def test_results_use_the_compact_banner_and_scans_get_the_regular_one_back():
         calls.append((new_art, compact))
         return "SMALL\nstatus" if compact else "BIG-1\nBIG-2\nBIG-3\nBIG-4\nstatus"
 
-    ui = _ui(persist=False); ui.active = True; ui.mode = "menu"
+    ui = _ui(persist=False); ui.active = True; ui.mode = "busy"
     ui.set_banner("BIG-1\nBIG-2\nBIG-3\nBIG-4\nstatus")
     ui.banner_provider = provider
     big_h = ui.metrics(160, 50)["top_h"]

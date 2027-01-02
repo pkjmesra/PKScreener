@@ -17,6 +17,7 @@ def _ui():
     from pkscreener.classes.tui.app import PKTui
     ui = PKTui(use_threads=False, persist_layout=False)
     ui.active = True
+    ui.focus = "main"           # these tests are about the unfocused sizing rules; focus has its own tests below
     return ui
 
 
@@ -85,6 +86,7 @@ def test_text_prompt_is_auto_sized_and_busy_is_not():
 def test_a_manual_resize_of_the_command_window_wins_until_the_next_question():
     ui = _ui()
     ui.menu, ui.mode = MenuList(_items(2, ["Exit", "Help"]), title="Menu"), "menu"
+    ui.metrics(200, 60)                             # the screen is drawn once, then the user resizes
     ui._cmd_manual, ui.cmd_w_user = True, 45
     assert ui.metrics(200, 60)["cmd_w"] == 45
     ui.mode = "busy"
@@ -98,12 +100,15 @@ def test_long_menu_scrolls_in_rows_and_keeps_the_selected_option_visible():
     assert start <= 7 < end and sum(len(b) for b in blocks[start:end]) <= 9
 
 
-def test_results_layout_is_not_auto_sized():
+def test_a_question_after_the_results_is_sized_like_any_other_question():
+    """Results collapse the banner row, but the legend / Excel questions that follow them still get the room."""
     ui = _ui()
-    ui.menu, ui.mode = MenuList(_items(30), title="Choose"), "menu"
+    ui.menu, ui.mode = MenuList(_items(3), title="Save to Excel?"), "menu"
     ui.results_mode = True
+    cols = ui._input_cols()
     m = ui.metrics(160, 48)
-    assert m["top_h"] != max(6, min(int(48 * 0.40), ui._input_rows(ui._input_cols() - 4)))
+    assert m["cmd_w"] == min(max(22, cols), 80)
+    assert m["top_h"] == min(ui._input_rows(m["cmd_w"] - 4), max(6, int(48 * 0.40)))
 
 
 def test_completed_status_line_goes_to_progress_even_with_its_press_enter_hint():
@@ -118,3 +123,32 @@ def test_a_scrolled_list_fills_the_rows_around_the_selected_option():
     blocks = [["a1", "a2"], ["b"], ["c"]]
     assert panels.window_blocks(blocks, 0, 4) == (0, 3)      # all three fit: 2 + 1 + 1 rows
     assert panels.window_blocks(blocks, 2, 3) == (1, 3)      # the selected option stays visible, the rest is trimmed
+
+
+def test_focused_command_window_grows_to_show_every_option_in_full():
+    ui = _ui()
+    labels = ["Scanners for Nifty 50 with breakout and momentum studies over twenty sessions"] * 3
+    ui.menu, ui.mode = MenuList(_items(3, labels), title="Choose"), "menu"
+    ui.focus = "cmd"
+    m = ui.metrics(200, 60)
+    assert m["cmd_w"] >= max(len(l) for l in labels) + 7 + 4       # one line per option, no wrapping
+    assert m["top_h"] >= ui._input_rows(m["cmd_w"] - 4)              # every row of the list fits
+    assert m["cmd_w"] + m["main_w"] + m["side_w"] == 200
+
+
+def test_focused_final_results_take_the_space_and_the_command_window_shrinks_to_two_lines():
+    ui = _ui()
+    ui.menu, ui.mode = MenuList(_items(30), title="Choose"), "menu"
+    ui.focus = "final"
+    m = ui.metrics(160, 48)
+    assert m["top_h"] == 4                                           # two lines of text plus its border
+    assert m["final_h"] == 48 - 4 - 3 - 1 and m["final_cols"] == 156 # the rest of the screen, full width
+
+
+def test_focus_returns_the_layout_to_the_question_when_focus_moves_back():
+    ui = _ui()
+    ui.menu, ui.mode = MenuList(_items(3), title="Choose"), "menu"
+    ui.focus = "final"
+    assert ui.metrics(160, 48)["top_h"] == 4
+    ui.focus = "cmd"
+    assert ui.metrics(160, 48)["top_h"] > 4
