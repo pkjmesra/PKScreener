@@ -1,8 +1,8 @@
 {
-  "digest": "fb2fbfa25b5fa42719d9700ca07bfd3e66de7af86ab609155e769f636fd490c1",
-  "enc_bytes": 84996,
+  "digest": "76088fc9f441ab5cdccc195bc40ca85f9f5298d96dabaabb10370ca9b0a2a3b2",
+  "enc_bytes": 85215,
   "enc_file": "pkscreener_data.db.enc",
-  "enc_sha256": "905ab9f5d1364570e7849188faefffd00ad19fc2abe61f790a9203630bbeded2",
-  "seq": 6,
+  "enc_sha256": "57dbeb1c740465228291440838e5ca3656f818687edeb56b1f26313c958ffd9a",
+  "seq": 7,
   "version": 1
 }
