@@ -376,15 +376,34 @@ def test_bot_republishes_a_claimless_pdf_with_the_same_otp_and_records_the_claim
 
 def test_default_publish_refuses_a_claimless_pdf_while_claims_are_enforced(monkeypatch):
     import sys, types
-    created = []
+    created, written = [], {}
+
+    def _create(*a, **k):
+        created.append((a, k))
+        written.clear()
+        written.update(k)          # what the PDF carries, as the read-back will see it
+        return True
+
     fake_pk = types.SimpleNamespace(PKPikey=types.SimpleNamespace(
-        createFile=lambda *a, **k: created.append((a, k)) or True, savedFilePath=lambda u: "/nonexistent"))
+        createFile=_create, savedFilePath=lambda u: "/nonexistent",
+        readDataKeys=lambda f, k: (written.get("baseDataKey"), written.get("paidDataKey")),
+        readPaidKeyring=lambda f, k: written.get("paidKeyring") or {},
+        removeSavedFile=lambda f: None))
     monkeypatch.setitem(sys.modules, "PKDevTools.classes.Pikey", fake_pk)
     monkeypatch.setitem(sys.modules, "PKDevTools.classes.Committer", types.SimpleNamespace(
         SafeGitHubCommitter=lambda *a, **k: types.SimpleNamespace(commit_large_binary_file=lambda **kw: {"success": True})))
     monkeypatch.setattr(m, "claims_enforced", lambda: True)
-    publish = issuer.default_deps("tok", lambda: 1, claim_for=lambda *a: None)["publish_pdf"]
+    keys = lambda model: ("base-key", "paid-key")
+    ring = lambda model: {"2027-01-01": "paid-key"}
+    publish = issuer.default_deps("tok", lambda: 1, claim_for=lambda *a: None,
+                                  data_keys_for=keys, keyring_for=ring)["publish_pdf"]
     assert publish(7, "424242", WEEKLY, "2027-01-30") is False and created == []      # no claim -> nothing published
-    publish = issuer.default_deps("tok", lambda: 1, claim_for=lambda *a: "TOKEN")["publish_pdf"]
+    publish = issuer.default_deps("tok", lambda: 1, claim_for=lambda *a: "TOKEN",
+                                  data_keys_for=keys, keyring_for=ring)["publish_pdf"]
     assert publish(7, "424242", WEEKLY, "2027-01-30") is True
     assert created[0][1]["claim"] == "TOKEN"                                            # the claim is embedded
+    # a paid PDF without its paid key or ring is never created, whatever the claim says
+    created.clear()
+    no_keys = issuer.default_deps("tok", lambda: 1, claim_for=lambda *a: "TOKEN",
+                                  data_keys_for=lambda model: ("base-key", None), keyring_for=lambda model: {})["publish_pdf"]
+    assert no_keys(7, "424242", WEEKLY, "2027-01-30") is False and created == []                                            # the claim is embedded
