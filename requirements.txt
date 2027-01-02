@@ -25,7 +25,7 @@ bs4>=0.0.2
 lxml==4.9.4  # 5.0.0 or above causes problems
 
 # Git and version control
-gitpython>=3.1.43
+gitpython>=3.2.1
 
 # Google Sheets integration
 gspread>=5.12.4
@@ -54,7 +54,7 @@ xlsxwriter>=3.2.0
 pefile>=2023.2.7,<2024.8.26
 
 # Image processing
-Pillow>=9.5.0
+Pillow>=13.0.0
 
 # Imported directly by pkscreener (or needed at runtime inside the one-file binary) - declared explicitly
 # so a build never depends on them arriving transitively.
@@ -101,10 +101,12 @@ imageio==2.37.2
 
 setuptools>=78.1.1
 autobahn>=19.11.2
-cryptography>=46.0.5
+cryptography>=49.0.0
 filelock>=3.20.3
 protobuf>=5.29.6
 pyasn1>=0.6.2
 tornado>=6.5.3
 vaderSentiment>=3.3.2
 zipp>=3.19.1
+pyjwt>=2.15.0 # not directly required, pinned by Snyk to avoid a vulnerability
+soupsieve>=4.0 # not directly required, pinned by Snyk to avoid a vulnerability
