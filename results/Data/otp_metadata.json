@@ -1,15 +1,15 @@
 {
- "updated_at": "2027-01-02T08:10:16Z",
+ "updated_at": "2027-01-02T08:21:19Z",
  "users": {
   "1087013660": {
    "claim": "1",
    "model": "2000",
-   "otp_issued_at": "2026-12-26T06:57:00Z",
-   "otp_valid_until": "2027-01-02T06:57:00Z",
+   "otp_issued_at": "2027-01-02T08:21:12Z",
+   "otp_valid_until": "2027-01-09T08:21:12Z",
    "plan": "monthly",
    "plan_valid_until": "2027-01-24T18:29:59Z",
    "source": "db",
-   "updated_at": "2026-12-26T06:57:00Z"
+   "updated_at": "2027-01-02T08:21:12Z"
   },
   "1164158710": {
    "model": "0",
@@ -32,12 +32,12 @@
   "1285303727": {
    "claim": "1",
    "model": "2000",
-   "otp_issued_at": "2026-12-26T06:57:00Z",
-   "otp_valid_until": "2027-01-02T06:57:00Z",
+   "otp_issued_at": "2027-01-02T08:21:12Z",
+   "otp_valid_until": "2027-01-09T08:21:12Z",
    "plan": "monthly",
    "plan_valid_until": "2027-01-24T18:29:59Z",
    "source": "db",
-   "updated_at": "2026-12-26T06:57:00Z"
+   "updated_at": "2027-01-02T08:21:12Z"
   },
   "1481685598": {
    "model": "0",
