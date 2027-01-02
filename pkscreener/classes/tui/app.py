@@ -181,6 +181,7 @@ class PKTui:
         self._top_h = {"scan": None, "results": None}
         self.cmd_w_user = None
         self._cmd_manual = False        # the user dragged/grew a window since the screen last changed
+        self.menu_hits = {"options": [], "page_row": -1}   # where the current menu page is drawn (mouse clicks)
         self._sized_mode = None         # the mode the window sizes were last worked out for
         self.walk = walkthrough.Walkthrough(persist=self.persist_layout)   # first-run tips (see walkthrough.py)
         self._prompt_kind = None
@@ -1284,9 +1285,9 @@ class PKTui:
             win = self.window_at(x, y)
             base = b & 67
             if win == "cmd" and self.mode == "menu" and self.menu is not None and base in (64, 65) and not b & 4 \
-                    and len(self.menu.items) > 1:
-                self.menu.index = min(max(0, self.menu.index + (1 if base == 65 else -1)), len(self.menu.items) - 1)
-                return                                        # the option list scrolls: the highlight follows the wheel
+                    and self.menu.page_count() > 1:
+                self.menu.turn_page(1 if base == 65 else -1)  # the options are paged: the wheel turns the page
+                return
             if win and base in (64, 65, 66, 67):
                 st = self._scroll_for(win)
                 horizontal = base in (66, 67) or bool(b & 4)  # shift+wheel scrolls sideways
@@ -1319,9 +1320,28 @@ class PKTui:
                     self.focus = win
                 elif win:
                     self.focus = win
+                if win == "cmd" and self.mode == "menu" and self.menu is not None:
+                    self._menu_click(y)
                 if win in self._seen:
                     self._hover(x, y)       # a click explains a scan code too: consoles that do not report plain
                                             # pointer moves (hover) still get the tooltip
+
+    def _menu_click(self, y):
+        """Click on the Command window's menu: highlight an option, press its highlighted one to choose it,
+        or click the page line to turn the page. Rows: the Command panel's first content row is screen row 4."""
+        row = y - 4
+        hits = self.menu_hits or {}
+        if row == hits.get("page_row"):
+            self.menu.turn_page(1)
+            return
+        for r, idx in hits.get("options", []):
+            if r == row:
+                if self.menu.index == idx:
+                    self._answers.put(self.menu.result())
+                else:
+                    self.menu.index = idx
+                    self.menu.buffer = ""
+                return
 
     def _note_input(self, kind):
         """First wheel / click / hover of the session: tell the usage analytics the console delivers it (silent)."""
@@ -1444,7 +1464,7 @@ class PKTui:
         elif key in ("LEFT", "RIGHT"):
             st.scroll_h(-8 if key == "LEFT" else 8)
         elif key in ("PGUP", "PGDN"):
-            st.page(-1 if key == "PGUP" else 1)
+            m.turn_page(-1 if key == "PGUP" else 1)   # the options come four at a time: PgUp/PgDn = another page
         elif key == "BACKSPACE":
             m.backspace()
         elif key == "ESC":

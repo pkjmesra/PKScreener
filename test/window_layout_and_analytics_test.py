@@ -118,7 +118,8 @@ def test_the_window_stays_open_until_the_next_prompt_then_closes():
 def test_input_window_is_sized_to_its_question_within_half_the_width_and_40_percent_of_the_height():
     from types import SimpleNamespace as NS
     ui = _ui(persist=False); ui.mode = "menu"
-    ui.menu = NS(title="Choose", items=[NS(key="1", label="Trend"), NS(key="2", label="Breakout")], buffer="", default=None)
+    from pkscreener.classes.tui.menu_model import MenuItem, MenuList
+    ui.menu = MenuList([MenuItem("1", "Trend"), MenuItem("2", "Breakout")], title="Choose")
     m = ui.metrics(200, 60)
     assert m["cmd_w"] < 100                              # just wide enough for the options, not half the screen
     assert m["top_h"] <= int(60 * 0.40)
@@ -130,7 +131,8 @@ def test_input_window_is_sized_to_its_question_within_half_the_width_and_40_perc
 def test_the_command_window_is_wide_enough_for_every_menu_option():
     ui = _ui(persist=False); ui.mode = "menu"
     label = "An unusually long menu option label that must stay readable"
-    ui.menu = SimpleNamespace(items=[SimpleNamespace(key="X", label=label)])
+    from pkscreener.classes.tui.menu_model import MenuItem, MenuList
+    ui.menu = MenuList([MenuItem("X", label)])
     assert ui.metrics(200, 50)["cmd_w"] >= len(label) + 8 + 4
     ui.cmd_w_user, ui._cmd_manual = 35, True             # the user's setting overrides
     assert ui.metrics(200, 50)["cmd_w"] == 35
@@ -533,8 +535,9 @@ def test_wheel_scrolls_every_window_both_ways_and_moves_a_menu_highlight():
         ui.handle_key(f"MOUSE:67:{x}:{y}:M"); assert ui.scroll[name].hscroll > 0        # sideways
         ui.handle_key(f"MOUSE:66:{x}:{y}:M"); assert ui.scroll[name].hscroll == 0
     ui.mode = "menu"
-    ui.menu = SimpleNamespace(items=[SimpleNamespace(key=str(i), label="o") for i in range(30)], index=5)
-    ui.handle_key("MOUSE:65:5:10:M"); assert ui.menu.index == 6
+    from pkscreener.classes.tui.menu_model import MenuItem, MenuList
+    ui.menu = MenuList([MenuItem(key=str(i), label="o") for i in range(30)]); ui.menu.index = 5
+    ui.handle_key("MOUSE:65:5:10:M"); assert ui.menu.index == 9      # the wheel turns to the next page of four
     ui.handle_key("MOUSE:64:5:10:M"); assert ui.menu.index == 5
 
 
