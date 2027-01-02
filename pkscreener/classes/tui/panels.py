@@ -104,7 +104,8 @@ class ScrollView:
 
     MIN_BODY = 4
 
-    def __init__(self, buffer, state, pin_fn=None, min_body=None, blink=None, on_layout=None):
+    def __init__(self, buffer, state, pin_fn=None, min_body=None, blink=None, on_layout=None, decorate=None):
+        self.decorate = decorate        # lines -> lines: restyles rows (the selected result row is drawn reversed)
         self.blink = blink              # () -> None | True | False : state of blinking rows (SGR 5)
         self.on_layout = on_layout      # (visible raw lines, hscroll): what is on screen (tooltips)
         self.min_body = self.MIN_BODY if min_body is None else min_body
@@ -138,6 +139,8 @@ class ScrollView:
         lines = self.buffer.snapshot(stable=True)
         if lines and lines[-1] == "":
             lines = lines[:-1]  # the empty cursor line
+        if self.decorate:
+            lines = self.decorate(lines)
         max_w = self.buffer.max_cell_width(lines)
         pins = self._choose_pins(lines, height)
         pinset = set(pins)

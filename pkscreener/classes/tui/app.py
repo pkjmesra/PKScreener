@@ -47,6 +47,7 @@ from rich.markup import escape
 from pkscreener.classes.tui import layout_prefs
 from pkscreener.classes.tui import panels
 from pkscreener.classes.tui import upiqr
+from pkscreener.classes.tui import chart_view, charts, tick_feed
 from pkscreener.classes.tui import userinfo
 from pkscreener.classes.tui import winconsole
 from pkscreener.classes.tui import walkthrough
@@ -164,6 +165,10 @@ class PKTui:
         self.tooltip = None             # {"key", "lines", "x", "y"} while the pointer rests on a scan code
         self._walk_overlay = None       # the walkthrough tip as last drawn (click / Esc hit-testing)
         self._final_visible, self._final_hscroll = [], 0
+        self.final_sel = None           # the highlighted Final Results row: its index in the final buffer
+        self.chart = None               # ChartPane while a symbol's chart is on screen (it takes the Progress place)
+        self.tick_feed = tick_feed.TickFeed()
+        self._tick_stop = None          # threading.Event of the running tick poller (only while a chart is open)
         self.blink_until = 0.0
         self._blinker_alive = False
         self.dashboard_text = ""        # the monitor dashboard as last drawn; restored if the window is ever emptied   # callable(rows): repaint the dashboard while a scan runs
@@ -244,7 +249,7 @@ class PKTui:
 
     def side_shown(self):
         """The Debug Logs / Live Results window is on screen (never in the monitor, whose Final window shows both)."""
-        return bool(self.side_visible and not self.monitor_mode)
+        return bool(self.side_visible and not self.monitor_mode and self.chart is None)
 
     def can_show_side(self):
         """The Debug/Live window can be opened only while the app is busy (a scan or load is running, or its
@@ -1172,6 +1177,15 @@ class PKTui:
 
     def _window_key(self, key):
         """Arrow/page/home/end keys scroll the focused (non-command) window; Esc returns."""
+        if key == "ESC" and self.chart is not None and self.focus == "main":
+            self.close_chart()                                # Esc closes the chart: the Progress window comes back
+            return
+        if self.focus == "final" and self._final_nav(key):
+            self.mark_dirty()
+            return
+        if self.focus == "main" and self.chart is not None and self._chart_key(key):
+            self.mark_dirty()
+            return
         if key == "ESC":
             self.focus = "cmd"
             return
@@ -1322,9 +1336,127 @@ class PKTui:
                     self.focus = win
                 if win == "cmd" and self.mode == "menu" and self.menu is not None:
                     self._menu_click(y)
+                if win == "final" and self.results_mode:
+                    self._final_click(y, m)
                 if win in self._seen:
                     self._hover(x, y)       # a click explains a scan code too: consoles that do not report plain
                                             # pointer moves (hover) still get the tooltip
+
+    # ------------------------------------------------------- result rows & charts
+    _CHART_KEYS = {"CHAR:1": "1D", "CHAR:d": "1D", "CHAR:D": "1D", "CHAR:2": "1W", "CHAR:w": "1W", "CHAR:W": "1W",
+                   "CHAR:3": "1M", "CHAR:m": "1M", "CHAR:M": "1M"}
+
+    def _final_symbol_rows(self):
+        """Buffer indexes of the Final Results rows that name a symbol (the table rows, not headers or notes)."""
+        lines = self.final.snapshot(stable=True)
+        return [i for i, line in enumerate(lines) if charts.symbol_of_row(line)]
+
+    def _final_symbol(self, index):
+        lines = self.final.snapshot(stable=True)
+        return charts.symbol_of_row(lines[index]) if index is not None and 0 <= index < len(lines) else None
+
+    def _final_select(self, index):
+        """Highlight a result row and scroll it into view."""
+        self.final_sel = index
+        st = self.scroll["final"]
+        if index is None:
+            return
+        if index < st.top:
+            st.top, st.following = index, False
+        elif st.height and index >= st.top + st.height:
+            st.top, st.following = index - st.height + 1, False
+        self._geom = None
+
+    def _final_nav(self, key):
+        """Up/Down move the highlight from one result row to the next; Enter opens that row's chart."""
+        if key not in ("UP", "DOWN", "ENTER"):
+            return False
+        rows = self._final_symbol_rows()
+        if not rows:
+            return False                                      # no results yet: the window scrolls as before
+        if key == "ENTER":
+            if self.final_sel is None or self.final_sel not in rows:
+                self._final_select(rows[0])
+            symbol = self._final_symbol(self.final_sel)
+            if symbol:
+                self.open_chart(symbol)
+            return True
+        if self.final_sel is None or self.final_sel not in rows:
+            self._final_select(rows[0] if key == "DOWN" else rows[-1])
+        else:
+            i = rows.index(self.final_sel)
+            self._final_select(rows[min(len(rows) - 1, i + 1)] if key == "DOWN" else rows[max(0, i - 1)])
+        return True
+
+    def _final_decorate(self, lines):
+        """The highlighted result row is drawn reversed; everything else is untouched."""
+        if self.final_sel is None or not (0 <= self.final_sel < len(lines)):
+            return lines
+        out = list(lines)
+        raw = out[self.final_sel]
+        out[self.final_sel] = "\x1b[7m" + raw.replace("\x1b[0m", "\x1b[0m\x1b[7m") + "\x1b[0m"
+        return out
+
+    def _final_click(self, y, m):
+        """Click a result row: highlight it; click the highlighted row again to open its chart."""
+        row = y - (4 + m["top_h"])                            # first body row of the Final window is screen row 4+top_h
+        visible = self._final_visible or []
+        if not (0 <= row < len(visible)):
+            return
+        lines = self.final.snapshot(stable=True)
+        if not charts.symbol_of_row(visible[row]) or visible[row] not in lines:
+            return
+        index = lines.index(visible[row])
+        if index == self.final_sel:
+            self.open_chart(charts.symbol_of_row(visible[row]))
+        else:
+            self._final_select(index)
+        self.mark_dirty()
+
+    def open_chart(self, symbol):
+        """The chart of ``symbol`` in place of the Progress window: loads on a worker, live ticks while the market is open."""
+        from PKDevTools.classes import Archiver
+        self.chart = chart_view.ChartPane(symbol, Archiver.get_user_data_dir(), self.tick_feed, on_change=self.mark_dirty)
+        self.focus = "main"
+        threading.Thread(target=self.chart.load, name="chart-load", daemon=True).start()
+        self._start_ticks()
+        self._geom = None
+        self.mark_dirty()
+
+    def close_chart(self):
+        self.chart = None
+        self._stop_ticks()
+        self.focus = "final"
+        self._geom = None
+        self.mark_dirty()
+
+    def _chart_key(self, key):
+        period = self._CHART_KEYS.get(key)
+        if period is None or self.chart is None:
+            return False
+        self.chart.set_period(period)
+        return True
+
+    def _start_ticks(self):
+        if self._tick_stop is not None:
+            return
+        self._tick_stop = threading.Event()
+        threading.Thread(target=self._tick_loop, args=(self._tick_stop,), name="chart-ticks", daemon=True).start()
+
+    def _stop_ticks(self):
+        if self._tick_stop is not None:
+            self._tick_stop.set()
+            self._tick_stop = None
+
+    def _tick_loop(self, stop):
+        """Polls ticks.json while a chart is open (the feed itself only asks during market hours)."""
+        while not stop.is_set():
+            try:
+                if self.tick_feed.poll():
+                    self.mark_dirty()
+            except Exception:
+                pass
+            stop.wait(2.0)
 
     def _menu_click(self, y):
         """Click on the Command window's menu: highlight an option, press its highlighted one to choose it,
@@ -1740,7 +1872,12 @@ class PKTui:
             main_view = WithSideImage(main_view, upiqr.render_rows(), qr_w, info_rows=info, info_width=info_w)
         if not isinstance(main_view, WithSideImage):
             pass    # version, login, plan and alerts balance are in the header line at the top
-        top["main"].update(self._panel(main_view, main_title, "main", self.scroll["main"].describe()))
+        if self.chart is not None:                              # a chosen result row: its chart replaces Progress
+            top["main"].update(self._panel(chart_view.ChartView(self.chart),
+                                           f"[b]Chart[/b] [grey62]{self.chart.symbol}  F2[/]", "main",
+                                           self.chart.live_label()))
+        else:
+            top["main"].update(self._panel(main_view, main_title, "main", self.scroll["main"].describe()))
         side = self.side_name()
         side_title = ("Debug Logs" if side == "logs"
                       else f"Live Results ({self.jit_count} found)")
@@ -1753,8 +1890,10 @@ class PKTui:
                        else "Final Results")
         root["final"].update(self._panel(ScrollView(self.final, self.scroll["final"],
                                          (lambda ls: [[]]) if self.monitor_mode else final_pins,
-                                         blink=self.blink_state, on_layout=self._final_layout_seen),
-                                         f"[b]{final_title}[/b] [grey62]F4[/] [grey62]UPI: PKScreener@APL[/]", "final", self.scroll["final"].describe()))
+                                         blink=self.blink_state, on_layout=self._final_layout_seen,
+                                         decorate=self._final_decorate),
+                                         f"[b]{final_title}[/b] [grey62]F4[/] [grey62]UPI: PKScreener@APL[/]", "final",
+                                         self.scroll["final"].describe() + ("  ·  ↑↓ row, Enter: chart" if self.results_mode and not self.monitor_mode else "")))
         root["footer"].update(Text(self._hints(), style="grey62", no_wrap=True, overflow="ellipsis"))
         return root
 
