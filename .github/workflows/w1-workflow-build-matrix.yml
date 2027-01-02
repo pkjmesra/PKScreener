@@ -136,6 +136,7 @@ jobs:
                 --add-data="LICENSE;." `
                 --add-data="docs\LICENSE-Others;." `
                 --add-data="Disclaimer.txt;." `
+                --add-data="pkscreener\resources\UPI_PKScreener_APL_QR.png;pkscreener\resources" `
                 --icon=screenshots\icon.ico `
                 --version-file=version_info.txt `
                 --hidden-import cmath `
@@ -210,6 +211,7 @@ jobs:
                 --add-data="LICENSE:." \
                 --add-data="docs/LICENSE-Others:." \
                 --add-data="Disclaimer.txt:." \
+                --add-data="pkscreener/resources/UPI_PKScreener_APL_QR.png:pkscreener/resources" \
                 --icon=screenshots/icon.ico \
                 --hidden-import cmath \
                 --hidden-import talib.stream \
@@ -292,6 +294,7 @@ jobs:
                 --add-data="LICENSE:." \
                 --add-data="docs/LICENSE-Others:." \
                 --add-data="Disclaimer.txt:." \
+                --add-data="pkscreener/resources/UPI_PKScreener_APL_QR.png:pkscreener/resources" \
                 --icon=screenshots/icon.ico \
                 --hidden-import cmath \
                 --hidden-import talib.stream \

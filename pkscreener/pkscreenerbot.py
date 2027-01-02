@@ -932,10 +932,10 @@ def showPayment(update: Update, context: CallbackContext) -> str:
         return START_ROUTES
     caption = sanitiseTexts(TelegramUI.payment_card())
     try:
-        with open(PaymentProof.QR_PATH, "rb") as qr:
+        with PaymentProof.qr_image() as qr:   # the committed PNG, else the same code rendered from the embedded matrix
             context.bot.send_photo(chat_id=chatId, photo=qr, caption=caption, parse_mode="HTML",
                                    reply_markup=_paymentKeyboard())
-    except Exception as e:  # the QR file is missing from the deployment: still give the UPI id
+    except Exception as e:  # neither the file nor Pillow is available: still give the UPI id
         logger.error(e)
         context.bot.send_message(chat_id=chatId, text=caption, parse_mode="HTML", reply_markup=_paymentKeyboard())
     return START_ROUTES

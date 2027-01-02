@@ -265,3 +265,68 @@ def test_an_unreadable_amount_is_not_claimed():
         card, matched = bot._checkUtr(user, UTR)
     claim.assert_not_called()
     assert "could not read the amount" in card.lower()
+
+
+def test_qr_image_falls_back_to_the_embedded_matrix_when_the_file_is_not_bundled(tmp_path, monkeypatch):
+    """PyInstaller builds do not always carry resources/: the bot then renders the same code in memory."""
+    import io
+    from PIL import Image
+    from pkscreener.classes.bot import PaymentProof
+    from pkscreener.classes.tui import upiqr
+    monkeypatch.setattr(PaymentProof, "QR_PATH", str(tmp_path / "missing.png"))
+    img = PaymentProof.qr_image()
+    assert isinstance(img, io.BytesIO)
+    with Image.open(io.BytesIO(img.getvalue())) as decoded:
+        assert decoded.format == "PNG" and decoded.size[0] == decoded.size[1] > 0
+    assert img.getvalue() == upiqr.render_png()
+
+
+def test_qr_image_uses_the_committed_file_when_it_is_there(tmp_path, monkeypatch):
+    from pkscreener.classes.bot import PaymentProof
+    path = tmp_path / "qr.png"
+    path.write_bytes(b"\x89PNG-test")
+    monkeypatch.setattr(PaymentProof, "QR_PATH", str(path))
+    with PaymentProof.qr_image() as f:
+        assert f.read() == b"\x89PNG-test"
+
+
+def test_qr_image_downloads_from_github_once_and_caches_it(tmp_path, monkeypatch):
+    """Not bundled and not cached: the PNG is fetched from GitHub and kept locally for the next send."""
+    import io
+    from pkscreener.classes.bot import PaymentProof
+    monkeypatch.setattr(PaymentProof, "QR_PATH", str(tmp_path / "missing.png"))
+    monkeypatch.setattr(PaymentProof, "QR_CACHE", str(tmp_path / "cache" / "qr.png"))
+    png = b"\x89PNG\r\n\x1a\n" + b"payload"
+    calls = []
+
+    def fake_download(*a, **k):
+        calls.append(1)
+        return png
+
+    assert PaymentProof.qr_image(download=fake_download).getvalue() == png
+    assert (tmp_path / "cache" / "qr.png").read_bytes() == png
+    with PaymentProof.qr_image(download=fake_download) as cached:      # second time: from the cache, no download
+        assert cached.read() == png
+    assert len(calls) == 1
+
+
+def test_qr_image_renders_locally_when_the_download_fails_or_is_not_a_png(tmp_path, monkeypatch):
+    import io
+    from pkscreener.classes.bot import PaymentProof
+    from pkscreener.classes.tui import upiqr
+    monkeypatch.setattr(PaymentProof, "QR_PATH", str(tmp_path / "missing.png"))
+    monkeypatch.setattr(PaymentProof, "QR_CACHE", str(tmp_path / "cache" / "qr.png"))
+    for download in (lambda *a, **k: None, lambda *a, **k: b"<html>not an image</html>"):
+        img = PaymentProof.qr_image(download=download)
+        assert isinstance(img, io.BytesIO) and img.getvalue() == upiqr.render_png()
+    assert not (tmp_path / "cache" / "qr.png").exists()                # nothing bad was cached
+
+
+def test_download_rejects_a_network_error_without_raising(monkeypatch):
+    import urllib.request
+    from pkscreener.classes.bot import PaymentProof
+
+    def boom(*a, **k):
+        raise OSError("offline")
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    assert PaymentProof._download_qr() is None

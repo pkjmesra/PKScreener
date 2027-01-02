@@ -30,8 +30,11 @@ def items_from_menus(menu_objects):
     return items
 
 
+PAGE_SIZE = 4   # menu options per page in the Command window
+
+
 class MenuList:
-    """Highlight + typed-buffer state for one menu prompt."""
+    """Highlight + typed-buffer state for one menu prompt, shown ``PAGE_SIZE`` options at a time."""
 
     def __init__(self, items, default=None, title=""):
         self.items = list(items)
@@ -61,6 +64,30 @@ class MenuList:
 
     def end(self):
         self.index = max(0, len(self.items) - 1)
+        self.buffer = ""
+
+    # ------------------------------------------------------------------ pages
+    def page_count(self):
+        return max(1, -(-len(self.items) // PAGE_SIZE))
+
+    @property
+    def page(self):
+        """Page of the highlighted option (0-based)."""
+        return self.index // PAGE_SIZE
+
+    def page_span(self, page=None):
+        """(start, end) indexes of the options on ``page`` (default: the page of the highlight)."""
+        page = self.page if page is None else page
+        start = page * PAGE_SIZE
+        return start, min(start + PAGE_SIZE, len(self.items))
+
+    def turn_page(self, delta):
+        """Show the next/previous page (wrapping); the highlight keeps its place within the page."""
+        if not self.items:
+            return
+        offset = self.index % PAGE_SIZE
+        start, end = self.page_span((self.page + delta) % self.page_count())
+        self.index = min(start + offset, end - 1)
         self.buffer = ""
 
     # ----------------------------------------------------------- typed input
