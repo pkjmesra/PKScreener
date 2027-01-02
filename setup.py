@@ -98,7 +98,7 @@ except ImportError:
 
 package_files_To_Install = ["LICENSE","README.md","requirements.txt",f"docs{os.sep}LICENSE-Others",
                             f"Disclaimer.txt",f"screenshots{os.sep}logos{os.sep}LogoWM.png"]
-package_files = [__PACKAGENAME__ + ".ini","courbd.ttf"]
+package_files = [__PACKAGENAME__ + ".ini","courbd.ttf", f"resources{os.sep}UPI_PKScreener_APL_QR.png".replace(os.sep, "/")]
 package_dir = os.path.join(os.getcwd(),__PACKAGENAME__)
 if os.path.exists(package_dir):
     for file in package_files_To_Install:

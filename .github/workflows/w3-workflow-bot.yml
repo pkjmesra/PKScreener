@@ -297,6 +297,17 @@ jobs:
       run: |
         pkscreenercli.exe --bot --botavailable ${{ inputs.cliOptions || '' }}
 
+    - name: Install Tesseract OCR (reads payment screenshots sent to the bot)
+      # The bot's payment flow reads the UTR from a screenshot with the `tesseract` binary. Without it the bot
+      # still works: it asks the user to type the 12-digit UTR instead. Failure here must not stop the bot.
+      if: ${{ startsWith(runner.os, 'Linux') }}
+      continue-on-error: true
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq tesseract-ocr
+        tesseract --version
+
     - name: Telegram Bot on Ubuntu
       timeout-minutes: 290  # Slightly less than job timeout to allow cleanup
       continue-on-error: true
