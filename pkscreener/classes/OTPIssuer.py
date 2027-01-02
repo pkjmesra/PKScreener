@@ -29,6 +29,7 @@ All side effects (reading/committing the metadata, publishing the PDF, issuing a
 passed in as callables, so the decision logic runs without a network or database.
 """
 from pkscreener.classes import OTPMetadata as meta
+from pkscreener.classes import OTPKeyRefresh
 
 REUSED, ISSUED, FREE_ISSUED, EXTENDED, FAILED = "reused", "issued", "free", "extended", "failed"
 
@@ -184,6 +185,12 @@ def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", bra
             keyring = (keyring_for or data_keyring_for_model)(model) if paid_key else {}
         except Exception:
             keyring = {}
+        # A paid PDF without its paid key or 90-day ring would open the account but not its history:
+        # refuse it, keep the previous PDF, and let the next run try again.
+        problem = OTPKeyRefresh.paid_keys_problem(model, base_key, paid_key, keyring)
+        if problem:
+            print(f"[OTP] Not publishing the PDF of user {userid}: {problem}. Retrying on the next run.")
+            return False
         created = False
         if keyring:
             try:
@@ -193,6 +200,14 @@ def default_deps(token, issue_free_otp, owner="pkjmesra", repo="PKScreener", bra
         if not created:
             created = PKPikey.createFile(str(userid), str(otp), str(userid), **kwargs)
         if not created:
+            return False
+        # Read the file back with its OTP before it is committed: only what was written may be published.
+        found_base, found_paid = PKPikey.readDataKeys(str(userid), str(otp))
+        found_ring = (PKPikey.readPaidKeyring(str(userid), str(otp)) if hasattr(PKPikey, "readPaidKeyring") else {}) or {}
+        reason = OTPKeyRefresh.verify_created(model, (base_key, paid_key, keyring), (found_base, found_paid, found_ring))
+        if reason:
+            PKPikey.removeSavedFile(str(userid))
+            print(f"[OTP] Not publishing the PDF of user {userid}: {reason}. Retrying on the next run.")
             return False
         path = PKPikey.savedFilePath(str(userid))
         res = SafeGitHubCommitter(token, owner).commit_large_binary_file(

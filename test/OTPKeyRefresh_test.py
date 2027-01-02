@@ -125,3 +125,45 @@ def test_pdf_is_current_compares_ring_exactly():
     assert refresh.pdf_is_current(PAID, exp, ("b", "p", dict(RING_NEW)))
     assert not refresh.pdf_is_current(PAID, exp, ("b", "p", {**RING_NEW, "2026-12-30": "old"}))
     assert not refresh.pdf_is_current(PAID, exp, ("b", "p", None))
+
+
+# --------------------------------------------------------------------------- publish guard (fail closed)
+def test_paid_pdf_without_paid_key_or_ring_is_refused():
+    assert refresh.paid_keys_problem(PAID, "b", None, RING_NEW) is not None
+    assert refresh.paid_keys_problem(PAID, "b", "p", {}) is not None
+    assert refresh.paid_keys_problem(PAID, "b", "p", None) is not None
+
+
+def test_paid_pdf_with_paid_key_and_ring_may_publish():
+    assert refresh.paid_keys_problem(PAID, "b", "p", RING_NEW) is None
+
+
+def test_free_pdf_is_never_blocked_by_the_paid_key_rule():
+    assert refresh.paid_keys_problem(FREE, "b", None, {}) is None
+    assert refresh.paid_keys_problem(FREE, None, None, None) is None
+
+
+def test_read_back_must_match_what_was_written():
+    written = ("b-0101", "p-0101", RING_NEW)
+    assert refresh.verify_created(PAID, written, ("b-0101", "p-0101", RING_NEW)) is None
+    # a PDF created without the key ring (older PKDevTools) must not be published as a paid PDF
+    assert refresh.verify_created(PAID, written, ("b-0101", "p-0101", {})) is not None
+    assert refresh.verify_created(PAID, written, ("b-0101", None, {})) is not None
+
+
+def test_free_read_back_only_checks_the_base_key():
+    assert refresh.verify_created(FREE, ("b-0101", None, {}), ("b-0101", None, {})) is None
+    assert refresh.verify_created(FREE, ("b-0101", None, {}), ("b-old", None, {})) is not None
+
+
+# --------------------------------------------------------------------------- skip reasons (visible, not silent)
+def test_every_skip_carries_a_reason():
+    doc = _doc("1", "2", "3")
+    users = [_row("1", otp="0"), _row("2"), _row("3")]
+    deps = _Deps({"2": ("b-0101", None, {})}, base="b-0101", paid=None, ring={})
+    deps_dict = {"expected_keys": lambda m: (None, None, {}),
+                 "read_keys": lambda uid, otp: None, "republish": lambda *a: True}
+    stats = refresh.refresh_stale_pdfs(doc, users, NOW, deps_dict)
+    assert set(stats["skipped"]) == {"1", "2", "3"}
+    assert set(stats["reasons"]) == {"1", "2", "3"}
+    assert all(stats["reasons"].values())
