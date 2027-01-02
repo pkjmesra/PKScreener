@@ -547,6 +547,7 @@ def test_final_window_has_no_banner_and_results_collapse_the_top_windows(monkeyp
     written = []
     monkeypatch.setattr("sys.stdout", type("W", (), {"write": lambda self, t: written.append(t) or len(t),
                                                          "flush": lambda self: None})())
+    ui.mode = "busy"                                       # the scan is over: no question is waiting
     ui.begin_final()
     assert sent == [("clear", "final"), ("phase", "command")] and written == []   # no banner in Final
     m = ui.metrics(180, 48)
