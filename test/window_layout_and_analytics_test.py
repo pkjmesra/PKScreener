@@ -112,12 +112,15 @@ def test_the_window_stays_open_until_the_next_prompt_then_closes():
     ui._answers.put("x"); t.join(2)
 
 
-def test_default_layout_gives_the_input_window_half_the_width_and_30_percent_height():
+def test_input_window_is_sized_to_its_question_within_half_the_width_and_40_percent_of_the_height():
+    from types import SimpleNamespace as NS
     ui = _ui(persist=False); ui.mode = "menu"
+    ui.menu = NS(title="Choose", items=[NS(key="1", label="Trend"), NS(key="2", label="Breakout")], buffer="", default=None)
     m = ui.metrics(200, 60)
-    assert m["cmd_w"] == 100
-    assert m["top_h"] == max(6, int(60 * 0.30)) or m["top_h"] >= 18      # a tall QR may raise, never lower, it
+    assert m["cmd_w"] < 100                              # just wide enough for the options, not half the screen
+    assert m["top_h"] <= int(60 * 0.40)
     ui.cmd_w_user = 70                                   # what the user last chose wins
+    ui._cmd_manual = True
     assert ui.metrics(200, 60)["cmd_w"] == 70
 
 
@@ -126,7 +129,7 @@ def test_the_command_window_is_wide_enough_for_every_menu_option():
     label = "An unusually long menu option label that must stay readable"
     ui.menu = SimpleNamespace(items=[SimpleNamespace(key="X", label=label)])
     assert ui.metrics(200, 50)["cmd_w"] >= len(label) + 8 + 4
-    ui.cmd_w_user = 35                                   # the user's setting overrides
+    ui.cmd_w_user, ui._cmd_manual = 35, True             # the user's setting overrides
     assert ui.metrics(200, 50)["cmd_w"] == 35
 
 

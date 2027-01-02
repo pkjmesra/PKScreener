@@ -1,5 +1,6 @@
 """rich renderables for the windows (command / banner+progress / logs-or-live / final results)."""
 import re
+import textwrap
 import time
 
 from rich.cells import cell_len
@@ -8,6 +9,69 @@ from rich.console import Console, ConsoleOptions, RenderResult
 from rich.text import Text
 
 from pkscreener.classes.tui.menu_model import MenuList, strip_ansi
+
+# ----------------------------------------------------------------- menu layout
+# The menu is laid out the same way in the renderer and in the app's sizing (which needs its row count).
+MENU_HINT = (" ↑↓ move  Enter select  type a key", " ←→ scroll sideways  PgUp/PgDn text")
+
+
+def menu_key_width(menu):
+    return max([len(i.key) for i in menu.items] + [1])
+
+
+def _label_width(width, keyw):
+    """Columns left for an option's label after the marker (" ▶ "), the key and its two-space gap."""
+    return max(1, width - (keyw + 5))
+
+
+def menu_title_lines(menu, width):
+    title = strip_ansi(getattr(menu, "title", "") or "").strip() or "Select an option"
+    return textwrap.wrap(title, max(1, width)) or [""]
+
+
+def menu_option_blocks(menu, width):
+    """Each option as the rows it takes at ``width``: its label wrapped, continuation rows indented under it."""
+    keyw = menu_key_width(menu)
+    room = _label_width(width, keyw)
+    return [textwrap.wrap(i.label, room, break_long_words=True, break_on_hyphens=False) or [""] for i in menu.items]
+
+
+def menu_hint_lines(width):
+    out = []
+    for hint in MENU_HINT:
+        out += textwrap.wrap(hint, max(1, width)) or [""]
+    return out
+
+
+def menu_rows_needed(menu, width):
+    """Rows the whole menu needs at ``width`` (title, every option wrapped, input line, hints), no borders."""
+    return (len(menu_title_lines(menu, width)) + sum(len(b) for b in menu_option_blocks(menu, width))
+            + 1 + len(menu_hint_lines(width)))
+
+
+def window_blocks(blocks, index, budget):
+    """(start, end) of the options to show, so the selected option is visible within ``budget`` rows."""
+    if budget <= 0 or not blocks:
+        return 0, len(blocks)
+    if all(len(b) == 1 for b in blocks):
+        return MenuList.window(len(blocks), index, budget)
+    start, end = index, index + 1
+    used = len(blocks[index])
+    if used > budget:
+        return index, index + 1
+    grown = True
+    while grown:
+        grown = False
+        if end < len(blocks) and used + len(blocks[end]) <= budget:
+            used += len(blocks[end])
+            end += 1
+            grown = True
+        if start > 0 and used + len(blocks[start - 1]) <= budget:
+            start -= 1
+            used += len(blocks[start])
+            grown = True
+    return start, end
+
 
 ACCENT = "bold cyan"
 SELECT_STYLE = "bold black on cyan"
@@ -172,31 +236,40 @@ class CommandView:
     # ------------------------------------------------------------------- menu
     def _menu_rows(self, menu: MenuList, transcript, width, height):
         st = self.ui.scroll["cmd"]
-        title = strip_ansi(menu.title).strip() or "Select an option"
-        keyw = max([len(i.key) for i in menu.items] + [1])
-        item_w = max([keyw + len(i.label) + 7 for i in menu.items] + [len(title)])
-        footer = 3                       # input line + two hint lines
-        list_want = min(len(menu.items), 12)
-        t_avail = max(0, min(len(transcript), height - list_want - footer - 2, int(height * 0.45)))
+        title_lines = menu_title_lines(menu, width)
+        keyw = menu_key_width(menu)
+        blocks = menu_option_blocks(menu, width)
+        total = sum(len(b) for b in blocks)
+        hints = menu_hint_lines(width)
+        footer = 1 + len(hints)          # the input line + its hint lines
+        list_want = min(total, 12)
+        t_avail = max(0, min(len(transcript), height - list_want - footer - len(title_lines) - 1, int(height * 0.45)))
         sep = 1 if t_avail else 0
-        list_h = max(1, height - t_avail - sep - 1 - footer)
+        list_h = max(1, height - t_avail - sep - len(title_lines) - footer)
         widest_box = []
         rows = self._transcript_rows(transcript, t_avail, width, widest_box)
         if t_avail:
             rows.append(Text("─" * width, style=DIM, no_wrap=True, overflow="crop"))
-        rows.append(_h(Text(title, style="bold yellow"), st.hscroll, width))
-        start, end = MenuList.window(len(menu.items), menu.index, list_h)
+        for line in title_lines:
+            rows.append(Text(line, style="bold yellow", no_wrap=True, overflow="crop"))
+        # a scrolled list gives up one row to its "▲ ▼ more" line, so the input line and hints always stay visible
+        scrolled = total > list_h
+        start, end = window_blocks(blocks, menu.index, list_h - 1 if scrolled else list_h)
         for i in range(start, end):
             it = menu.items[i]
             sel = i == menu.index
-            line = Text()
-            line.append(" ▶ " if sel else "   ", style=SELECT_STYLE if sel else "")
-            line.append(it.key.rjust(keyw), style=SELECT_STYLE if sel else "bold magenta")
-            line.append("  ", style=SELECT_STYLE if sel else "")
-            line.append(it.label, style=SELECT_STYLE if sel else ("bold white" if it.special else "white"))
-            if sel:
-                line.append(" " * max(0, st.hscroll + width - len(line.plain)), style=SELECT_STYLE)
-            rows.append(_h(line, st.hscroll, width))
+            for n, part in enumerate(blocks[i]):
+                line = Text()
+                line.append((" ▶ " if n == 0 else "   ") if sel else "   ", style=SELECT_STYLE if sel else "")
+                if n == 0:
+                    line.append(it.key.rjust(keyw), style=SELECT_STYLE if sel else "bold magenta")
+                else:
+                    line.append(" " * keyw)
+                line.append("  ", style=SELECT_STYLE if sel else "")
+                line.append(part, style=SELECT_STYLE if sel else ("bold white" if it.special else "white"))
+                if sel:
+                    line.append(" " * max(0, width - len(line.plain)), style=SELECT_STYLE)
+                rows.append(_h(line, 0, width))
         if len(menu.items) > end or start > 0:
             rows.append(Text(f"  ▲{start} ▼{len(menu.items) - end} more", style=DIM, no_wrap=True))
         while len(rows) < height - footer:
@@ -207,10 +280,10 @@ class CommandView:
         if not menu.buffer and menu.default:
             prompt.append(f"  (default {menu.default})", style=DIM)
         rows.append(_h(prompt, 0, width))
-        rows.append(_h(Text(" ↑↓ move  Enter select  type a key", style=DIM), 0, width))
-        rows.append(_h(Text(" ←→ scroll sideways  PgUp/PgDn text", style=DIM), 0, width))
-        st.max_width = max(widest_box + [item_w])
-        st.hscroll = min(st.hscroll, max(0, st.max_width - width))
+        for hint in hints:
+            rows.append(_h(Text(hint, style=DIM), 0, width))
+        st.max_width = max(widest_box + [0])
+        st.hscroll = min(st.hscroll, st.max_width)   # the options wrap: only the instruction text scrolls sideways
         return rows[:height], st.max_width
 
     # ------------------------------------------------------------------- text
@@ -319,6 +392,7 @@ class Overlay:
     def __init__(self, base, lines, x, y, style=None):
         self.base, self.lines, self.x, self.y = base, lines, x, y
         self.style = style or self.STYLE
+        self.box = None
 
     def __rich_console__(self, console, options):
         from rich.style import Style
@@ -332,6 +406,7 @@ class Overlay:
         bw = inner + 4
         x = max(0, min(self.x, width - bw))
         y = self.y if self.y + len(box) <= len(rows) else max(0, self.y - len(box) - 1)
+        self.box = (x, y, bw, len(box))     # where it was drawn: a click on it belongs to the tip
         style = Style.parse(self.style)
         for i, text in enumerate(box):
             r = y + i

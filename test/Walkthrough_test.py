@@ -242,3 +242,72 @@ def test_classic_quick_start_only_for_interactive_first_launch(tmp_path, monkeyp
         assert cli._classic_quick_start(argparse.Namespace(options="X:12:9:", answerdefault=None), environ={}) is False
         assert cli._classic_quick_start(args, environ={}) is True            # first launch: printed once
         assert cli._classic_quick_start(args, environ={}) is False           # ... and remembered
+
+
+def test_footer_names_the_keys_each_kind_of_tip_answers_to(tmp_path):
+    w = _walk(tmp_path)
+    w.on_prompt("menu_main")                      # a prompt tip: a click closes it, N does nothing
+    assert "N: next" not in _text(w) and "Click or Esc: close" in _text(w)
+    w2 = _walk(tmp_path / "t")
+    w2.current, w2._queue = "progress", []
+    assert W.FOOTER_TIMED in w2.tip()["lines"]
+
+
+def test_click_on_a_timed_tip_moves_on_then_closes_after_the_last(tmp_path):
+    w = _walk(tmp_path)
+    w.current, w._queue = "progress", ["side"]
+    assert w.is_moving()
+    w.click()
+    assert w.current == "side"                   # the queued tip comes next
+    w.click()
+    assert w.current is None                     # after the last one the tip closes
+
+
+def test_click_on_a_prompt_tip_dismisses_it_and_remembers_it(tmp_path):
+    w = _walk(tmp_path)
+    w.on_prompt("login_userid")
+    assert not w.is_moving() and w.current == "login_userid"
+    w.click()
+    assert w.current is None
+    assert "login_userid" in w.seen
+
+
+def test_dismiss_closes_a_result_tour_and_counts_it_as_read(tmp_path):
+    w = _walk(tmp_path)
+    w.current = "results_1"
+    w._pages = {"results_1": "x", "results_2": "y"}
+    w._order = ["results_1", "results_2"]
+    w.dismiss()
+    assert w.current is None and not w._pages
+    assert {w.key("results_1"), w.key("results_2")} <= w.seen
+
+
+def test_dismiss_leaves_unreached_timed_tips_unseen(tmp_path):
+    w = _walk(tmp_path)
+    w.current, w._queue = "progress", ["side", "live"]
+    w.dismiss()
+    assert w.current is None and w._queue == []
+    assert w.key("progress") in w.seen
+    assert w.key("side") not in w.seen and w.key("live") not in w.seen
+
+
+def test_dismiss_is_a_no_op_when_nothing_is_on_screen(tmp_path):
+    w = _walk(tmp_path)
+    w.current = None
+    w.dismiss()
+    w.click()
+    assert w.current is None
+
+
+def test_esc_and_n_are_handled_by_the_app_and_only_while_a_tip_is_up(tmp_path, monkeypatch):
+    from pkscreener.classes.tui.app import PKTui
+    monkeypatch.setattr(W.Walkthrough, "__init__", _walk_init(tmp_path))
+    ui = PKTui(use_threads=False, persist_layout=False)
+    ui.active = True
+    ui.walk.current, ui.walk._queue = "progress", ["side"]
+    ui.mode, ui.focus = "busy", "cmd"
+    ui.handle_key("CHAR:n")                      # N moves a running tip on
+    assert ui.walk.current == "side"
+    ui._walk_overlay = object()                  # a tip is on screen: Esc closes it
+    ui.handle_key("ESC")
+    assert ui.walk.current is None
