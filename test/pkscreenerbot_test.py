@@ -170,32 +170,35 @@ class TestHelperFunctions(unittest.TestCase):
         """Test market hours detection during trading hours"""
         import pkscreener.pkscreenerbot as bot
         
-        mock_date_utils.isTodayHoliday.return_value = (False, None)
-        
         # Test during trading hours (10:30 AM)
         mock_date_utils.currentDateTime.side_effect = [
             datetime(2026, 5, 6, 10, 30, 0),  # current time
             datetime(2026, 5, 6, 9, 15, 0),   # market start
             datetime(2026, 5, 6, 15, 30, 0),  # market close
         ]
-        
+
         bot.MarketHours.openHour = 9
         bot.MarketHours.openMinute = 15
         bot.MarketHours.closeHour = 15
         bot.MarketHours.closeMinute = 30
-        
-        # This should be True during trading hours
-        result = bot.isInMarketHours()
+
+        # This should be True during trading hours on a day NSE trades
+        with patch.object(bot, "isNseTradingDay", return_value=True):
+            result = bot.isInMarketHours()
         self.assertTrue(result)
-    
+
     @patch('pkscreener.pkscreenerbot.PKDateUtilities')
     def test_is_in_market_hours_holiday(self, mock_date_utils):
         """Test market hours detection on holiday"""
         import pkscreener.pkscreenerbot as bot
-        
-        mock_date_utils.isTodayHoliday.return_value = (True, "Test Holiday")
-        
-        result = bot.isInMarketHours()
+
+        mock_date_utils.currentDateTime.side_effect = [
+            datetime(2026, 5, 6, 10, 30, 0),  # current time
+            datetime(2026, 5, 6, 9, 15, 0),   # market start
+            datetime(2026, 5, 6, 15, 30, 0),  # market close
+        ]
+        with patch.object(bot, "isNseTradingDay", return_value=False):
+            result = bot.isInMarketHours()
         self.assertFalse(result)
     
     @patch('pkscreener.pkscreenerbot.run_workflow')
@@ -542,7 +545,7 @@ class TestIntradayMonitorButton(unittest.TestCase):
         with patch.object(bot, "alertSubscriptionsAvailable", return_value=available), \
              patch.object(bot, "DBManager", MagicMock()), \
              patch.object(bot.PKDateUtilities, "isTradingTime", return_value=trading), \
-             patch.object(bot.PKDateUtilities, "isTodayHoliday", return_value=(False, "")), \
+             patch.object(bot, "isNseTradingDay", return_value=True), \
              patch.object(bot.AlertSubs, "hasActiveSubscription", return_value=subscribed):
             return bot.canUseIntradayMonitor(user)
 
