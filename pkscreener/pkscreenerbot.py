@@ -606,19 +606,80 @@ def loadRegisteredUsers():
     PKLocalCache().registeredIDs.extend(userIDs)
 
 
+# NSE calendar (holidays and special weekend sessions), the same file PKBrokers' kite gate reads.
+NSE_CALENDAR_URL = "https://raw.githubusercontent.com/pkjmesra/PKScreener/main/.github/dependencies/nse-holidays.json"
+_NSE_CALENDAR_TTL_SECONDS = 3600  # a successful download is reused for an hour
+_NSE_CALENDAR_RETRY_SECONDS = 300  # after a failed download, wait five minutes before trying again
+_nseCalendarCache = {"data": None, "fetchedAt": 0.0, "failedAt": None}
+
+
+def _nseCalendar():
+    """nse-holidays.json as a dict, or None when it cannot be read. Cached, so callers may ask often."""
+    now = time()
+    cache = _nseCalendarCache
+    if cache["data"] is not None and now - cache["fetchedAt"] < _NSE_CALENDAR_TTL_SECONDS:
+        return cache["data"]
+    if cache["failedAt"] is not None and now - cache["failedAt"] < _NSE_CALENDAR_RETRY_SECONDS:
+        return None
+    try:
+        response = requests.get(NSE_CALENDAR_URL, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+    except Exception as e:
+        logger.debug(f"NSE calendar unavailable: {e}")
+        cache["failedAt"] = now
+        return None
+    cache.update(data=data, fetchedAt=now, failedAt=None)
+    return data
+
+
+def _nseCalendarEntry(day):
+    """Entry for ``day`` in nse-holidays.json: ``{}`` if not listed, ``None`` if the calendar is unreadable.
+    Every ``CM*`` list is searched (``CM`` and year lists such as ``CM2026``)."""
+    calendar = _nseCalendar()
+    if calendar is None:
+        return None
+    key = day.strftime("%d-%b-%Y")  # e.g. 26-Jan-2027
+    for listName, entries in calendar.items():
+        if not str(listName).startswith("CM") or not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("tradingDate") == key:
+                return entry
+    return {}
+
+
+def isNseTradingDay(now=None):
+    """Whether the NSE cash market trades on the IST date of ``now`` (defaults to the current time).
+
+    A weekday trades unless nse-holidays.json lists it as a holiday. A weekend day trades only when the
+    calendar lists it with a morning or evening session (NSE opens on a few weekends a year). If the calendar
+    cannot be read, weekdays trade and weekends do not.
+    """
+    if now is None:
+        now = PKDateUtilities.currentDateTime()
+    isWeekend = now.weekday() >= 5  # Saturday=5, Sunday=6
+    entry = _nseCalendarEntry(now.date())
+    if entry is None:
+        return not isWeekend
+    if entry:  # listed: a holiday, unless it carries a special session
+        return bool(entry.get("morning_session") or entry.get("evening_session"))
+    return not isWeekend
+
+
 def isInMarketHours():
     """
     Check if current time falls within NSE market trading hours.
-    
+
     Returns:
         bool: True if current time is between market open and close hours
-              and it's not a holiday, False otherwise
+              on a day NSE trades (see isNseTradingDay), False otherwise
     """
     now = PKDateUtilities.currentDateTime()
     marketStartTime = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().openHour, minute=MarketHours().openMinute)
     marketCloseTime = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().closeHour, minute=MarketHours().closeMinute)
-    # We are in between market open and close hours
-    return not PKDateUtilities.isTodayHoliday()[0] and now >= marketStartTime and now <= marketCloseTime
+    # We are in between market open and close hours; the calendar is read only inside that window
+    return now >= marketStartTime and now <= marketCloseTime and isNseTradingDay(now)
 
 
 def initializeIntradayTimer():
@@ -633,8 +694,8 @@ def initializeIntradayTimer():
     if not is_subscription_enabled:
         return
     try:
-        if (not PKDateUtilities.isTodayHoliday()[0]):
-            now = PKDateUtilities.currentDateTime()
+        now = PKDateUtilities.currentDateTime()
+        if isNseTradingDay(now):
             marketStartTime = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().openHour, minute=MarketHours().openMinute-1)
             marketCloseTime = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().closeHour, minute=MarketHours().closeMinute)
             marketOpenAnHourandHalfPrior = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().openHour-2, minute=MarketHours().openMinute+30)
@@ -990,7 +1051,7 @@ def launchIntradayMonitor():
     launchSubscriptionMonitor()
     filePath = os.path.join(Archiver.get_user_data_dir(), "monitor_outputs")
     result_outputs = ""
-    if (PKDateUtilities.isTradingTime() and not PKDateUtilities.isTodayHoliday()[0]) or ("PKDevTools_Default_Log_Level" in os.environ.keys() or sys.argv[0].endswith(".py")):
+    if (PKDateUtilities.isTradingTime() and isNseTradingDay()) or ("PKDevTools_Default_Log_Level" in os.environ.keys() or sys.argv[0].endswith(".py")):
         result_outputs = "Starting up the monitor for this hour. Please try again after 30-40 seconds."
     else:
         result_outputs = f"{PKDateUtilities.currentDateTime()}\nIntraday Monitor is available only during the NSE trading hours! Please try during the next trading session."
@@ -1786,7 +1847,7 @@ def scheduleEndOfDaySettlement():
     try:
         if not AlertSubs.isSubscriptionEnabled():
             return
-        if PKDateUtilities.isTodayHoliday()[0]:  # nothing to settle today; look again later (the bot may run for days)
+        if not isNseTradingDay():  # nothing to settle today; look again later (the bot may run for days)
             settle_timer = threading.Timer(6 * 3600, scheduleEndOfDaySettlement)
             settle_timer.daemon = True
             settle_timer.start()
@@ -1810,7 +1871,7 @@ def inSubscriptionWindow():
     now = PKDateUtilities.currentDateTime()
     opens = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().openHour, minute=MarketHours().openMinute) - timedelta(minutes=5)
     closes = PKDateUtilities.currentDateTime(simulate=True, hour=MarketHours().closeHour, minute=MarketHours().closeMinute)
-    return (not PKDateUtilities.isTodayHoliday()[0]) and opens <= now <= closes
+    return opens <= now <= closes and isNseTradingDay(now)
 
 
 def _spawnSubscriptionMonitor(options):
@@ -3070,7 +3131,7 @@ def canUseIntradayMonitor(user):
     if getattr(user, "username", None) == OWNER_USER:
         return True
     try:
-        if not (PKDateUtilities.isTradingTime() and not PKDateUtilities.isTodayHoliday()[0]):
+        if not (PKDateUtilities.isTradingTime() and isNseTradingDay()):
             return False
         return alertSubscriptionsAvailable(user) and AlertSubs.hasActiveSubscription(DBManager(), user.id)
     except Exception as e: # pragma: no cover
