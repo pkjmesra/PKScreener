@@ -45,6 +45,7 @@ from pkscreener.classes.tui.menu_model import (MenuList, is_confirm_prompt, pars
                                                parse_listed_items, parse_yes_no, strip_ansi)
 from rich.markup import escape
 from pkscreener.classes.tui import layout_prefs
+from pkscreener.classes.tui import panels
 from pkscreener.classes.tui import upiqr
 from pkscreener.classes.tui import userinfo
 from pkscreener.classes.tui import winconsole
@@ -161,6 +162,7 @@ class PKTui:
         self.background = background
         self.bg_rgb = theme.parse_background(background)
         self.tooltip = None             # {"key", "lines", "x", "y"} while the pointer rests on a scan code
+        self._walk_overlay = None       # the walkthrough tip as last drawn (click / Esc hit-testing)
         self._final_visible, self._final_hscroll = [], 0
         self.blink_until = 0.0
         self._blinker_alive = False
@@ -178,6 +180,7 @@ class PKTui:
         # is shown and another while results are on screen, so a size chosen for one never disturbs the other.
         self._top_h = {"scan": None, "results": None}
         self.cmd_w_user = None
+        self._cmd_manual = False        # the user dragged/grew the Command window while it asked for input
         self.walk = walkthrough.Walkthrough(persist=self.persist_layout)   # first-run tips (see walkthrough.py)
         self._prompt_kind = None
         self.walk.results_provider = lambda: self.final.snapshot()
@@ -1082,6 +1085,15 @@ class PKTui:
                 if self._mouse(key) != "hover":           # a plain pointer move redraws only if the tooltip changed
                     self.mark_dirty()
                 return
+            if key == "ESC" and self._walk_tip_on_screen():
+                self.walk.dismiss()              # Esc closes the walkthrough tip at any time
+                self.mark_dirty()
+                return
+            if key in ("CHAR:n", "CHAR:N") and self.walk.is_moving() and self.focus == "cmd" \
+                    and self.mode not in ("menu", "text", "keypress", "hold"):
+                self.walk.advance()              # N: next tip of a running scan or a result page
+                self.mark_dirty()
+                return
             if self.tooltip:
                 self._set_tooltip(None)
             self.walk.on_key()
@@ -1221,6 +1233,7 @@ class PKTui:
         if dw:
             if window == "cmd":
                 self.cmd_w_user = m["cmd_w"] + dw * step_w
+                self._cmd_manual = True
             elif window in ("main", "side"):
                 new_main = m["main_w"] + (dw if window == "main" else -dw) * step_w
                 self.main_frac = min(0.85, max(0.15, new_main / max(1, rest)))
@@ -1230,6 +1243,7 @@ class PKTui:
         if dh:
             delta = dh * step_h * (-1 if window == "final" else 1)
             self.top_h_user = m["top_h"] + delta
+            self._cmd_manual = True
         self._geom = None
         self.save_layout()
 
@@ -1288,6 +1302,9 @@ class PKTui:
             self._drag_to(x, y)
             return
         if b & 3 == 0:                                        # left press
+            if self._walk_tip_contains(x, y):
+                self.walk.click()                             # next tip, or closes after the last one
+                return
             if in_top and x in (m["cmd_w"] - 1, m["cmd_w"]):
                 self._drag = "v1"
             elif in_top and self.side_shown() and x in (m["cmd_w"] + m["main_w"] - 1, m["cmd_w"] + m["main_w"]):
@@ -1316,6 +1333,15 @@ class PKTui:
                 PKAnalyticsService().track_console_input(kind)
             except Exception:
                 pass
+
+    def _walk_tip_on_screen(self):
+        return self._walk_overlay is not None and self.walk.current is not None
+
+    def _walk_tip_contains(self, x, y):
+        if not self._walk_tip_on_screen() or self._walk_overlay.box is None:
+            return False
+        bx, by, bw, bh = self._walk_overlay.box
+        return bx <= x < bx + bw and by <= y < by + bh
 
     def _set_tooltip(self, tip):
         old = self.tooltip["key"] if self.tooltip else None
@@ -1381,6 +1407,7 @@ class PKTui:
         width = size.width if size else 160
         if self._drag == "v1":
             self.cmd_w_user = x
+            self._cmd_manual = True
         elif self._drag == "v2":
             rest = width - m["cmd_w"]
             self.main_frac = min(0.85, max(0.15, (x - m["cmd_w"]) / max(1, rest)))
@@ -1389,6 +1416,7 @@ class PKTui:
             self.cmd_w_user = self.cmd_w_user or m["cmd_w"]
         elif self._drag == "h":
             self.top_h_user = y - 3
+            self._cmd_manual = True
         self._geom = None
 
     def _hold_key(self, key):
@@ -1530,25 +1558,37 @@ class PKTui:
         runs; the user can override every boundary with the keyboard or the mouse.
         """
         body = height - 3 - 1                       # minus header and footer
-        top_h = self.top_h_user
-        if top_h is None and self.results_mode:
+        if self.mode not in ("menu", "text"):
+            self._cmd_manual = False                # the next question sizes the Command window again
+        auto = self.mode in ("menu", "text") and not self._cmd_manual and not self.results_mode
+        top_h = None if auto else self.top_h_user
+        if top_h is None and self.results_mode and not auto:
             # results get the screen: the banner window is just the banner (art, UPI id, NSE/BSE status,
             # version line) plus its two borders, never shorter than the QR code beside it
             top_h = (self.banner_rows or (10 if self.show_banner else 4)) + 2 + (2 if self.monitor_mode else 0)   # monitor: 2 progress lines
             if self.qr_fits() and body >= self.QR_MIN_BODY:
                 top_h = max(top_h, upiqr.size()[1] + 2)
-        if top_h is None:
+        cmd_w = self.cmd_w_user
+        if auto:
+            # Input window: just wide and tall enough for the question and its options, never more than half
+            # the width or 40% of the height. Options that do not fit the width wrap; a longer menu scrolls.
+            cmd_w = min(max(22, self._input_cols()), max(22, int(width * 0.50)))
+            cap = max(6, int(height * 0.40))
+            top_h = min(self._input_rows(cmd_w - 4), cap)
+            if self.qr_fits() and body >= self.QR_MIN_BODY:
+                top_h = max(top_h, min(upiqr.size()[1] + 2, cap))
+        elif top_h is None:
             top_h = max(6, int(height * 0.30))               # Input window (and its neighbours): 30% of the height
             if self.qr_fits() and body >= self.QR_MIN_BODY:
                 top_h = max(top_h, upiqr.size()[1] + 2)
         top_h = min(max(6, top_h), max(6, body - 6))
         final_h = body - top_h
-        cmd_w = self.cmd_w_user
-        if cmd_w is None:
-            if self.mode in ("busy", "hold"):
-                cmd_w = 30
-            else:                                           # wide enough for every menu option (border + padding = 4)
-                cmd_w = max(self._menu_cols() + 4, int(width * 0.50))   # Input window: half the width unless the user resized
+        if not auto:
+            if cmd_w is None:
+                if self.mode in ("busy", "hold"):
+                    cmd_w = 30
+                else:                                       # wide enough for every menu option, at most half the width
+                    cmd_w = max(self._menu_cols() + 4, int(width * 0.50))
         cmd_w = min(max(22, cmd_w), max(22, width - 44))
         rest = width - cmd_w
         if not self.side_shown():
@@ -1560,6 +1600,20 @@ class PKTui:
         main_w = rest if not self.side_shown() else min(max(20, main_w), rest - 20)
         return {"top_h": top_h, "final_h": final_h, "cmd_w": cmd_w, "main_w": main_w, "side_w": rest - main_w,
                 "final_cols": max(20, width - 4), "final_rows": max(5, final_h - 2)}
+
+    def _input_cols(self):
+        """Outer width the Command window needs for the question on screen (the menu's longest option, or the prompt)."""
+        if self.mode == "menu" and self.menu is not None:
+            title = len(strip_ansi(getattr(self.menu, "title", "") or "").strip())
+            return max(self._menu_cols() + 4, title + 4)       # the hint lines wrap, so they do not set the width
+        prompt = len(strip_ansi(self.text.prompt).strip()) if self.text is not None else 0
+        return prompt + 4
+
+    def _input_rows(self, inner_w):
+        """Rows (border included) the Command window needs to show the whole question at ``inner_w`` columns."""
+        if self.mode == "menu" and self.menu is not None:
+            return panels.menu_rows_needed(self.menu, inner_w) + 2
+        return 7                                           # prompt, input line, hints, and a line of the text above
 
     def _menu_cols(self):
         """Columns the option list of the menu on screen needs (0 when there is none)."""
@@ -1599,6 +1653,7 @@ class PKTui:
 
     def render(self):
         root = self._render_root()
+        self._walk_overlay = None
         if self.tooltip and not self.show_help:
             root = Overlay(root, self.tooltip["lines"], self.tooltip["x"], self.tooltip["y"])
         elif not self.show_help and not self.monitor_mode and self._geom:
@@ -1609,6 +1664,7 @@ class PKTui:
                 x = m["cmd_w"] + 2 if where == "main" else 2
                 y = m["top_h"] + 5 if where == "final" else 5
                 root = Overlay(root, tip["lines"], x, y, style=walkthrough_style)
+                self._walk_overlay = root
         return theme.Themed(root, self.bg_rgb)
 
     def _render_root(self):

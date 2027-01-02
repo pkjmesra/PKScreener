@@ -477,6 +477,7 @@ def test_mouse_and_modified_arrow_decoding():
 def test_command_window_is_narrow_while_scanning_and_wide_for_prompts():
     ui = _ui()
     ui.mode = "busy"; busy = ui.metrics(180, 48)["cmd_w"]
+    ui.menu = MenuList([MenuItem(key="1", label="Scanners for every index, with all of the scan types")], title="Pick")
     ui.mode = "menu"; menu = ui.metrics(180, 48)["cmd_w"]
     assert busy < menu
     m = ui.metrics(180, 48)

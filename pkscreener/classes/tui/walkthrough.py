@@ -30,8 +30,11 @@ WIDE = 58                                      # result pages carry more text
 DRAW_AT = {"cmd": "main", "main": "final", "side": "final", "final": "cmd"}
 POINTER = {"cmd": "◀ Command window", "main": "▲ Progress window", "side": "▲ Debug / Live window",
            "final": "▼ Final Results window"}
-FOOTER = "F5, then T: turn tips off / on"
-FOOTER_PAGES = "Auto-advances · N: next (while running) · F5, then T: tips off"
+FOOTER = "Click or Esc: close · F5, then T: tips off"
+FOOTER_TIMED = "Click or N: next · Esc: close · F5, then T: tips off"
+FOOTER_PAGES = "Auto-advances · Click or N: next · Esc: close · F5, then T: tips off"
+TIMED = ("progress", "side", "live")     # shown while a scan runs: a click or N moves them on
+PAGED = ("final",)                        # result tips: clicked / N / auto-advance through them
 
 # base step names (the persisted *seen* keys start with one of these)
 ORDER = ("tos", "login_userid", "login_otp", "menu_main", "menu_index", "menu_scan", "input", "progress", "side",
@@ -424,9 +427,37 @@ class Walkthrough:
             self._next_queued()
 
     def advance(self):
-        """N: next tip (result pages and timed tips)."""
+        """N or a click on a timed/result tip: next tip; after the last one the tip closes."""
         if self.current is not None and (self.current in ("progress", "side", "live", "final") or self._in_pages()):
             self._finish_current()
+
+    def is_moving(self):
+        """True for a tip the user moves on with a click or N (timed while running, or a result page)."""
+        return self.current is not None and (self.current in TIMED + PAGED or self._in_pages())
+
+    def click(self):
+        """Mouse click on the tip: a moving tip goes to the next one (closing after the last); a prompt tip closes."""
+        if self.is_moving():
+            self.advance()
+        else:
+            self.dismiss()
+
+    def dismiss(self):
+        """Close the tip on screen at any time. The current tip counts as explained. A result tour that is closed
+        counts as read as a whole; the timed tips of a scan that were not reached stay unseen and come back the
+        next time their moment comes. A waiting prompt tip is released."""
+        if self.current is None:
+            return
+        step = self.current
+        inTour = step == "final" or step.startswith("results_")
+        self._done(step)                        # marks the current tip seen, clears it and saves
+        self._queue = []
+        if inTour:
+            for s in list(self._order) + list(self._pages):
+                self.seen.add(self.key(s))
+            self._pages, self._order = {}, []
+            self._save()
+        self._release_deferred()
 
     # --------------------------------------------------------------- display
     def _finish_current(self):
@@ -483,5 +514,11 @@ class Walkthrough:
         for i, para in enumerate(paras):
             body += wrap_tooltip(para, width)
         paged = step == "final" or step.startswith("results_")
-        lines = [POINTER[found["target"]], found["title"], ""] + body + ["", FOOTER_PAGES if paged else FOOTER]
+        if paged:
+            footer = FOOTER_PAGES
+        elif step in TIMED:
+            footer = FOOTER_TIMED
+        else:
+            footer = FOOTER
+        lines = [POINTER[found["target"]], found["title"], ""] + body + ["", footer]
         return {"draw_at": DRAW_AT[found["target"]], "lines": lines, "step": step}
