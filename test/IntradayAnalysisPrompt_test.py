@@ -145,4 +145,45 @@ def test_status_line_detection_is_specific():
     assert is_status_line("\x1b[91m  [+] You chose: X\x1b[0m")
     assert not is_status_line("  1 > All scans")
     assert not is_status_line("  [+] Select option: ")
-    assert is_status_line("  [+] 1.Trend", in_notes=True) and not is_status_line("  [+] 1.Trend")
+    assert is_status_line("  [+] 1.Trend", in_notes=True) and is_status_line("  [+] 1.Trend")  # [+] progress
+
+
+def test_only_menus_questions_and_prompts_stay_in_the_command_window():
+    """Every other [+] line is progress: the Command window keeps what the user must read to answer."""
+    from pkscreener.classes.tui.ansi_buffer import AnsiBuffer
+    from pkscreener.classes.tui.router import OutputRouter, is_input_line
+    progress = [
+        "  [+] Getting Stock Codes From NASDAQ... ",
+        "  [+] Stock shuffling is active.",
+        "  [+] Logs will be written to:",
+        "  [+] Terminating Script, Please wait...",
+        "  [+] Starting download.. Press Ctrl+C to stop!",
+        "  [+] You chose: Scanners > Nifty 50",
+        "  [+] Found 12 Stocks in 4.2 sec",
+    ]
+    inputs = [
+        "  1 > All scans",
+        "  [+] Select option: ",
+        "  [+] Would you like to sort the results?",
+        "  [+] Press :",
+        "  [+] Please enter a valid numeric option & Try Again!",
+        "  [+] Enter no. of days/candles in the past as starting candle",
+        "  [+] Clean up local user generated reports as well? [Default: N]",
+    ]
+    for line in progress:
+        assert not is_input_line(line), line
+    for line in inputs:
+        assert is_input_line(line), line
+    bufs = {n: AnsiBuffer() for n in ("cmd", "main", "final", "jit", "logs")}
+    OutputRouter(bufs).write("\n".join(progress + inputs) + "\n")
+    cmd = [l for l in bufs["cmd"].snapshot() if l]
+    main = [l for l in bufs["main"].snapshot() if l]
+    assert len(cmd) == len(inputs) and len(main) == len(progress)
+
+
+def test_arrow_lines_are_progress_unless_they_ask_for_input():
+    from pkscreener.classes.tui.router import is_status_line
+    assert is_status_line("  => Done! Fetched 4120 stock codes.")
+    assert is_status_line("  => Failed! Could not fetch stock codes from NASDAQ!")
+    assert is_status_line("  [+] P_1_1 => Running P_1_1")
+    assert not is_status_line("  Select option => ")

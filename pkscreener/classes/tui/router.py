@@ -33,14 +33,37 @@ _STATUS = re.compile(
     r"Downloaded\b|Using Period|Adding \d+ stocks|Starting (?:Stock Screening|download)|"
     r"Automatically Using|Time taken|Total time"
     r")", re.I)
+_DONE = re.compile(r"^\s*\[\+\].*\bCompleted\b", re.I)
 _NOTE_ITEM = re.compile(r"^\s*(?:\[\+\]\s*)?\d+\.\s*\S")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
+# The Command window keeps only what the user must act on: menu rows, questions, prompts, and the
+# validation message for a bad answer. Every other "[+]" line is progress (the Banner & Progress window).
+_PROGRESS_MARK = re.compile(r"^\s*\[\+\]")
+_MENU_ROW = re.compile(r"^\s*(?:\[\+\]\s*)?[A-Za-z0-9]{1,3}\s*(?:>|\)|\.\s)\s*\S")
+_INPUT_CUE = re.compile(
+    r"select option|\benter\b|\bpress\b(?!\s+ctrl\+c)|\(y/n\)|\[y/n\]|\by/n\b|yes/no|would you like|do you want|"
+    r"\bcontinue\b|\?|please enter|try again|valid (?:numeric )?option|\bdefault\b|»",
+    re.I)
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def is_input_line(line):
+    """True for a line the user must read to answer: a menu row, a question, a prompt or an input hint."""
+    plain = _ANSI.sub("", line)
+    return bool(_MENU_ROW.match(plain) or _INPUT_CUE.search(plain))
+
 
 def is_status_line(line, in_notes=False):
-    """True for a line of progress/status text (not an input aid)."""
+    """True for a line that belongs in the Banner & Progress window rather than the Command window."""
     plain = _ANSI.sub("", line)
-    return bool(_STATUS.match(plain) or (in_notes and _NOTE_ITEM.match(plain)))
+    if _DONE.match(plain):
+        return True                     # "[+] Screening Completed..." - its "Press <Enter>" has its own prompt line
+    if is_input_line(plain):
+        return False
+    if _STATUS.match(plain) or (in_notes and _NOTE_ITEM.match(plain)) or "=>" in plain:
+        return True                     # "=>" lines are progress too: "=> Done!", "P_1_... => Running"
+    return bool(_PROGRESS_MARK.match(plain))
 
 
 def marker(kind, value=""):
