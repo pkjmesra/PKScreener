@@ -180,7 +180,8 @@ class PKTui:
         # is shown and another while results are on screen, so a size chosen for one never disturbs the other.
         self._top_h = {"scan": None, "results": None}
         self.cmd_w_user = None
-        self._cmd_manual = False        # the user dragged/grew the Command window while it asked for input
+        self._cmd_manual = False        # the user dragged/grew a window since the screen last changed
+        self._sized_mode = None         # the mode the window sizes were last worked out for
         self.walk = walkthrough.Walkthrough(persist=self.persist_layout)   # first-run tips (see walkthrough.py)
         self._prompt_kind = None
         self.walk.results_provider = lambda: self.final.snapshot()
@@ -1558,9 +1559,10 @@ class PKTui:
         runs; the user can override every boundary with the keyboard or the mouse.
         """
         body = height - 3 - 1                       # minus header and footer
-        if self.mode not in ("menu", "text"):
-            self._cmd_manual = False                # the next question sizes the Command window again
-        auto = self.mode in ("menu", "text") and not self._cmd_manual and not self.results_mode
+        if self.mode != self._sized_mode:           # a new screen (question, scan, results) sizes the windows again
+            self._cmd_manual = False
+            self._sized_mode = self.mode
+        auto = self.mode in ("menu", "text") and not self._cmd_manual   # a question after the results too
         top_h = None if auto else self.top_h_user
         if top_h is None and self.results_mode and not auto:
             # results get the screen: the banner window is just the banner (art, UPI id, NSE/BSE status,
@@ -1569,7 +1571,11 @@ class PKTui:
             if self.qr_fits() and body >= self.QR_MIN_BODY:
                 top_h = max(top_h, upiqr.size()[1] + 2)
         cmd_w = self.cmd_w_user
-        if auto:
+        if self.focus == "cmd" and self.mode == "menu" and self.menu is not None and not self._cmd_manual:
+            # Focused Command window on a menu: it grows to show every option in full (no wrapping, no cap)
+            cmd_w = max(22, self._input_cols())
+            top_h = self._input_rows(cmd_w - 4)
+        elif auto:
             # Input window: just wide and tall enough for the question and its options, never more than half
             # the width or 40% of the height. Options that do not fit the width wrap; a longer menu scrolls.
             cmd_w = min(max(22, self._input_cols()), max(22, int(width * 0.50)))
@@ -1582,6 +1588,8 @@ class PKTui:
             if self.qr_fits() and body >= self.QR_MIN_BODY:
                 top_h = max(top_h, upiqr.size()[1] + 2)
         top_h = min(max(6, top_h), max(6, body - 6))
+        if self.focus == "final" and not self._cmd_manual:
+            top_h = 4                                       # Final focused: Command/Input shrinks to two lines of text
         final_h = body - top_h
         if not auto:
             if cmd_w is None:
