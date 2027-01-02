@@ -23,13 +23,24 @@ def fresh(monkeypatch):
     monkeypatch.delenv("RUNNER", raising=False)
 
 
-def test_render_has_logo_and_keeps_the_upi_id_visible():
+@pytest.fixture
+def banner_on(monkeypatch):
+    """The banner is off unless ``showBanner`` is on; these tests are about the banner itself."""
+    monkeypatch.setattr(splash, "_bannerEnabled", lambda: True)
+
+
+def test_render_has_logo_and_keeps_the_upi_id_visible(banner_on):
     text = splash.render("1.2.3", ansi=False)
     assert "\x1b" not in text and "PKScreener@APL" in text and "v1.2.3" in text and "\u2588" in text
     assert "\x1b[" in splash.render("", ansi=True)
 
 
-def test_shown_once_on_an_interactive_terminal():
+def test_banner_hidden_by_default_renders_nothing(monkeypatch):
+    monkeypatch.setattr(splash, "_bannerEnabled", lambda: False)
+    assert splash.render("1.2.3", ansi=True) == ""
+
+
+def test_shown_once_on_an_interactive_terminal(banner_on):
     out = Tty()
     assert splash.show("9", stream=out, environ={}) is True
     assert "PKScreener@APL" in out.getvalue()

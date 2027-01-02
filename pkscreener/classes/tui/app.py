@@ -244,7 +244,7 @@ class PKTui:
     def can_show_side(self):
         """The Debug/Live window can be opened only while the app is busy (a scan or load is running, or its
         results are being printed); at a prompt there is nothing to watch, so it stays hidden."""
-        return self.mode == "busy" or not self.monitor_mode
+        return self.mode == "busy"
 
     def set_side_visible(self, visible):
         """Show/hide the Debug/Live window. Opening it is refused at a prompt; the choice is per session

@@ -389,6 +389,13 @@ Test guidelines: keep only tests that assert a feature's behaviour; mock every n
 takes more than 2-3 seconds is discarded or rewritten with mocks, so the whole suite runs in a couple of minutes.
 Tests that need the native TA-Lib library are skipped (not failed) on machines where it is not installed.
 
+Scan-output regression tests (offline, synthetic data, no network or database):
+
+- `test/MenuScanOutputs_test.py` runs every X sub-menu scan (options 11-49) through `performValidityCheckForExecuteOptions` and checks the pass/no-match result against a snapshot.
+- `test/PipedStageOutputs_test.py` runs 11 daily stages used by the predefined piped scanners (P:1 / P:5) through the real `StockScreener.screenStocks` path and checks that the designed series still matches.
+
+These do not yet cover the P:1/P:5 chains as a whole: 23 stages have no synthetic series that matches, stages 29 and 40 need extra inputs, and intraday and index-list stages are not covered.
+
 ## How to use on your own local Windows/Linux/Macbook laptop?
 
 # Using docker, running within docker container
