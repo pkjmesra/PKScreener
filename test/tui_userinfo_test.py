@@ -889,7 +889,8 @@ def test_classic_clear_screen_prints_no_banner_unless_enabled(monkeypatch):
     monkeypatch.setattr(PKConsoleTools, "_clearTerminal", staticmethod(lambda: None))
     monkeypatch.setattr(PKConsoleTools, "_setTerminalColors", staticmethod(lambda: None))
     monkeypatch.setattr("pkscreener.classes.ConsoleUtility.marketStatus", lambda *a, **k: "STATUS")
-    monkeypatch.setattr("pkscreener.classes.ConsoleUtility.getArtText", lambda *a, **k: "ART")
+    # getArtText is imported inside the function, so patch it where it is defined
+    monkeypatch.setattr("pkscreener.classes.ArtTexts.getArtText", lambda *a, **k: "ART")
     for env in ("timeit", "RUNNER"):
         monkeypatch.delenv(env, raising=False)
     monkeypatch.delenv("PKDevTools_Default_Log_Level", raising=False)
