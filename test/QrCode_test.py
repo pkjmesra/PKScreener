@@ -68,3 +68,21 @@ def test_rendered_modules_match_the_matrix_with_a_light_quiet_zone():
         assert shown[y][:len(row)] == row
     q = upiqr.QUIET
     assert q >= 2 and not any(any(r) for r in shown[:q])           # white margin above the code
+
+
+def test_committed_png_decodes_to_the_full_payment_uri():
+    """The permanent image the bot sends must be the embedded code, not a stale or re-drawn one."""
+    from PIL import Image
+    img = Image.open(upiqr.PNG_PATH).convert("L")
+    scale = img.size[0] // (upiqr.MODULES + 8)
+    assert img.size[0] == img.size[1] == (upiqr.MODULES + 8) * scale
+    grid = []
+    for r in range(upiqr.MODULES):
+        row = []
+        for c in range(upiqr.MODULES):
+            x = (c + 4) * scale + scale // 2
+            y = (r + 4) * scale + scale // 2
+            row.append(img.getpixel((x, y)) < 128)
+        grid.append(row)
+    assert grid == upiqr.matrix()
+    assert qr_decoder.decode(grid)[2] == upiqr.UPI_URI

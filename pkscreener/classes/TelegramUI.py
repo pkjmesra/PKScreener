@@ -39,6 +39,7 @@ KIND_ICON = {
     "premium": "💎",
 }
 DONATE_UPI_URL = "https://tinyurl.com/v7h3t233"
+UPI_ID_TEXT = "PKScreener@APL"
 DISCLAIMER_URL = "https://pkjmesra.github.io/PKScreener/Disclaimer.txt"
 TOS_URL = "https://pkjmesra.github.io/PKScreener/tos.txt"
 
@@ -146,18 +147,17 @@ def welcome_card(
     ver = f" v{version}" if version else ""
     head_lines = []
     if piped_only:
-        head_lines.append("🔗 Piped scanners are available using /P . Click /P to begin.")
-        head_lines.append("Or pick any other scanner from the buttons below.")
+        head_lines.append("🔗 Piped scanners: tap /P. Or pick any scanner below.")
     else:
         head_lines.append(f"👋 Welcome <b>{esc(first_name)}</b>!")
-        head_lines.append("🧭 Pick a scanner from the buttons below, or send a command:")
+        head_lines.append("🧭 Tap a scanner below, or type a command.")
     head_lines.append("")
     if free_scan_html:
         head_lines.append(free_scan_html)
         head_lines.append("")
     head_lines.append(command_line("/otp", "login OTP for the desktop console", "🔐"))
     if subscription_enabled:
-        head_lines.append(command_line("/check UPI_UTR_HERE", "share your UPI transaction reference after paying", "💳"))
+        head_lines.append(command_line("/pay", "pay via UPI and enable your subscription", "💳"))
     items = [command_line(cmd, label) for cmd, label in commands]
     footer = _assemble([
         "📜 By using this, you agreed to the "
@@ -185,7 +185,7 @@ def help_card(commands: Sequence[Tuple[str, str]], subscription_enabled: bool = 
         command_line("/otp", "login OTP for the desktop console", "🔐"),
     ]
     if subscription_enabled:
-        lines.append(command_line("/check UPI_UTR_HERE", "share your UPI transaction reference after paying", "💳"))
+        lines.append(command_line("/pay", "pay via UPI and enable your subscription", "💳"))
     return card("PKScreener help", icon="🆘", lines=lines, items=[command_line(c, l) for c, l in commands],
                 footer="🔄 We recommend you start with /start")
 
@@ -266,21 +266,50 @@ def utr_found_card(transaction: dict, note: str = "") -> str:
     return card("Payment found", icon="✅", lines=lines, footer="🙏 Thank you for trusting PKScreener!")
 
 
-_UTR_HELP = [
-    "ℹ️ A UPI transaction reference (UTR) is a 12-digit alphanumeric/numeric code that uniquely identifies your transaction.",
-    "📱 Find it in your UPI app's history — in Google Pay open <i>History</i>; in Paytm tap <i>View Details</i>.",
-    "✉️ Still stuck? Message @ItsOnlyPK with the transaction details or a screenshot to enable your subscription.",
-]
+def payment_card() -> str:
+    """/pay: the permanent UPI QR code is sent as a photo with this caption."""
+    return card("Pay with UPI", icon="💳",
+                lines=[kv("🆔", "UPI ID", UPI_ID_TEXT, code=True),
+                       "Scan the code above with any UPI app, then tap <b>I've paid</b>."])
+
+
+def payment_proof_card() -> str:
+    """Asked after 'I've paid' (or /check with no number): a screenshot or the UTR typed out."""
+    return card("Confirm your payment", icon="🧾",
+                lines=["Send a screenshot of the payment, or type the 12-digit UTR."],
+                footer="⏳ Waiting for up to 15 minutes")
+
+
+def payment_received_card() -> str:
+    """The UTR is confirmed; the writer credits it on its next run (a few minutes) and confirms in a message."""
+    return card("Payment received", icon="✅",
+                lines=["Your subscription is being activated. You will get a confirmation here in a few minutes."])
+
+
+def payment_already_credited_card() -> str:
+    return card("Already credited", icon="ℹ️",
+                lines=["This payment is already credited to your account. Nothing was charged twice."])
+
+
+def payment_reused_card() -> str:
+    """Shown when the UTR belongs to another account. Nothing is credited; the owner is alerted."""
+    return card("Payment already used", icon="⚠️",
+                lines=["This payment has already been used on another PKScreener account, so it was <b>not</b> credited.",
+                       "Each payment works only once. If this is a mistake, contact @ItsOnlyPK."])
+
+
+def payment_setup_card() -> str:
+    return status_card("warning", "Payments are being set up",
+                       "Please try again in a few minutes.")
 
 
 def utr_not_found_card() -> str:
-    return card("Transaction not found", icon="🔎",
-                lines=["We could not find a transaction for that UTR.", ""] + _UTR_HELP)
+    return card("No payment found yet", icon="🔎",
+                lines=["No payment matches that UTR yet. Wait a minute and try again."])
 
 
 def utr_usage_card() -> str:
-    return card("UTR missing", icon="💳",
-                lines=["Include your UTR with the command, like this:", "<code>/check UTR_HERE</code>", ""] + _UTR_HELP)
+    return payment_proof_card()
 
 
 def no_results_card(scan_hierarchy) -> str:

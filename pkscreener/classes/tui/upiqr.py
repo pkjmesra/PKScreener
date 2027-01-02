@@ -11,6 +11,8 @@ and PayTM reject a QR that has only ``pa``. The rendered code is drawn with fixe
 must never "improve": a half block whose two modules are both black or both white looks like unreadable text to a contrast
 check, and recolouring it would corrupt the code.
 """
+import os
+
 from rich.style import Style
 from rich.text import Text
 
@@ -66,6 +68,27 @@ def padded_matrix(quiet=QUIET):
     out += [[False] * quiet + row + [False] * quiet for row in matrix()]
     out += [[False] * side for _ in range(quiet)]
     return out
+
+
+PNG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                        "resources", "UPI_PKScreener_APL_QR.png")
+
+
+def save_png(path=PNG_PATH, scale=12, quiet=4):
+    """Render the embedded matrix to the permanent PNG the Telegram bot sends (``resources/``).
+
+    Development helper: the bot only reads the committed file. Pillow is imported here, not at module load.
+    """
+    from PIL import Image
+    grid = padded_matrix(quiet)
+    side = len(grid) * scale
+    img = Image.new("L", (side, side), 255)
+    for r, row in enumerate(grid):
+        for c, dark in enumerate(row):
+            if dark:
+                img.paste(0, (c * scale, r * scale, (c + 1) * scale, (r + 1) * scale))
+    img.save(path, optimize=True)
+    return path
 
 
 def size(quiet=QUIET):

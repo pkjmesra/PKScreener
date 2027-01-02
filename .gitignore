@@ -14,31 +14,31 @@ DeleteThis
 Cookies
 *.h5
 *model*.pkl
-*.env
+*.env*
 *.dev
 *.pyc
 pkscreener/__pycache__
 pkscreener/classes/__pycache__
 *.egg-*/*
-*.json
 *.html
 .coverage.*
 .coverage
 *.exe
 *.bin
 *.run
-*.sqlite
-*.sh
+# *.sqlite
+# *.sh
 *.bat
-*.png
+# *.png
 !screenshots/splash.png
+!screenshots/*Logo*.png
 *.jpg
+!screenshots/*/*Logo*.jpg
 *.pdf
 results/*_cookies.pkl
 results/*_html.pkl
 results/*DB.pkl
 results/*.pkl.lck
-results/*.csv
 *.whl
 results
 *ta-lib*
@@ -50,8 +50,9 @@ results
 *_plan.md
 *.sql
 *.ini
-*.txt
 !pkscreener.ini
+!results/Data/*.ini
+*.txt
 !requirements.txt
 !Disclaimer.txt
 !tos.txt
@@ -59,3 +60,7 @@ results
 !scans/
 !scans/index.html
 !scans/logo.png
+*.csv
+results/Indices/*.csv
+*.json
+!results/Data/*.json

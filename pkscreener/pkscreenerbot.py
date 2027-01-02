@@ -48,6 +48,7 @@ import json
 import logging
 import re
 import sys
+import tempfile
 import threading
 import traceback
 from datetime import datetime, time as dt_time
@@ -296,6 +297,7 @@ from pkscreener.classes import TelegramUI
 from pkscreener.classes import AdminPanel
 from pkscreener.classes.AlertLog import AlertLog
 import pkscreener.classes.ConfigManager as ConfigManager
+from pkscreener.classes.bot import PaymentProof
 from pkscreener.classes.PKAnalytics import PKAnalyticsService, AnalyticsCategory, AnalyticsAction, AnalyticsLabel
 from PKDevTools.classes.FunctionTimeouts import ping
 from PKDevTools.classes.log import default_logger
@@ -781,16 +783,77 @@ def refreshConsoleAccess(userid):
     threading.Thread(target=updateSubscription, args=(userid, 0, "update"), daemon=True).start()
 
 
+def _checkUtr(user, utr):
+    """
+    Match one UTR against the payment emails and record this user's claim on it.
+
+    The bot never credits here: the writer job credits each UTR exactly once (PKBrokers payment_ledger), and
+    reports every reuse. Shared by /check, a typed UTR and a payment screenshot, so all three behave the same.
+    Returns (card_html, matched).
+    """
+    sendAnalytics(f"check_{utr}", user.id)
+    matchedTran = PKGmailReader.matchUTR(utr=utr)
+    if matchedTran is None:
+        return TelegramUI.utr_not_found_card(), False
+    try:
+        amount = int(float(matchedTran.get("amountPaid")))
+        if amount <= 0:
+            raise ValueError(f"amount {amount} is not creditable")
+    except Exception as e:
+        logger.error(e)
+        return TelegramUI.status_card("error", "We could not read the amount", "Please reach out to @ItsOnlyPK with this UTR."), True
+    try:
+        conn = DBManager().connection()
+        outcome, firstUserId = PaymentProof.recordClaim(conn, utr, user.id, amount, datetime.now(pytz.utc).isoformat())
+    except Exception as e:
+        logger.error(e)
+        outcome, firstUserId = PaymentProof.UNAVAILABLE, None
+    if outcome == PaymentProof.NEW:
+        return TelegramUI.payment_received_card(), True
+    if outcome == PaymentProof.DUPLICATE:
+        return TelegramUI.payment_already_credited_card(), True
+    if outcome == PaymentProof.TAKEN:
+        _alertPaymentReuse(user.id, firstUserId, utr)
+        return TelegramUI.payment_reused_card(), True
+    return TelegramUI.payment_setup_card(), False
+
+
+def _alertPaymentReuse(userId, firstUserId, utr):
+    """Tell the owner, and the account that first used this payment, that a reuse was blocked. Never raises."""
+    try:
+        from PKDevTools.classes import Telegram as PKTelegram
+        ownerId = PKEnvironment().chat_idADMIN
+        PKTelegram.send_message(
+            f"🚨 Payment reuse blocked. UTR {utr}: claimed by {userId}, already used by {firstUserId}.", userID=ownerId)
+        if firstUserId is not None:
+            PKTelegram.send_message(
+                f"⚠️ Someone tried to use your payment (UTR ending {str(utr)[-4:]}) on another account. "
+                "It was blocked; your credit is not affected.", userID=firstUserId)
+    except Exception as e:
+        logger.error(f"Could not send the payment reuse alert: {e}")
+
+
+def _checkCandidates(user, candidates):
+    """Check the UTR candidates in order; stop at the first match. Returns (card_html, matched)."""
+    firstCard = None
+    for utr in candidates:
+        card, matched = _checkUtr(user, utr)
+        if matched:
+            return card, True
+        if firstCard is None:
+            firstCard = card
+    return firstCard, False
+
+
 def matchUTR(update: Update, context: CallbackContext) -> str:
     """
-    Handle /check command to verify UPI transaction reference number.
-    
-    Validates UTR number and enables subscription if transaction is found.
-    
+    Handle /check: with a UTR, match it and enable the subscription; without one, ask for the
+    payment screenshot or UTR (the same prompt the Pay button gives).
+
     Args:
         update: Telegram update object
         context: Callback context
-        
+
     Returns:
         str: START_ROUTES conversation state
     """
@@ -828,25 +891,107 @@ def matchUTR(update: Update, context: CallbackContext) -> str:
         except:
             pass
             return start(update,context)
-        if len(args) > 0: # UTR
-            sendAnalytics(f"check_{args[0]}",user.id)
-            matchedTran = PKGmailReader.matchUTR(utr=args[0])
-            if matchedTran is not None:
-                updatedResults = TelegramUI.utr_found_card(matchedTran if isinstance(matchedTran, dict) else {"Transaction": matchedTran})
-                try:
-                    results = updateSubscription(user.id, int(float(matchedTran.get("amountPaid"))))
-                    if results is not None:
-                        updatedResults = TelegramUI.status_card("error", "Could not enable your subscription", results)
-                except Exception as e:
-                    logger.error(e)
-                    updatedResults = TelegramUI.status_card("error", "Could not enable your subscription", "Uh oh! We ran into a problem enabling your subscription. Please reach out to @ItsOnlyPK to resolve.")
-                    pass
-            else:
-                updatedResults = TelegramUI.utr_not_found_card()
+        if len(args) > 0: # UTR typed after /check
+            updatedResults, matched = _checkCandidates(user, args[:1])
+            if matched:
+                PaymentProof.clearAwaiting(user.id)
         else:
+            PaymentProof.markAwaiting(user.id)
             updatedResults = TelegramUI.utr_usage_card()
     update.message.reply_text(sanitiseTexts(updatedResults), reply_markup=default_markup(user=user), parse_mode="HTML")
     shareUpdateWithChannel(update=update, context=context, optionChoices=f"/otp\n{updatedResults}")
+    return START_ROUTES
+
+
+def _paymentKeyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ I've paid", callback_data="PAYDONE")],
+        [InlineKeyboardButton("🏠 Menu", callback_data="start")],
+    ])
+
+
+def showPayment(update: Update, context: CallbackContext) -> str:
+    """
+    /pay or the Pay button: the permanent PKScreener@APL UPI QR code with one button to confirm the payment.
+    """
+    if update is None:
+        return START_ROUTES
+    if update.callback_query is not None:
+        try:
+            update.callback_query.answer(timeout=PROGRESS_RESPONSE_TIMEOUT)
+        except Exception as e:
+            logger.error(f"Error answering callback query: {e}")
+    user = update.effective_user
+    chatId = update.effective_chat.id
+    sendAnalytics("pay", user.id)
+    if not alertSubscriptionsAvailable(user) or not bool(int(PKEnvironment().SUBSCRIPTION_ENABLED)):
+        context.bot.send_message(chat_id=chatId, text=TelegramUI.status_line("info", "Subscriptions are not open yet."))
+        return START_ROUTES
+    if not bot_available:
+        context.bot.send_message(chat_id=chatId, text=sanitiseTexts(TelegramUI.bot_unavailable_card(APOLOGY_TEXT)), parse_mode="HTML")
+        return START_ROUTES
+    caption = sanitiseTexts(TelegramUI.payment_card())
+    try:
+        with open(PaymentProof.QR_PATH, "rb") as qr:
+            context.bot.send_photo(chat_id=chatId, photo=qr, caption=caption, parse_mode="HTML",
+                                   reply_markup=_paymentKeyboard())
+    except Exception as e:  # the QR file is missing from the deployment: still give the UPI id
+        logger.error(e)
+        context.bot.send_message(chat_id=chatId, text=caption, parse_mode="HTML", reply_markup=_paymentKeyboard())
+    return START_ROUTES
+
+
+def payDone(update: Update, context: CallbackContext) -> str:
+    """'I've paid': ask for the screenshot or the UTR; the next photo or number from this user is checked."""
+    query = update.callback_query
+    try:
+        query.answer(timeout=PROGRESS_RESPONSE_TIMEOUT)
+    except Exception as e:
+        logger.error(f"Error answering callback query: {e}")
+    PaymentProof.markAwaiting(query.from_user.id)
+    context.bot.send_message(chat_id=query.message.chat_id, text=sanitiseTexts(TelegramUI.payment_proof_card()),
+                             parse_mode="HTML", reply_markup=InlineKeyboardMarkup(
+                                 [[InlineKeyboardButton("🏠 Menu", callback_data="start")]]))
+    return START_ROUTES
+
+
+def paymentPhotoHandler(update: Update, context: CallbackContext) -> str:
+    """A photo: when the user is awaiting payment proof, read the UTR from it and check it."""
+    if _shouldAvoidResponse(update):
+        return
+    message = update.effective_message
+    user = message.from_user
+    if user is None:
+        return
+    if not PaymentProof.isAwaiting(user.id):
+        message.reply_text(TelegramUI.status_line("info", "Tap 💳 Pay first, then send your payment screenshot."))
+        return START_ROUTES
+    if not bot_available:
+        message.reply_text(sanitiseTexts(TelegramUI.bot_unavailable_card(APOLOGY_TEXT)), parse_mode="HTML")
+        return START_ROUTES
+    tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+    tmp.close()
+    try:
+        message.photo[-1].get_file().download(custom_path=tmp.name)
+        text = PaymentProof.ocr_text(tmp.name)
+    except Exception as e:
+        logger.error(e)
+        text = None
+    finally:
+        PaymentProof.removeFile(tmp.name)  # the screenshot shows personal details: never keep it
+    if text is None:
+        message.reply_text(TelegramUI.status_line(
+            "info", "I can't read screenshots on this server right now. Please type the 12-digit UTR instead."))
+        return START_ROUTES
+    candidates = PaymentProof.utr_candidates(text)[:PaymentProof.MAX_CANDIDATES]
+    if not candidates:
+        message.reply_text(TelegramUI.status_line(
+            "info", "I couldn't find a 12-digit UTR in that screenshot. Please type it instead."))
+        return START_ROUTES
+    card, matched = _checkCandidates(user, candidates)
+    if matched:
+        PaymentProof.clearAwaiting(user.id)
+    message.reply_text(sanitiseTexts(card), reply_markup=default_markup(user=user), parse_mode="HTML")
     return START_ROUTES
 
 
@@ -1458,7 +1603,7 @@ def viewSubscriptionOptions(update: Update, context: CallbackContext, sendOTP=Fa
                         else:
                             subscriptionModelNames = f"{subscriptionModelNames}\n₹ {str(value).ljust(6)}: {name}"
                     subscriptionModelNames = f"{subscriptionModelNames}{AlertSubs.autoRenewText()}"
-                    subscriptionModelNames = f"{subscriptionModelNames}</pre>\nPlease pay to subscribe:\n1. Using UPI(India) to <a href='https://tinyurl.com/v7h3t233'>PKScreener@APL</a> or\n2. Proudly <a href='https://github.com/sponsors/pkjmesra?frequency=recurring&sponsor=pkjmesra&cache={int(time() / 86400)}'><b>sponsor</b></a>\nPlease send\n/check UPI_UTR_HERE_After_Making_Payment to share transaction reference number to automatically enable subscription after making payment via UPI\n. If it is not auto-enabled, please drop a message to @ItsOnlyPK on Telegram after paying to enable subscription manually."
+                    subscriptionModelNames = f"{subscriptionModelNames}</pre>\n💳 Tap <b>/pay</b> to scan the UPI QR code and subscribe, or <a href='https://github.com/sponsors/pkjmesra?frequency=recurring&sponsor=pkjmesra&cache={int(time() / 86400)}'><b>sponsor</b></a>"
 
                 subscriptionModelName = PKUserSusbscriptions().subscriptionValueKeyPairs[subsModel]
                 if subscriptionModelName != PKSubscriptionModel.No_Subscription.name:
@@ -1584,7 +1729,7 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
         editMessageText(query=query, editedText=sanitiseTexts(menuText), reply_markup=default_markup(user=user))
         return START_ROUTES
     # upi://pay?pa=PKScreener@APL&pn=PKScreener&cu=INR
-    payWall = f"Please pay to subscribe:\n1. Using UPI(India) to <a href='https://tinyurl.com/v7h3t233'>PKScreener@APL</a> or\n2. Proudly <a href='https://github.com/sponsors/pkjmesra?frequency=recurring&sponsor=pkjmesra&cache={int(time() / 86400)}'>sponsor</a>\nPlease use\n/check UPI_UTR_HERE_After_Making_Payment to share transaction reference number to automatically update your balance after making payment via UPI.\nAfter that you can try re-subscribing!\nIf you still face any problem, please drop a message to @ItsOnlyPK along with UTR and Scan details on Telegram after paying to enable subscription manually."
+    payWall = "💳 Tap <b>/pay</b> to scan the UPI QR code, then confirm with your screenshot or UTR."
     dbManager = DBManager()
     # A single-scan plan holds exactly one scan; extra scans need an All_Scans package.
     subscribeAllowed, denialReason = Entitlements.canSubscribeToScan(dbManager, user.id, scanId, plan)
@@ -1619,7 +1764,7 @@ def subscribeToScannerAlerts(update: Update, context: CallbackContext) -> str:
     elif status == AlertSubs.INSUFFICIENT_BALANCE:
         menuText = f"You need at least <b>₹ {requiredBalance}</b> to subscribe to <b>{what} alerts ({AlertSubs.PLAN_LABELS[plan]})</b> ! Your current balance <b>₹ {balance}</b> is <b>insufficient</b>. {payWall}"
     else:
-        menuText = "We encountered an error updating your subscription! You have not been charged. Please try again or reach out to @ItsOnlyPK on Telegram with your UTR and subscription scanner details."
+        menuText = "We couldn't update your subscription, and you have not been charged. Please try again in a little while or reach out to @ItsOnlyPK."
 
     menuText = f"{menuText}\nClick /start if you want to restart the session."
     editMessageText(query=query, editedText=sanitiseTexts(menuText), reply_markup=default_markup(user=user))
@@ -3161,22 +3306,22 @@ def default_markup(user=None, monitorIndex=0):
     if user is not None and user.username == OWNER_USER:
         hskMenus.append(menu().create(f"DV_0", ("✅ Enable Logging" if not configManager.logsEnabled else "🚫 Disable Logging"), 2))
         hskMenus.append(menu().create(f"DV_1", "🔄 Restart Bot", 2))
-        hskMenus.append(menu().create(f"HSK_GAU", "Get Active Users", 2))
-        hskMenus.append(menu().create(f"HSK_GAP", "Get Paying Users", 2))
-        hskMenus.append(menu().create(f"HSK_GAS", "Get Alerting Users", 2))
-        hskMenus.append(menu().create(f"HSK_EUS", "Enable User Subs", 2))
-        hskMenus.append(menu().create(f"HSK_DUS", "Disable User Subs", 2))
-        hskMenus.append(menu().create(f"HSK_UUB", "Update User Balance", 2))
-        hskMenus.append(menu().create(f"HSK_AAS", "Add Alert Scans", 2))
-        hskMenus.append(menu().create(f"HSK_PLN", "Plan Prices", 2))
-        hskMenus.append(menu().create(f"HSK_ADM", "🛡️ Admin Panel", 2))
+        hskMenus.append(menu().create(f"HSK_GAU", "👥 Active users", 2))
+        hskMenus.append(menu().create(f"HSK_GAP", "💰 Paying users", 2))
+        hskMenus.append(menu().create(f"HSK_GAS", "🔔 Alerting users", 2))
+        hskMenus.append(menu().create(f"HSK_EUS", "✅ Enable user subs", 2))
+        hskMenus.append(menu().create(f"HSK_DUS", "⛔ Disable user subs", 2))
+        hskMenus.append(menu().create(f"HSK_UUB", "💳 Update balance", 2))
+        hskMenus.append(menu().create(f"HSK_AAS", "➕ Add alert scans", 2))
+        hskMenus.append(menu().create(f"HSK_PLN", "🏷️ Plan prices", 2))
+        hskMenus.append(menu().create(f"HSK_ADM", "🛡️ Admin panel", 2))
 
     keyboard = []
     inlineMenus = []
     lastRowMenus = []
     rowIndex = 0
     # https://emojidb.org/otp-emojis
-    iconDict = {"X": "🕵️‍♂️ 🔍 ", "B": "📈 🎯 ", "P": "🧨 💥 ", "MI": "", "DV": "", "VS": "🔔 📣 ", "start": "🟢 🏁 ", "HS": "🕵️‍♂️ ", "otp": "🔐 "}
+    iconDict = {"X": "🕵️‍♂️ 🔍 ", "B": "📈 🎯 ", "P": "🧨 💥 ", "MI": "", "DV": "", "VS": "🔔 📣 ", "start": "🟢 🏁 ", "HS": "", "otp": "🔐 "}
     for mnu in mns:
         if mnu.menuKey[0:2] in TOP_LEVEL_BUTTON_MENUS:
             rowIndex += 1
@@ -3191,28 +3336,24 @@ def default_markup(user=None, monitorIndex=0):
                 inlineMenus = []
 
     is_subscription_enabled = bool(int(PKEnvironment().SUBSCRIPTION_ENABLED))
+    subscriptionRow = []
     if is_subscription_enabled and alertSubscriptionsAvailable(user):
-        lastRowMenus.append(
+        subscriptionRow.append(
             InlineKeyboardButton(
                 iconDict.get("VS") + "Subscriptions",
                 callback_data="VS_",
             )
         )
-    lastRowMenus.append(
-        InlineKeyboardButton(
-            iconDict.get("start") + "Start",
-            callback_data="start",
-        )
-    )
-    lastRowMenus.append(
-        InlineKeyboardButton(
-            iconDict.get("otp") + "Get OTP",
-            callback_data="OTP",
-        )
-    )
+    if is_subscription_enabled and alertSubscriptionsAvailable(user):  # test mode: owner only, like Subscriptions
+        subscriptionRow.append(InlineKeyboardButton("💳 Pay via UPI", callback_data="PAY"))
     if len(inlineMenus) > 0:
         keyboard.append(inlineMenus)
-    keyboard.append(lastRowMenus)
+    if subscriptionRow:
+        keyboard.append(subscriptionRow)
+    keyboard.append([
+        InlineKeyboardButton(iconDict.get("start") + "Start", callback_data="start"),
+        InlineKeyboardButton("🔐 Login OTP", callback_data="OTP"),
+    ])
     rowIndex = 0
     inlineMenus = []
     for hskMenu in hskMenus:
@@ -4207,6 +4348,14 @@ def natural_language_handler(update: Update, context: CallbackContext) -> None:
     try:
         message = update.effective_message
         user = message.from_user
+        if user is not None and PaymentProof.isAwaiting(user.id):
+            candidates = PaymentProof.utr_candidates(message.text)[:PaymentProof.MAX_CANDIDATES]
+            if candidates:
+                card, matched = _checkCandidates(user, candidates)
+                if matched:
+                    PaymentProof.clearAwaiting(user.id)
+                message.reply_text(sanitiseTexts(card), reply_markup=default_markup(user=user), parse_mode="HTML")
+                return START_ROUTES
         if user is None or user.id in user_states:
             return help_command(update, context)
         from pkscreener.classes import NaturalLanguageCommands as NL
@@ -4351,6 +4500,11 @@ def runpkscreenerbot(availability=True) -> None:
     _updater = application
     # Get the dispatcher to register handlers
     dispatcher = application.dispatcher
+    # Payment handlers go first: the catch-all "^" start route below would otherwise answer the Pay buttons.
+    dispatcher.add_handler(CommandHandler("pay", showPayment))
+    dispatcher.add_handler(CallbackQueryHandler(showPayment, pattern="^PAY$"))
+    dispatcher.add_handler(CallbackQueryHandler(payDone, pattern="^PAYDONE$"))
+    dispatcher.add_handler(MessageHandler(Filters.photo, paymentPhotoHandler))
     # Setup conversation handler with the states FIRST and SECOND
     # Use the pattern parameter to pass CallbackQueries with specific
     # data pattern to the corresponding handlers.

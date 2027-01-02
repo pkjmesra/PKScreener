@@ -118,6 +118,7 @@ Basic scans (`X_0`, `X_N`, `X_1_`) are always free. Single-scan plans hold exact
 - **Refunds (once per charge):** stop a plan before any alert was sent → charge returned. After the close, one-day charges are returned if you got no alert at all that day. Longer All_Scans plans are not reversed at the close; stopping never refunds unused days. You are messaged with the reason and your balance.
 - **Intraday Monitor** button: owner anytime; others during NSE hours with an active alert plan.
 - **Test mode:** with `subscriptionsOwnerOnly = y` (default, `pkscreener.ini`) the plan UI is shown to `OWNER_USER` only; set `n` to open it to everyone.
+- **UPI payment (`/pay`):** the bot sends the permanent PKScreener@APL QR code (`pkscreener/resources/UPI_PKScreener_APL_QR.png`, generated from the matrix in `classes/tui/upiqr.py`). After paying, the user taps *I've paid* and sends a payment screenshot or the 12-digit UTR. A screenshot is read with Tesseract (installed by `w3-workflow-bot.yml`); without it the bot asks for the typed UTR. The UTR must match a payment email (`PKGmailReader.matchUTR`), then the bot appends a claim to the `paymentclaims` table. The bot never credits. The writer (PKBrokers `payment_ledger`) credits each UTR once, the earliest claim wins, and sends the result: a confirmation to the payer, *already used* to any other account (the owner and the first account are alerted), or *already credited* for a repeat by the same account. The screenshot is deleted after reading. A UTR confirms that a payment happened, not who made it: the ledger stops reuse, not a payer who pays for someone else.
 
 </details>
 
@@ -638,11 +639,11 @@ If you are a 3rd year or final year engineering graduate or pursuing masters in 
 [MADE-IN-INDIA-badge]: https://img.shields.io/badge/MADE%20WITH%20%E2%9D%A4%20IN-INDIA-orange
 [MADE-IN-INDIA]: https://en.wikipedia.org/wiki/India
 [Windows-badge]: https://img.shields.io/badge/Windows-0078D6?logo=windows&logoColor=white
-[Windows]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270101.1001/pkscreenercli.exe
+[Windows]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270102.1002/pkscreenercli.exe
 [Linux-badge_x64]: https://img.shields.io/badge/Linux(x64)-FCC624?logo=linux&logoColor=black
-[Linux_x64]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270101.1001/pkscreenercli_x64.bin
+[Linux_x64]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270102.1002/pkscreenercli_x64.bin
 [Linux-badge_arm64]: https://img.shields.io/badge/Linux(arm64)-FCC624?logo=linux&logoColor=black
-[Linux_arm64]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270101.1001/pkscreenercli_arm64.bin
+[Linux_arm64]: https://github.com/pkjmesra/PKScreener/releases/download/0.46.20270102.1002/pkscreenercli_arm64.bin
 [macOS-badge]: https://img.shields.io/badge/macOS-pip%20install-D3D3D3?logo=apple&logoColor=000000
 [GitHub release (latest by date)-badge]: https://img.shields.io/github/v/release/pkjmesra/PKScreener
 [GitHub release (latest by date)]: https://github.com/pkjmesra/PKScreener/releases/latest
