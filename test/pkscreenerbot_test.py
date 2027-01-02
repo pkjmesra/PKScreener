@@ -423,8 +423,12 @@ class TestStartStopWorkflow(unittest.TestCase):
         
         bot.start_scheduled_workflow()
         
-        mock_thread.assert_called_once()
-        mock_thread_instance.start.assert_called_once()
+        # Other background threads (notifications, analytics) may also start while this test runs, so
+        # check the call for the scheduled trigger itself instead of counting every Thread created.
+        trigger_calls = [c for c in mock_thread.call_args_list
+                         if c.kwargs.get("target") is bot.scheduled_workflow_trigger]
+        self.assertEqual(len(trigger_calls), 1)
+        mock_thread_instance.start.assert_called()
     
 
 

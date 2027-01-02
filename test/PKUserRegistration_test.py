@@ -80,8 +80,11 @@ class TestPKUserRegistration(unittest.TestCase):
     @patch("time.sleep")
     def test_presentTrialOptions(self, mock_sleep, mock_exit, mock_input):
         """Test presentTrialOptions method."""
-        result = PKUserRegistration.presentTrialOptions()
+        # login() would prompt for a UserID; stub it so the test never waits on input.
+        with patch.object(PKUserRegistration, "login", return_value=ValidationResult.Trial) as mock_login:
+            result = PKUserRegistration.presentTrialOptions()
         self.assertEqual(result, ValidationResult.Trial)
+        mock_login.assert_called_once_with(trialCount=0)
 
 
 
@@ -203,7 +206,9 @@ class TestPresentTrialOptionsExtended(unittest.TestCase):
         mock_output.return_value.enableMultipleLineOutput = False
         mock_output.return_value.takeUserInput.return_value = '2'
         
-        result = PKUserRegistration.presentTrialOptions()
+        # login() would prompt for a UserID; stub it so the test never waits on input.
+        with patch.object(PKUserRegistration, "login", return_value=ValidationResult.Trial):
+            result = PKUserRegistration.presentTrialOptions()
         
         self.assertEqual(result, ValidationResult.Trial)
 
@@ -382,8 +387,12 @@ class TestFreeLoginIsNotPremium(unittest.TestCase):
         self.reg = PKUserRegistration()
 
     def test_has_paid_plan(self):
-        self.reg.plan = None  # claims not enforced: legacy, a valid login means premium
-        self.assertTrue(PKUserRegistration.hasPaidPlan())
+        pytest.importorskip("PKDevTools.classes.PlanClaim")
+        from PKDevTools.classes import PlanClaim
+        # claims not enforced (no public key): legacy, a valid login means premium
+        with patch.object(PlanClaim, "publicKey", return_value=""):
+            self.reg.plan = None
+            self.assertTrue(PKUserRegistration.hasPaidPlan())
         self.reg.plan = {"m": 0}  # free user's claim: identity only
         self.assertFalse(PKUserRegistration.hasPaidPlan())
         self.reg.plan = {"m": 31}

@@ -19,6 +19,14 @@ def _walk(tmp_path, clock=None):
     return W.Walkthrough(path=str(tmp_path / "w.json"), clock=clock or Clock())
 
 
+def _walk_init(tmp_path):
+    original = W.Walkthrough.__init__
+
+    def init(self, path=None, persist=True, clock=None):
+        original(self, path=str(tmp_path / "w.json"), persist=persist, clock=clock or Clock())
+    return init
+
+
 def test_first_launch_has_no_file_and_is_remembered_after_the_first_tip(tmp_path):
     w = _walk(tmp_path)
     assert w.first_launch and w.active
@@ -106,21 +114,22 @@ def test_results_are_walked_through_column_notation_and_use_then_the_waiting_pro
     w.on_answer("menu_main", "X"); w.on_answer("menu_scan", "9", "Volume gainers")
     w.on_scan_start(); w.on_final()
     assert w.tip()["step"] == "final" and w.tip()["draw_at"] == "cmd"
-    w.on_prompt("menu_main")                            # the next prompt must wait for the pages
+    w.on_prompt("menu_index")                           # the next prompt must wait for the pages (unanswered kind)
     assert w.tip()["step"] == "final"
-    seen = []
+    seen, pages = [], {}
     for _ in range(12):
         w.advance()
+        if w._pages:
+            pages = dict(w._pages)   # the pages are cleared once the last one has been shown
         t = w.tip()
         if t is None:
             break
         seen.append(t["step"])
     assert seen[0].startswith("results_cols") and "Stock: NSE symbol" in " ".join(
-        w._pages["results_cols_1"]["text"].split("\n"))
+        pages["results_cols_1"]["text"].split("\n"))
     assert any(s.startswith("results_notation") for s in seen) and "results_use" in seen
-    assert any("BO / R" in str(p) or "Breakout" in str(p) for p in w._pages.values()) or True
     w.advance()
-    assert w.tip()["step"] == "menu_main"               # the deferred prompt tip finally shows
+    assert w.tip()["step"] == "menu_index"              # the deferred prompt tip finally shows
 
 
 def test_result_pages_are_built_from_the_table_on_screen():
@@ -185,10 +194,11 @@ def test_every_step_has_text_and_only_portable_keys_are_mentioned():
     assert any("Reading the results" in line for line in W.quick_start_lines())
 
 
-def test_ui_wiring_shows_tips_and_help_key_toggles_them(tmp_path):
+def test_ui_wiring_shows_tips_and_help_key_toggles_them(tmp_path, monkeypatch):
     from pkscreener.classes.tui.app import PKTui
+    # the app builds its own walkthrough (and wires the Final window into it): point that at tmp_path
+    monkeypatch.setattr(W.Walkthrough, "__init__", _walk_init(tmp_path))
     ui = PKTui(use_threads=False, persist_layout=False)
-    ui.walk = _walk(tmp_path)
     ui.active = True
     ui.walk.on_prompt("menu_main")
     assert ui.walk.tip() is not None

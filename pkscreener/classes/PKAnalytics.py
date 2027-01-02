@@ -238,7 +238,12 @@ class PKAnalyticsService(SingletonMixin, metaclass=SingletonType):
                     self._send_event_sync(**event)
                 self._pending_events.clear()
             # Now that the IP/place is known (or known to be unavailable) report who/where/what machine, once.
-            self._executor.submit(self._send_profile_events)
+            # This daemon thread can finish after the process has started shutting down, when the
+            # executor refuses new work. Nothing is left to report at that point, so skip quietly.
+            try:
+                self._executor.submit(self._send_profile_events)
+            except RuntimeError:
+                pass
 
         threading.Thread(target=fetch, daemon=True, name="LocationFetcher").start()
 

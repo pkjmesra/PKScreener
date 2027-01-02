@@ -68,10 +68,12 @@ class TestAssetsManager(unittest.TestCase):
     def test_after_market_stock_data_exists_true(self, mock_exists):
         # Mock os.path.exists to return True
         mock_exists.return_value = True
-        symbol = 'AAPL'
-        date = '2025-02-06'
-        # Call the class method
-        exist,result = PKAssetsManager.afterMarketStockDataExists(True, True)
+        # afterMarketStockDataExists globs the real data dir, so point it at an
+        # empty temp dir; otherwise a cache file left by another test flips the result.
+        with tempfile.TemporaryDirectory() as empty_dir, \
+                patch('PKDevTools.classes.Archiver.get_user_data_dir', return_value=empty_dir):
+            # Call the class method
+            exist,result = PKAssetsManager.afterMarketStockDataExists(True, True)
         # Assertions
         self.assertFalse(exist)
         self.assertTrue(result.startswith("intraday_stock_data_"))
