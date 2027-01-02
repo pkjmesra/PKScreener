@@ -88,32 +88,44 @@ class TestConvertedBotResponses(unittest.TestCase):
         with patch.object(bot, "bot_available", True):
             bot.matchUTR(update, MagicMock())
         text = self._sent(update)
-        self.assertIn("UTR missing", text)
-        self.assertIn("/check UTR_HERE", text)
+        self.assertIn("Confirm your payment", text)
+        self.assertIn("screenshot", text)
+        self.assertNotIn("/check", text)
+        self.assertNotIn("ItsOnlyPK", text)
+        self.assertTrue(bot.PaymentProof.isAwaiting(111))
+        bot.PaymentProof.clearAwaiting(111)
 
     def test_check_with_unknown_utr_shows_not_found_card(self):
         update = make_update(text="/check 123456789012")
         with patch.object(bot, "bot_available", True), patch.object(bot.PKGmailReader, "matchUTR", return_value=None):
             bot.matchUTR(update, MagicMock())
-        self.assertIn("Transaction not found", self._sent(update))
+        self.assertIn("No payment found yet", self._sent(update))
 
-    def test_check_with_matched_utr_shows_payment_card_and_escapes_values(self):
+    def test_check_with_matched_utr_records_a_claim_and_never_credits_in_the_bot(self):
         update = make_update(text="/check 123456789012")
         with patch.object(bot, "bot_available", True), \
              patch.object(bot.PKGmailReader, "matchUTR", return_value={"amountPaid": "100", "note": "<b>x"}), \
-             patch.object(bot, "updateSubscription", return_value=None):
+             patch.object(bot.PaymentProof, "recordClaim", return_value=(bot.PaymentProof.NEW, None)) as claim, \
+             patch.object(bot, "DBManager", MagicMock()), \
+             patch.object(bot, "updateSubscription") as credit:
             bot.matchUTR(update, MagicMock())
         text = self._sent(update)
-        self.assertIn("Payment found", text)
-        self.assertIn("&lt;b&gt;x", text)
+        self.assertIn("Payment received", text)
+        self.assertEqual(claim.call_args.args[1:4], ("123456789012", 111, 100))
+        credit.assert_not_called()  # the writer credits; the bot only records the claim
 
-    def test_matched_utr_with_failed_enablement_shows_error_card(self):
+    def test_utr_already_used_by_another_account_is_reported_not_credited(self):
         update = make_update(text="/check 123456789012")
         with patch.object(bot, "bot_available", True), \
              patch.object(bot.PKGmailReader, "matchUTR", return_value={"amountPaid": "100"}), \
-             patch.object(bot, "updateSubscription", return_value="Uh oh! failed"):
+             patch.object(bot.PaymentProof, "recordClaim", return_value=(bot.PaymentProof.TAKEN, 5)), \
+             patch.object(bot, "DBManager", MagicMock()), \
+             patch.object(bot, "_alertPaymentReuse") as alert, \
+             patch.object(bot, "updateSubscription") as credit:
             bot.matchUTR(update, MagicMock())
-        self.assertIn("Could not enable your subscription", self._sent(update))
+        self.assertIn("Payment already used", self._sent(update))
+        alert.assert_called_once_with(111, 5, "123456789012")
+        credit.assert_not_called()
 
     def test_manual_trigger_denied_for_non_owner_is_a_status_line(self):
         update = make_update(username="intruder")
@@ -171,7 +183,8 @@ class TestStartEndAndOtpResponses(unittest.TestCase):
         text = self._text(update)
         self.assertIn("Welcome <b>Pra&lt;v&gt;een</b>", text)
         self.assertIn("/otp", text)
-        self.assertIn("/check UPI_UTR_HERE", text)
+        self.assertIn("/pay", text)
+        self.assertNotIn("UPI_UTR", text)
         self.assertIn("Disclaimer", text)
         self.assertNotIn("Pra<v>een", text)
 
